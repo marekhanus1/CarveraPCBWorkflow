@@ -1,0 +1,8 @@
+# Lokální konfigurace pro deploy/carvera-web-*.sh a systemd jednotku (EnvironmentFile).
+# Zkopíruj na deploy/carvera-web.conf a uprav. Formát KLÍČ=HODNOTA bez uvozovek a mezer
+# (stejný soubor čte bash i systemd).
+CARVERA_WEB_PORT=8765
+# 127.0.0.1 = jen tento notebook; 0.0.0.0 = i domácí síť (bez přihlášení, viz carvera_web/README.md)
+CARVERA_WEB_HOST=127.0.0.1
+# další povolená jména v hlavičce Host (čárkami), např. DNS jméno notebooku v LAN
+#CARVERA_WEB_ALLOW_HOSTS=dilna.local

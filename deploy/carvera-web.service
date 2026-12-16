@@ -1,0 +1,41 @@
+# systemd --user jednotka: Carvera Controller Community + carvera_web hub v grafické relaci.
+#
+# Instalace (viz deploy/README.md):
+#   mkdir -p ~/.config/systemd/user
+#   ln -sf "$PWD/deploy/carvera-web.service" ~/.config/systemd/user/carvera-web.service
+#   systemctl --user daemon-reload && systemctl --user enable --now carvera-web.service
+#
+# Controller je Kivy GUI: user manager musí znát DISPLAY / WAYLAND_DISPLAY (+ XAUTHORITY).
+# GNOME je importuje sám (ověř: systemctl --user show-environment | grep -E 'DISPLAY|XAUTH');
+# jinak jednou za přihlášení:
+#   systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY
+# %h = domovský adresář; při jiném umístění repozitáře uprav cesty níže.
+
+[Unit]
+Description=Carvera Controller Community + carvera_web hub
+Documentation=file://%h/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/README.md
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+# po 5 pádech během 5 min to systemd vzdá (žádná nekonečná smyčka)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/CarveraPCB/CarveraPCBWorkflow
+EnvironmentFile=-%h/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/carvera-web.conf
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/Documents/CarveraPCB/CarveraPCBWorkflow/carvera_web/.venv/bin/python -m carvera_web.launcher
+# Ctrl+C cesta launcheru (adapter.detach, Controller stop_run, web server stop)
+KillSignal=SIGINT
+KillMode=mixed
+TimeoutStopSec=40
+# Zavření okna Controlleru = exit 0 = žádný restart. Restart jen po pádu.
+Restart=on-failure
+RestartSec=10
+# exit 3 = už běží jiná instance (PID soubor je zamčený) -> nerestartovat
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=graphical-session.target

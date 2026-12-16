@@ -1,0 +1,13 @@
+[Desktop Entry]
+# XDG autostart: spustí Carvera Controller + carvera_web hub po přihlášení do grafické relace.
+# Instalace: ln -s "$PWD/deploy/carvera-web.desktop" ~/.config/autostart/   (viz deploy/README.md)
+# Exec musí být absolutní cesta (XDG .desktop nezná ~ ani $HOME) – při přesunu repozitáře uprav.
+Type=Application
+Name=Carvera Web Hub
+Comment=Carvera Controller Community + webový hub carvera_web (http://localhost:8765)
+Exec=/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/carvera-web-start.sh --autostart
+Terminal=false
+NoDisplay=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=5
