@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "id": "vbit-0.2",
+      "name": "V-bit 0.2 mm",
+      "type": "vbit",
+      "diameter_mm": 0.2,
+      "spindle_rpm": 16000,
+      "feed_mm_min": 600,
+      "depth_mm": -0.1,
+      "notes": "Isolation milling; diameter = effective cutting width at depth_mm"
+    },
+    {
+      "id": "endmill-0.8",
+      "name": "End mill 0.8 mm",
+      "type": "endmill",
+      "diameter_mm": 0.8,
+      "spindle_rpm": 16000,
+      "feed_mm_min": 150,
+      "stepdown_mm": 150,
+      "depth_mm": -1.7,
+      "notes": "Outline and milled holes; stepdown 150 mm = whole depth in one pass"
+    },
+    {
+      "id": "drill-0.8",
+      "name": "Drill 0.8 mm",
+      "type": "drill",
+      "diameter_mm": 0.8,
+      "spindle_rpm": 16000,
+      "feed_mm_min": 100,
+      "depth_mm": -2
+    },
+    {
+      "id": "drill-1.0",
+      "name": "Drill 1.0 mm",
+      "type": "drill",
+      "diameter_mm": 1.0,
+      "spindle_rpm": 16000,
+      "feed_mm_min": 100,
+      "depth_mm": -2
+    }
+  ],
+  "defaults": {
+    "isolation": "vbit-0.2",
+    "outline": "endmill-0.8",
+    "milldrill": "endmill-0.8",
+    "drill": "drill-0.8"
+  }
+}

@@ -3,3 +3,8 @@ output/*
 examples/output/*
 __pycache__
 merged.nc
+# GUI state (unchecked / added drills)
+gui_settings.json
+# job directories created by the library / web server
+jobs/
+.pytest_cache
