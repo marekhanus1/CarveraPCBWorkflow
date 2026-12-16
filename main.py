@@ -1,9 +1,18 @@
 import json
-import re
+import logging
 import shutil
 import sys
 from pathlib import Path
-import pcb2gcode_wrapper as pcb2gcode
+
+from pcbcam import (
+    Pcb2GcodeError,
+    ToolLibrary,
+    ToolLibraryError,
+    format_diameter,
+    generate_job,
+    parse_drill_sizes,
+)
+from pcbcam.job import TOOLS_NAME
 
 from PyQt6.QtCore import (
     QObject,
@@ -43,66 +52,26 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-OUTPUT_DIR = Path("output")
-MERGED_GCODE = Path(pcb2gcode.MERGED_FILE)
-TOOLS_JSON = Path(pcb2gcode.TOOLS_FILE)
-CONFIG_PATH = Path("config.cfg")
+APP_DIR = Path(__file__).resolve().parent
+# job directory of the GUI (generated files of the previous run are replaced on each Process)
+OUTPUT_DIR = APP_DIR / "output"
+TOOLS_JSON = OUTPUT_DIR / TOOLS_NAME
+# GUI state: drills the user unchecked or added in the drill list
+GUI_SETTINGS_PATH = APP_DIR / "gui_settings.json"
 # SVGs are rasterized once at this size (longest side, px); higher = sharper zoom, slower render
 SVG_RENDER_SIZE = 4000
 
-TOOL_DEF_RE = re.compile(r"^T(\d+)\S*?C([\d.]+)")
-TOOL_SELECT_RE = re.compile(r"^T(\d+)$")
+
+def load_gui_settings() -> dict:
+    try:
+        data = json.loads(GUI_SETTINGS_PATH.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
-def format_diameter(d: float) -> str:
-    return f"{d:.3f}".rstrip("0").rstrip(".")
-
-
-def parse_drill_sizes(path: str) -> dict:
-    """Return {diameter_mm: hole_count} from an Excellon drill file."""
-    scale = 1.0
-    tools = {}  # tool number -> diameter in mm
-    counts = {}  # tool number -> hole count
-    current = None
-    with open(path, errors="replace") as f:
-        for line in f:
-            line = line.strip().upper()
-            if line.startswith("INCH") or line == "M72":
-                scale = 25.4
-            elif line.startswith("METRIC") or line == "M71":
-                scale = 1.0
-            elif m := TOOL_DEF_RE.match(line):
-                tools[int(m.group(1))] = float(m.group(2)) * scale
-            elif m := TOOL_SELECT_RE.match(line):
-                current = int(m.group(1))
-            elif current is not None and line[:1] in ("X", "Y"):
-                counts[current] = counts.get(current, 0) + 1
-
-    sizes = {}
-    for tool, diameter in tools.items():
-        d = round(diameter, 3)
-        if d > 0:
-            sizes[d] = sizes.get(d, 0) + counts.get(tool, 0)
-    return sizes
-
-
-def write_drills_available(diameters: list):
-    """Replace (or add / remove when empty) the drills-available line in config.cfg."""
-    lines = CONFIG_PATH.read_text().splitlines()
-    value = ",".join(format_diameter(d) for d in sorted(diameters))
-    new_line = f"drills-available={value}" if diameters else None
-
-    out, replaced = [], False
-    for line in lines:
-        if line.strip().startswith("drills-available="):
-            if new_line and not replaced:
-                out.append(new_line)
-            replaced = True
-        else:
-            out.append(line)
-    if new_line and not replaced:
-        out.append(new_line)
-    CONFIG_PATH.write_text("\n".join(out) + "\n")
+def save_gui_settings(data: dict):
+    GUI_SETTINGS_PATH.write_text(json.dumps(data, indent=2) + "\n")
 
 
 class FilePickerRow(QWidget):
@@ -137,7 +106,10 @@ class FilePickerRow(QWidget):
 
 
 class DrillListWidget(QGroupBox):
-    """Checkable list of drill diameters; the enabled ones are written to config.cfg."""
+    """Checkable list of drill diameters; the enabled ones are passed to the job as drills_available.
+
+    Unchecked sizes and user-added drills are remembered in gui_settings.json.
+    """
 
     DIAMETER_ROLE = Qt.ItemDataRole.UserRole
     COUNT_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -190,7 +162,12 @@ class DrillListWidget(QGroupBox):
         else:
             self.info_label.setText("Select a drill file to list its hole sizes.")
 
-        entries = [(d, count, True, False) for d, count in sizes.items()]
+        state = load_gui_settings()
+        unchecked = {round(float(d), 3) for d in state.get("unchecked_drills", [])}
+        saved_custom = {round(float(d), 3) for d in state.get("custom_drills", [])}
+        custom += [(d, None, d not in unchecked, True) for d in sorted(saved_custom)
+                   if all(d != c[0] for c in custom)]
+        entries = [(d, count, d not in unchecked, False) for d, count in sizes.items()]
         entries += [e for e in custom if e[0] not in sizes]
         self._rebuild(entries)
         self._save()
@@ -249,13 +226,23 @@ class DrillListWidget(QGroupBox):
         item = self.list.currentItem()
         self.remove_btn.setEnabled(bool(item and item.data(self.CUSTOM_ROLE)))
 
+    def selected_diameters(self):
+        """Checked drill diameters, or None when no drill file is loaded (use the file's sizes)."""
+        if self.list.count() == 0:
+            return None
+        return [e[0] for e in self._entries() if e[2]]
+
     def _save(self, *_):
         if self.list.count() == 0:
-            return  # nothing loaded yet; keep whatever config.cfg has
+            return  # nothing loaded yet; keep the saved state
+        entries = self._entries()
+        state = load_gui_settings()
+        state["unchecked_drills"] = sorted(e[0] for e in entries if not e[2])
+        state["custom_drills"] = sorted(e[0] for e in entries if e[3])
         try:
-            write_drills_available([e[0] for e in self._entries() if e[2]])
+            save_gui_settings(state)
         except OSError as e:
-            QMessageBox.warning(self, "Config", f"Cannot write {CONFIG_PATH}:\n{e}")
+            QMessageBox.warning(self, "Settings", f"Cannot write {GUI_SETTINGS_PATH}:\n{e}")
 
 
 class Spinner(QWidget):
@@ -304,16 +291,24 @@ class Spinner(QWidget):
 class ProcessWorker(QObject):
     finished = pyqtSignal()
     failed = pyqtSignal(str)
+    succeeded = pyqtSignal(object)  # pcbcam.JobResult
 
-    def __init__(self, front, back, outline, drill):
+    def __init__(self, library, front, back, outline, drill, drills_available):
         super().__init__()
-        self.args = (front, back, outline, drill)
+        self.library = library
+        self.inputs = dict(front=front or None, back=back or None, outline=outline or None, drill=drill or None)
+        self.drills_available = drills_available
 
     def run(self):
         try:
-            pcb2gcode.process(*self.args)
-        except Exception as e:
+            result = generate_job(OUTPUT_DIR, library=self.library,
+                                  drills_available=self.drills_available, **self.inputs)
+            self.succeeded.emit(result)
+        except Pcb2GcodeError as e:
             self.failed.emit(str(e))
+        except Exception as e:
+            logging.exception("Processing failed")
+            self.failed.emit(f"{type(e).__name__}: {e}")
         finally:
             self.finished.emit()
 
@@ -364,6 +359,9 @@ class SvgViewer(QWidget):
         super().__init__(parent)
         self.cache = {}  # path -> (mtime, QPixmap)
         self.last_export = None
+        # G-code of the last successful Process in this session; None = nothing to export
+        # (a stale merged.nc of an earlier/failed run must never be exported)
+        self.gcode_path = None
         self.pending = set()
         self.signals = SvgRenderSignals()
         self.signals.rendered.connect(self._on_rendered)
@@ -385,6 +383,8 @@ class SvgViewer(QWidget):
         toolbar.addStretch()
         self.export_btn = QPushButton("Export G-code...")
         self.export_btn.clicked.connect(self.export_gcode)
+        self.export_btn.setEnabled(False)
+        self.export_btn.setToolTip("Run Process first")
         toolbar.addWidget(self.export_btn)
         layout.addLayout(toolbar)
 
@@ -404,18 +404,36 @@ class SvgViewer(QWidget):
         splitter.setSizes([200, 500])
         layout.addWidget(splitter)
 
+    def set_gcode(self, path):
+        """Allow exporting exactly this G-code file (result of a successful Process), None = disable."""
+        self.gcode_path = Path(path) if path else None
+        self.export_btn.setEnabled(self.gcode_path is not None)
+        self.export_btn.setToolTip("" if self.gcode_path else "Run Process first")
+
+    def clear(self):
+        """Forget the previous results (called when a new Process starts)."""
+        self.set_gcode(None)
+        self.file_list.blockSignals(True)
+        self.file_list.clear()
+        self.file_list.blockSignals(False)
+        self.pixmap_item.setPixmap(QPixmap())
+        self.spinner.stop()
+        self.status_label.clear()
+
     def export_gcode(self):
-        if not MERGED_GCODE.exists():
-            QMessageBox.warning(self, "Export G-code", f"{MERGED_GCODE} not found, run Process first.")
+        source = self.gcode_path
+        if source is None or not source.exists():
+            self.set_gcode(None)
+            QMessageBox.warning(self, "Export G-code", "No G-code to export, run Process first.")
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export G-code", self.last_export or MERGED_GCODE.name,
+            self, "Export G-code", self.last_export or source.name,
             "G-code (*.nc *.gcode *.ngc);;All Files (*)",
         )
         if not path:
             return
         try:
-            shutil.copyfile(MERGED_GCODE, path)
+            shutil.copyfile(source, path)
         except OSError as e:
             QMessageBox.critical(self, "Export G-code", f"Cannot save {path}:\n{e}")
             return
@@ -423,7 +441,6 @@ class SvgViewer(QWidget):
         self.status_label.setText(f"Exported to {path}")
 
     def refresh(self):
-        self.export_btn.setEnabled(MERGED_GCODE.exists())
         current = self.file_list.currentItem()
         current_name = current.text() if current else None
         names = sorted(p.name for p in OUTPUT_DIR.glob("*.svg"))
@@ -489,7 +506,7 @@ class SvgViewer(QWidget):
 class ToolListTab(QWidget):
     """Tool number -> what to put in the spindle; Carvera only shows the number on tool change."""
 
-    COLUMNS = ["Tool", "Type", "Diameter", "Used in"]
+    COLUMNS = ["Tool", "Name", "Type", "Diameter", "Used in"]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -512,6 +529,10 @@ class ToolListTab(QWidget):
         self.table.setFont(font)
         layout.addWidget(self.table)
 
+    def clear(self, message: str = ""):
+        self.table.setRowCount(0)
+        self.status_label.setText(message)
+
     def refresh(self):
         self.table.setRowCount(0)
         try:
@@ -531,6 +552,7 @@ class ToolListTab(QWidget):
             number.setFont(bold)
             values = [
                 number,
+                QTableWidgetItem(tool.get("name", "")),
                 QTableWidgetItem(tool["type"]),
                 QTableWidgetItem(f"{format_diameter(tool['diameter'])} mm"),
                 QTableWidgetItem(", ".join(tool["operations"])),
@@ -545,9 +567,12 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Carvera PCB Workflow")
         self.resize(900, 600)
 
+        self.library = self._load_library()
+
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
 
+        self.last_result = None  # pcbcam.JobResult of the last successful Process
         self.tabs.addTab(self._create_gerber_tab(), "Gerber Files")
         self.viewer = SvgViewer()
         self.tabs.addTab(self.viewer, "Results")
@@ -555,6 +580,13 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.tool_list, "Tool List")
         self.viewer.refresh()
         self.tool_list.refresh()
+
+    def _load_library(self) -> ToolLibrary:
+        try:
+            return ToolLibrary.load(create=True)
+        except (OSError, ToolLibraryError) as e:
+            QMessageBox.warning(self, "Tool library", f"Cannot load the tool library, using defaults:\n{e}")
+            return ToolLibrary.default()
 
     def _create_gerber_tab(self) -> QWidget:
         tab = QWidget()
@@ -605,17 +637,25 @@ class MainWindow(QMainWindow):
     def on_process(self):
         self.process_btn.setEnabled(False)
         self.status_label.setText("Processing...")
+        self.status_label.setToolTip("")
         self.spinner.start()
+        # drop the previous board's results so they cannot be exported/used after a failed run
+        self.last_result = None
+        self.viewer.clear()
+        self.tool_list.clear("Processing...")
 
         self.thread = QThread(self)
         self.worker = ProcessWorker(
+            self.library,
             self.front_copper.get_path(),
             self.bottom_copper.get_path(),
             self.outline.get_path(),
-            self.drill.get_path())
+            self.drill.get_path(),
+            self.drill_list.selected_diameters())
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.failed.connect(self.on_process_failed)
+        self.worker.succeeded.connect(self.on_process_succeeded)
         self.worker.finished.connect(self.on_process_finished)
         self.worker.finished.connect(self.thread.quit)
         self.worker.finished.connect(self.worker.deleteLater)
@@ -625,11 +665,20 @@ class MainWindow(QMainWindow):
     def on_process_finished(self):
         self.spinner.stop()
         self.process_btn.setEnabled(True)
-        if self.status_label.text() == "Processing...":
-            self.status_label.setText("Done")
+        result = self.last_result
+        if result is not None:
             self.viewer.refresh()
             self.tool_list.refresh()
+            self.viewer.set_gcode(result.gcode_path if Path(result.gcode_path).exists() else None)
             self.tabs.setCurrentWidget(self.viewer)
+        else:
+            self.tool_list.clear("Processing failed, no tool list.")
+
+    def on_process_succeeded(self, result):
+        self.last_result = result
+        warnings = result.warnings
+        self.status_label.setToolTip("\n".join(warnings))
+        self.status_label.setText(f"Done, {len(warnings)} warning(s) (hover)" if warnings else "Done")
 
     def on_process_failed(self, message: str):
         self.status_label.setText("Failed")
@@ -637,6 +686,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()
