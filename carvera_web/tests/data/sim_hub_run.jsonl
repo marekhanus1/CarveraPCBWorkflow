@@ -1,0 +1,85 @@
+{"t": 0.08, "line": "Playing /sd/gcodes/PCB_short_20261216-1759.nc"}
+{"t": 0.27, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 0, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 0.48, "line": "Done ATC"}
+{"t": 0.52, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 7, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 1.02, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 10, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 4.77, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 10, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 5.18, "line": " Change tool T3: Drill 0.8 mm, dia 0.8 mm"}
+{"t": 5.27, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 12, "tool": 2, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 9.53, "vars": {"state": "Tool", "is_playing": 1, "playedpercent": 12, "tool": 2, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 24.81, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 12, "tool": -1, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 36.32, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 12, "tool": 3, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 42.87, "line": "Done ATC"}
+{"t": 47.58, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 15, "tool": 3, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 61.6, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 15, "tool": 3, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 64.09, "line": " Change tool T4: Drill 1.0 mm, dia 1 mm"}
+{"t": 64.1, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 17, "tool": 3, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 67.86, "vars": {"state": "Tool", "is_playing": 1, "playedpercent": 17, "tool": 3, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 83.13, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 17, "tool": -1, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 94.9, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 17, "tool": 4, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 100.95, "line": "Done ATC"}
+{"t": 105.41, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 19, "tool": 4, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 112.67, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 19, "tool": 4, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 114.92, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 20, "tool": 4, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 115.42, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 24, "tool": 4, "target_tool": 4, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 115.97, "line": " Change tool T1: V-bit 0.2 mm, dia 0.2 mm"}
+{"t": 116.17, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 26, "tool": 4, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 119.67, "vars": {"state": "Tool", "is_playing": 1, "playedpercent": 26, "tool": 4, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 134.95, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 26, "tool": -1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 146.96, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 26, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 152.93, "line": "Done ATC"}
+{"t": 155.72, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 30, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 155.97, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 33, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 156.47, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 34, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 156.72, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 35, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 157.22, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 36, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 157.72, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 37, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 158.22, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 45, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 158.47, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 46, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 159.23, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 52, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 159.48, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 58, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 159.73, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 62, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 159.98, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 63, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 160.48, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 64, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 161.48, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 64, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 164.23, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 70, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 164.73, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 71, "tool": 1, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 164.74, "line": " Change tool T2: End mill 0.8 mm, dia 0.8 mm"}
+{"t": 169.23, "vars": {"state": "Tool", "is_playing": 1, "playedpercent": 71, "tool": 1, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 184.51, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 71, "tool": -1, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 196.27, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 71, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 202.51, "line": "Done ATC"}
+{"t": 205.28, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 72, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 208.03, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 73, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 209.28, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 74, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 210.28, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 75, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 214.04, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 75, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 216.54, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 80, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 217.29, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 81, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 220.04, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 89, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 220.29, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 90, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 220.79, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 91, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 223.04, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 92, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 227.3, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 95, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 227.55, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 96, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 233.05, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 97, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 233.3, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 99, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 244.56, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 99, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 246.96, "line": "G28 means goto clearance position on CARVERA"}
+{"t": 247.32, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 100, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 251.32, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 100, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 251.57, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 100, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 267.39, "line": "Playing /sd/gcodes/PCB_short_20261216-1759.nc"}
+{"t": 267.59, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 0, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 267.8, "line": "Done ATC"}
+{"t": 267.84, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 0, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 268.09, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 10, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 271.84, "vars": {"state": "Idle", "is_playing": 1, "playedpercent": 10, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 272.4, "line": " Change tool T3: Drill 0.8 mm, dia 0.8 mm"}
+{"t": 272.59, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 12, "tool": 2, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 276.6, "vars": {"state": "Tool", "is_playing": 1, "playedpercent": 12, "tool": 2, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 279.43, "line": "Aborted playing or paused file."}
+{"t": 279.61, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 12, "tool": 2, "target_tool": 3, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 287.44, "line": "Halt Happened at Line: 34,percent: 12, time: 10"}
+{"t": 287.44, "line": "ERROR: Abort during cycle"}
+{"t": 287.63, "vars": {"state": "Alarm", "is_playing": 0, "playedpercent": 12, "tool": 2, "target_tool": 3, "alarm_message": "Abort during cycle", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}

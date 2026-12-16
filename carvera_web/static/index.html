@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="__CSRF_TOKEN__">
+<title>Carvera Hub</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Carvera Hub</h1>
+  <span id="conn" class="badge off">Odpojeno</span>
+  <span id="state" class="badge">N/A</span>
+  <span id="fake" class="badge fake hidden">FAKE režim</span>
+  <nav>
+    <button class="tab active" data-view="status">Stav</button>
+    <button class="tab" data-view="jobs">Joby</button>
+    <button class="tab" data-view="library">Nástroje</button>
+  </nav>
+  <span class="spacer"></span>
+  <button id="btn-notify" class="small">Povolit notifikace</button>
+  <button id="btn-sound" class="small">Test zvuku</button>
+  <button id="btn-bug" class="small bug">Nahlásit problém</button>
+</header>
+
+<dialog id="bug-dialog" class="dialog">
+  <form id="bug-form" method="dialog" class="bug-form">
+    <h2>Nahlásit problém</h2>
+    <div class="hint">Uloží popis, stav stroje za posledních ~15 min, události, sériovou linku, log a chyby z prohlížeče
+      do složky <span class="mono">carvera_web/bugreports/</span>. Nic se nikam neodesílá.</div>
+    <label>Co se stalo? (povinné)
+      <textarea id="bug-desc" rows="6" maxlength="20000" required
+        placeholder="Co jsem dělal, co jsem čekal a co se stalo místo toho…"></textarea></label>
+    <label>Související job
+      <select id="bug-job"><option value="">— žádný —</option></select></label>
+    <label class="check"><input type="checkbox" id="bug-attach"> přiložit vstupy/výstupy jobu (soubory &gt; 20 MB se vynechají)</label>
+    <div class="buttons">
+      <button type="submit" id="bug-submit" class="primary" value="save">Uložit hlášení</button>
+      <button type="button" id="bug-cancel">Zavřít</button>
+    </div>
+    <div id="bug-msg" class="val bug-msg"></div>
+  </form>
+</dialog>
+
+<div id="banner" class="banner hidden"><span id="banner-text"></span><button id="banner-close" class="small">×</button></div>
+
+<section id="tool-card" class="card tool-card hidden">
+  <div class="tool-title">Je potřeba vyměnit tool <span id="tool-card-text">T?</span></div>
+  <div class="tool-sub">(proveď v Controlleru u stroje) · aktuálně ve vřetenu: <span id="tool-card-current">–</span></div>
+</section>
+
+<section id="alarm-card" class="card alarm-card hidden">
+  <div class="tool-title">ALARM</div>
+  <div id="alarm-text" class="tool-sub"></div>
+  <div class="tool-sub">Řeš v Controlleru u stroje (Unlock / Home).</div>
+</section>
+
+<!-- ======================================================== STATUS -->
+<main id="view-status" class="view grid">
+  <section class="card">
+    <h2>Úloha</h2>
+    <div class="row"><span class="lbl">Soubor</span><span id="file" class="val mono">–</span></div>
+    <div class="progress"><div id="progress-bar"></div><span id="progress-text">0 %</span></div>
+    <div class="row"><span class="lbl">Uplynulo</span><span id="elapsed" class="val">0:00:00</span></div>
+    <div class="row"><span class="lbl">Zbývá (odhad)</span><span id="remaining" class="val">–</span></div>
+    <div class="row"><span class="lbl">Řádek</span><span id="lines" class="val">0</span></div>
+    <div class="hint">Web stroj neovládá – spuštění, pauzu, stop, výměnu nástroje, alarmy i odsávání řeš v Controlleru.</div>
+  </section>
+
+  <section class="card">
+    <h2>Stroj</h2>
+    <table class="pos">
+      <tr><th></th><th>X</th><th>Y</th><th>Z</th></tr>
+      <tr><th>WPos</th><td id="wx">–</td><td id="wy">–</td><td id="wz">–</td></tr>
+      <tr><th>MPos</th><td id="mx">–</td><td id="my">–</td><td id="mz">–</td></tr>
+    </table>
+    <div class="row"><span class="lbl">Vřeteno</span><span id="rpm" class="val">0 ot/min</span></div>
+    <div class="row"><span class="lbl">Posuv</span><span id="feed" class="val">0 mm/min</span></div>
+    <div class="row"><span class="lbl">Nástroj</span><span id="tool" class="val">–</span></div>
+    <div class="row"><span class="lbl">Cílový nástroj</span><span id="target-tool" class="val">–</span></div>
+    <div class="row"><span class="lbl">Auto Ext. Out (M331.3)</span><span id="auto-ext" class="val">–</span></div>
+    <div class="row"><span class="lbl">Stroj / firmware</span><span id="fw-version" class="val">–</span></div>
+    <div class="row"><span class="lbl">Controller</span><span id="ctl-version" class="val">–</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Přenos do Carvery</h2>
+    <div class="row"><span class="lbl">Stav</span><span id="upload-state" class="val">–</span></div>
+    <div class="hint">Soubory se posílají ze záložky <b>Joby</b> tlačítkem „Odeslat do Carvery“.</div>
+  </section>
+
+  <section class="card wide">
+    <h2>Události</h2>
+    <ul id="log" class="log"></ul>
+  </section>
+
+  <section class="card wide">
+    <h2>Nahlášené problémy</h2>
+    <div class="hint">Složky v <span class="mono">carvera_web/bugreports/</span>. Oprava: řekni Claudovi „oprav bugreport &lt;název&gt;“.</div>
+    <ul id="bug-list" class="log"></ul>
+  </section>
+
+  <section id="fake-card" class="card wide hidden">
+    <h2>Fake scénáře (jen dev režim – simulují, co uživatel dělá v Controlleru)</h2>
+    <div class="buttons">
+      <button data-scenario="start">Spustit vybraný soubor (výměna toolu ve 40 %)</button>
+      <button data-scenario="tool_done">Potvrdit výměnu toolu</button>
+      <button data-scenario="alarm">Úloha s alarmem ve 30 %</button>
+      <button data-scenario="clear_alarm">Zrušit alarm</button>
+      <button data-scenario="disconnect">Odpojit</button>
+      <button data-scenario="connect">Připojit</button>
+    </div>
+  </section>
+</main>
+
+<!-- ======================================================== JOBS -->
+<main id="view-jobs" class="view jobs-layout hidden">
+  <section class="card job-list-card">
+    <h2>Joby</h2>
+    <div class="buttons">
+      <input id="new-job-name" type="text" placeholder="Název jobu" maxlength="80">
+    </div>
+    <div class="buttons">
+      <button id="btn-new-pcb" class="primary">Nový PCB job</button>
+      <button id="btn-new-gcode">Nový G-code job</button>
+    </div>
+    <ul id="job-list" class="job-list"></ul>
+  </section>
+
+  <section id="job-detail" class="card job-detail">
+    <div id="job-empty" class="hint">Vyber job vlevo nebo vytvoř nový.</div>
+    <div id="job-body" class="hidden">
+      <div class="job-head">
+        <h2 id="job-name">–</h2>
+        <span id="job-status" class="badge">–</span>
+        <span class="spacer"></span>
+        <button id="btn-rename" class="small">Přejmenovat</button>
+        <button id="btn-delete" class="small danger">Smazat</button>
+      </div>
+      <div class="hint mono" id="job-id"></div>
+
+      <!-- PCB inputs -->
+      <div id="pcb-inputs" class="hidden">
+        <h3>1. Vstupní soubory (KiCad)</h3>
+        <div class="inputs">
+          <label>Front Copper (F_Cu .gbr)<input type="file" data-role="front" accept=".gbr,.ger,.gtl,.gbl,.pho,.art"><span class="in-state" data-state="front">–</span></label>
+          <label>Edge Cuts (.gbr)<input type="file" data-role="outline" accept=".gbr,.ger,.gko,.gm1,.gml,.gm"><span class="in-state" data-state="outline">–</span></label>
+          <label>Vrtání (.drl / .xln / .exc)<input type="file" data-role="drill" accept=".drl,.xln,.exc"><span class="in-state" data-state="drill">–</span></label>
+        </div>
+
+        <div id="drill-box" class="hidden">
+          <h3>2. Díry a dostupné vrtáky</h3>
+          <table class="tbl"><thead><tr><th>Průměr díry</th><th>Počet</th></tr></thead><tbody id="drill-sizes"></tbody></table>
+          <div class="hint">Zaškrtni vrtáky, které máš. pcb2gcode zaokrouhlí díry na nejbližší dostupný vrták; díry ≥ min. průměr se frézují (milldrill).</div>
+          <div id="drill-avail" class="checks"></div>
+        </div>
+
+        <h3>3. Nástroje a volby</h3>
+        <div class="roles">
+          <label>Izolace <select data-tool-role="isolation"></select></label>
+          <label>Obrys <select data-tool-role="outline"></select></label>
+          <label>Frézované díry <select data-tool-role="milldrill"></select></label>
+          <label>Vrtání (parametry) <select data-tool-role="drill"></select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="opt-m118" checked> M118 zprávy s názvem nástroje při výměně (konzole Controlleru)</label>
+        <label class="check"><input type="checkbox" id="opt-autoext"> Auto Ext. Out (M331.3) – odsávání se zapíná s vřetenem</label>
+        <div class="hint">Auto Ext. Out (M331.3) vyžaduje Community firmware ≥ 2.2.0c a odsávání připojené na relé Ext Out. Starší firmware řádek ignoruje, proto je výchozí vypnuto.</div>
+        <div class="buttons"><button id="btn-generate" class="primary">Vygenerovat G-code</button>
+          <span id="gen-state" class="val"></span></div>
+      </div>
+
+      <!-- G-code input -->
+      <div id="gcode-inputs" class="hidden">
+        <h3>G-code soubor (.nc / .gcode / .cnc / .tap)</h3>
+        <label>Soubor <input type="file" data-role="gcode" accept=".nc,.gcode,.cnc,.tap"><span class="in-state" data-state="gcode">–</span></label>
+      </div>
+
+      <div id="job-error" class="errbox hidden"></div>
+
+      <div id="job-result" class="hidden">
+        <h3>Výsledek</h3>
+        <ul id="warnings" class="warnings"></ul>
+        <table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th>Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table>
+        <div id="sections-box" class="hidden">
+          <h4>Sekce programu</h4>
+          <table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th>Řádky</th></tr></thead><tbody id="sections-table"></tbody></table>
+        </div>
+        <div id="svgs" class="svgs"></div>
+        <details id="stderr-box" class="hidden"><summary>Výstup pcb2gcode (stderr)</summary><pre id="stderr"></pre></details>
+        <div class="buttons">
+          <a id="dl-gcode" class="btn" href="#">Stáhnout G-code</a>
+          <a id="dl-tools" class="btn" href="#">tools.json</a>
+          <a id="dl-zip" class="btn" href="#">ZIP celého jobu</a>
+        </div>
+      </div>
+
+      <div id="send-box" class="hidden">
+        <h3>Odeslat do Carvery</h3>
+        <div class="buttons"><button id="btn-send" class="primary big">Odeslat do Carvery</button></div>
+        <div class="hint">Nahraje G-code do <span class="mono">/sd/gcodes</span> pod novým jménem
+          <span class="mono">název_RRRRMMDD-HHMM.nc</span> (nic se nepřepíše) a Controller ho vybere.
+          Úlohu pak spusť v Controlleru (origin, autolevel …). Lze jen když je stroj připojený a v Idle.</div>
+        <div id="send-msg" class="val"></div>
+        <h4>Historie odeslání</h4>
+        <ul id="upload-history" class="log"></ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ======================================================== LIBRARY -->
+<main id="view-library" class="view hidden">
+  <section class="card wide">
+    <h2>Knihovna nástrojů</h2>
+    <div class="hint">Soubor <span id="lib-path" class="mono"></span> – stejný soubor používá i desktopové GUI (PyQt).
+      Změny se ukládají hned (atomicky).</div>
+    <table class="tbl"><thead><tr><th>ID</th><th>Název</th><th>Typ</th><th>Ø mm</th><th>ot/min</th><th>posuv</th><th>zanoření</th><th>krok</th><th>hloubka</th><th></th></tr></thead>
+      <tbody id="lib-table"></tbody></table>
+  </section>
+  <section class="card">
+    <h2 id="tool-form-title">Přidat nástroj</h2>
+    <form id="tool-form" class="form">
+      <label>ID <input name="id" required pattern="[a-z0-9][a-z0-9._\-]*" placeholder="drill-0.9"></label>
+      <label>Název <input name="name" required placeholder="Drill 0.9 mm"></label>
+      <label>Typ <select name="type"><option value="vbit">V-bit</option><option value="endmill">End mill</option><option value="drill">Drill</option></select></label>
+      <label>Průměr [mm] <input name="diameter_mm" inputmode="decimal" required></label>
+      <label>Otáčky [ot/min] <input name="spindle_rpm" inputmode="decimal" required></label>
+      <label>Posuv [mm/min] <input name="feed_mm_min" inputmode="decimal" required></label>
+      <label>Zanoření [mm/min] <input name="plunge_mm_min" inputmode="decimal"></label>
+      <label>Krok do hloubky [mm] <input name="stepdown_mm" inputmode="decimal"></label>
+      <label>Hloubka [mm, záporná] <input name="depth_mm" inputmode="decimal"></label>
+      <label>Úhel V-bitu [°] <input name="angle_deg" inputmode="decimal"></label>
+      <label>Poznámka <input name="notes"></label>
+      <div class="buttons">
+        <button type="submit" class="primary" id="tool-save">Uložit</button>
+        <button type="button" id="tool-cancel">Zrušit úpravu</button>
+      </div>
+      <div id="tool-form-msg" class="val"></div>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Výchozí nástroje rolí</h2>
+    <div class="roles" id="lib-defaults">
+      <label>Izolace <select data-default-role="isolation"></select></label>
+      <label>Obrys <select data-default-role="outline"></select></label>
+      <label>Frézované díry <select data-default-role="milldrill"></select></label>
+      <label>Vrtání <select data-default-role="drill"></select></label>
+    </div>
+    <div class="buttons"><button id="btn-save-defaults" class="primary">Uložit výchozí</button></div>
+    <div id="defaults-msg" class="val"></div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

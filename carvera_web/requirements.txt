@@ -1,0 +1,5 @@
+# Carvera Controller Community – pinned exactly (PyPI also carries odd 2026.8.x versions that sort higher)
+carvera-controller-community==2.3.0
+aiohttp>=3.9,<4
+# tests
+pytest>=8

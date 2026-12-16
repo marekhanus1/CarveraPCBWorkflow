@@ -1,0 +1,9 @@
+.venv/
+jobs/
+uploads/
+__pycache__/
+*.pyc
+.pytest_cache/
+logs/
+bugreports/
+run/

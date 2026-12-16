@@ -1,0 +1,179 @@
+"""Cross-site / DNS-rebinding protection, for both the fake and the normal app construction."""
+
+import json
+
+import pytest
+
+from carvera_web import security
+
+from .helpers import Env, run
+
+BOTH = pytest.mark.parametrize("fake", [True, False], ids=["fake", "normal"])
+
+
+def _post_create(env, headers, data=None):
+    return env.client.post("/api/jobs", data=data if data is not None else json.dumps({"name": "x", "type": "pcb"}),
+                           headers=headers)
+
+
+@BOTH
+def test_valid_same_origin_request_accepted(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            r = await _post_create(env, env.headers())
+            assert r.status == 201
+            # Origin absent but Sec-Fetch-Site: same-origin (some browsers omit Origin) is accepted
+            h = env.headers()
+            del h["Origin"]
+            h["Sec-Fetch-Site"] = "same-origin"
+            r = await _post_create(env, h)
+            assert r.status == 201
+
+    run(main())
+
+
+@BOTH
+@pytest.mark.parametrize("origin", ["http://evil.example", "http://127.0.0.1:1", "null", "http://localhost.evil.com:8765"])
+def test_cross_origin_post_rejected(tmp_path, fake, origin):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            r = await _post_create(env, env.headers(Origin=origin))
+            assert r.status == 403 and (await r.json())["error"] == "bad_origin"
+            assert env.store.list() == []
+
+    run(main())
+
+
+@BOTH
+def test_missing_origin_without_fetch_metadata_rejected(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            h = env.headers()
+            del h["Origin"]
+            r = await _post_create(env, h)
+            assert r.status == 403 and (await r.json())["error"] == "missing_origin"
+            h["Sec-Fetch-Site"] = "cross-site"
+            r = await _post_create(env, h)
+            assert r.status == 403
+
+    run(main())
+
+
+@BOTH
+def test_text_plain_post_rejected(tmp_path, fake):
+    """A <form enctype=text/plain> / simple fetch() from another site would send text/plain."""
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            r = await _post_create(env, env.headers(**{"Content-Type": "text/plain"}))
+            assert r.status == 415 and (await r.json())["error"] == "bad_content_type"
+            # JSON endpoint with multipart and multipart endpoint with JSON are refused too
+            job = await env.call("POST", "/api/jobs", {"name": "x", "type": "pcb"}, expect=201)
+            r = await env.client.post("/api/jobs/%s/files/front" % job["id"], data="{}", headers=env.headers())
+            assert r.status == 415
+            assert len(env.store.list()) == 1
+
+    run(main())
+
+
+@BOTH
+@pytest.mark.parametrize("token", [None, "", "wrong"])
+def test_missing_or_bad_csrf_token_rejected(tmp_path, fake, token):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            h = env.headers()
+            if token is None:
+                del h["X-CSRF-Token"]
+            else:
+                h["X-CSRF-Token"] = token
+            r = await _post_create(env, h)
+            assert r.status == 403 and (await r.json())["error"] == "bad_csrf"
+            for method, path in (("DELETE", "/api/jobs/20260101-000000-abcdef"), ("PUT", "/api/library/defaults"),
+                                 ("POST", "/api/jobs/20260101-000000-abcdef/send")):
+                r = await env.client.request(method, path, data="{}", headers=h)
+                assert r.status == 403
+
+    run(main())
+
+
+@BOTH
+@pytest.mark.parametrize("host", ["evil.example:8765", "attacker.com", "127.0.0.1:1", "localhost"])
+def test_bad_host_rejected_even_for_get(tmp_path, fake, host):
+    """DNS rebinding: attacker's name resolving to 127.0.0.1 -> Host header is the attacker's name."""
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            for path in ("/", "/api/state", "/api/jobs", "/api/library"):
+                r = await env.client.get(path, headers={"Host": host})
+                assert r.status == 403, path
+            r = await _post_create(env, env.headers(Host=host))
+            assert r.status == 403
+
+    run(main())
+
+
+@BOTH
+def test_localhost_names_accepted(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            for name in ("localhost", "127.0.0.1", "[::1]"):
+                host = "%s:%d" % (name, env.port)
+                r = await env.client.get("/api/state", headers={"Host": host})
+                assert r.status == 200, name
+                h = env.headers(Host=host, Origin="http://" + host)
+                r = await _post_create(env, h)
+                assert r.status == 201, name
+
+    run(main())
+
+
+@BOTH
+def test_index_embeds_token_and_security_headers(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            r = await env.get("/")
+            html = await r.text()
+            assert env.sec.csrf_token in html and "__CSRF_TOKEN__" not in html
+            assert r.headers["X-Frame-Options"] == "DENY"
+            assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+            assert r.headers["X-Content-Type-Options"] == "nosniff"
+            assert "no-store" in r.headers["Cache-Control"]
+            r = await env.get("/static/app.js")
+            assert r.headers["X-Content-Type-Options"] == "nosniff"
+
+    run(main())
+
+
+def test_tokens_differ_per_process_config():
+    a = security.SecurityConfig.for_bind("127.0.0.1", 8765)
+    b = security.SecurityConfig.for_bind("127.0.0.1", 8765)
+    assert a.csrf_token != b.csrf_token and len(a.csrf_token) >= 32
+
+
+def test_allowed_hosts_loopback_only_by_default():
+    hosts = security.build_allowed_hosts("127.0.0.1", 8765, discover=lambda: {"192.168.1.5", "laptop"})
+    assert hosts == {"localhost:8765", "127.0.0.1:8765", "[::1]:8765"}
+
+
+def test_allowed_hosts_lan_adds_own_addresses_and_extra():
+    hosts = security.build_allowed_hosts("0.0.0.0", 8765, extra=["carvera.lan"],
+                                         discover=lambda: {"192.168.1.5", "Laptop", "fe80::1"})
+    assert {"192.168.1.5:8765", "laptop:8765", "[fe80::1]:8765", "carvera.lan:8765", "localhost:8765"} <= hosts
+    assert "evil.example:8765" not in hosts
+
+
+def test_allow_host_env(monkeypatch):
+    monkeypatch.setenv("CARVERA_WEB_ALLOW_HOSTS", "a.lan, b.lan")
+    cfg = security.SecurityConfig.for_bind("127.0.0.1", 9000, ["c.lan"])
+    assert {"a.lan:9000", "b.lan:9000", "c.lan:9000"} <= cfg.allowed_hosts
+
+
+def test_local_addresses_contains_something():
+    assert isinstance(security.local_addresses(), set)
+
+
+def test_startup_warning_only_for_non_loopback():
+    from carvera_web.server import startup_warning
+
+    assert startup_warning("127.0.0.1") is None and startup_warning("localhost") is None
+    assert "PŘIHLÁŠENÍ" in startup_warning("0.0.0.0")

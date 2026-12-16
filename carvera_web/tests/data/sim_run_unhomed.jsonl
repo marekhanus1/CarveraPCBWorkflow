@@ -1,0 +1,7 @@
+{"t": 0.12, "line": "ERROR: Machine has not been homed. Use M887 to disable homed check"}
+{"t": 0.17, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 0, "tool": -1, "target_tool": -1, "alarm_message": "Machine has not been homed. Use M887 to disable homed check", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 0.42, "vars": {"state": "Alarm", "is_playing": 0, "playedpercent": 0, "tool": -1, "target_tool": -1, "alarm_message": "Machine has not been homed. Use M887 to disable homed check", "halt_reason": 2, "extoutmode": 0, "app.playing": false}}
+{"t": 13.17, "line": "[Caution: Unlocked]"}
+{"t": 13.28, "vars": {"state": "Alarm", "is_playing": 0, "playedpercent": 0, "tool": -1, "target_tool": -1, "alarm_message": "", "halt_reason": 2, "extoutmode": 0, "app.playing": false}}
+{"t": 13.53, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 0, "tool": -1, "target_tool": -1, "alarm_message": "", "halt_reason": 2, "extoutmode": 0, "app.playing": false}}
+{"t": 15.26, "vars": {"state": "N/A", "is_playing": 0, "playedpercent": 0, "tool": -1, "target_tool": -1, "alarm_message": "", "halt_reason": 2, "extoutmode": 0, "app.playing": false}}
