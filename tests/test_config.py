@@ -1,7 +1,7 @@
 import pytest
 
 from pcbcam import ToolLibrary, ToolSelection, build_config, render_config
-from pcbcam.settings import parse_config
+from pcbcam.settings import parse_bool, parse_config
 
 # config.cfg as it was in the repo before the tool library (commit 114b901)
 LEGACY_CONFIG = """
@@ -37,6 +37,9 @@ drill-side=front
 milldrill-diameter=0.8
 min-milldrill-hole-diameter=1.7
 """
+# The seed library keeps every value of the legacy config except the spindle speed: 16000 was
+# lowered to the Carvera Air maximum of 13000 rpm (the firmware clamped it to 13000 anyway).
+EXPECTED_CONFIG = LEGACY_CONFIG.replace("-speed=16000", "-speed=13000")
 
 
 def _default_values(**kw):
@@ -48,7 +51,9 @@ def _default_values(**kw):
 def test_default_config_equals_legacy_config():
     build = _default_values()
     generated = parse_config(render_config(build.values))
-    legacy = parse_config(LEGACY_CONFIG)
+    legacy = parse_config(EXPECTED_CONFIG)
+    assert {k: v for k, v in parse_config(LEGACY_CONFIG).items() if v != legacy[k]} == {
+        "mill-speed": "16000", "cut-speed": "16000", "drill-speed": "16000"}
     assert generated.pop("output-dir") == "/abs/job"
     legacy.pop("output-dir")
     assert generated == legacy
@@ -57,18 +62,21 @@ def test_default_config_equals_legacy_config():
 
 def test_rendered_text_is_line_identical_except_output_dir():
     text = render_config(_default_values().values)
-    legacy = LEGACY_CONFIG.strip().replace("output-dir=output", "output-dir=/abs/job")
+    legacy = EXPECTED_CONFIG.strip().replace("output-dir=output", "output-dir=/abs/job")
     assert text.strip() == legacy
 
 
 def test_drills_available_and_overrides():
-    build = _default_values(drills_available=[1.0, 0.8, 0.8], settings={"zsafe": 3, "nog81": None,
-                                                                          "isolation-width": 2.5})
+    build = _default_values(drills_available=[1.0, 0.8, 0.8], settings={"zsafe": 3, "mirror-axis": None,
+                                                                          "isolation-width": "2.5"})
     v = parse_config(render_config(build.values))
-    assert v["drills-available"] == "0.8,1"
+    # M3: pcb2gcode tolerance syntax, a hole is only snapped to a drill within +-0.15 mm
+    assert v["drills-available"] == "0.8:-0.15:+0.15,1:-0.15:+0.15"
     assert v["zsafe"] == "3"
     assert v["isolation-width"] == "2.5"
-    assert "nog81" not in v
+    assert "mirror-axis" not in v
+    tight = _default_values(drills_available=[0.8], drill_tolerance=0.05)
+    assert tight.values["drills-available"] == "0.8:-0.05:+0.05"
 
 
 def test_reserved_and_option_keys_rejected():
@@ -97,3 +105,81 @@ def test_tool_selection_maps_to_pcb2gcode_keys():
 def test_unknown_role():
     with pytest.raises(ValueError):
         ToolSelection.coerce({"engrave": "x"})
+
+
+# ---- L6: per-job overrides cannot bypass safety -----------------------------------------
+
+@pytest.mark.parametrize("settings", [
+    {"zwork": 0.5},  # tool parameters come from the library
+    {"mill-feed": 5000},
+    {"zdrill": -1},
+    {"metric": 0},
+    {"metricoutput": "0"},
+    {"metric": None},
+    {"nog81": 0},
+    {"nom6": 1},
+    {"preamble": "/etc/passwd"},
+    {"postamble": "x.ngc"},
+    {"software": "mach3"},
+    {"onedrill": 1},
+    {"al-front": 1},
+    {"drills-available": "0.1"},
+    {"drill-side": "back"},
+    {"no-such-option": 1},
+    {"zsafe": 0},
+    {"zsafe": -1},
+    {"zsafe": "abc"},
+    {"zsafe": float("nan")},
+    {"zchange": 1},  # below zsafe 1.5
+    {"zsafe": 40},  # above zchange 30
+    {"zmilldrill": 0.5},
+    {"zbridges": 1},
+    {"min-milldrill-hole-diameter": -1},
+    {"milling-overlap": "150%"},
+    {"voronoi": "maybe"},
+])
+def test_l6_dangerous_settings_rejected(settings):
+    with pytest.raises(ValueError):
+        _default_values(settings=settings)
+
+
+def test_l6_allowed_settings_normalized():
+    v = _default_values(settings={"metric": "1", "zsafe": "2,5", "zchange": 25, "voronoi": "true",
+                                  "milling-overlap": "30%", "min-milldrill-hole-diameter": "inf"}).values
+    assert (v["metric"], v["zsafe"], v["zchange"], v["voronoi"], v["milling-overlap"]) == (1, 2.5, 25, True, "30%")
+    assert render_config(v).count("voronoi=1") == 1
+    assert v["min-milldrill-hole-diameter"] == "inf"
+
+
+# ---- L5: drill list -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("drills", [[float("nan")], [float("inf")], [0], [-1], ["abc"], [True], "0.8", [11]])
+def test_l5_bad_drills_rejected(drills):
+    with pytest.raises(ValueError):
+        _default_values(drills_available=drills)
+
+
+# ---- M7: milled holes larger than the end mill ----------------------------------------------
+
+def test_m7_min_milldrill_at_least_tool_plus_margin():
+    lib = ToolLibrary.default()
+    lib.add({"id": "em-2", "name": "End mill 2 mm", "type": "endmill", "diameter_mm": 2,
+             "spindle_rpm": 12000, "feed_mm_min": 150, "depth_mm": -1.7})
+    roles = ToolSelection.coerce({"milldrill": "em-2"}).resolve(lib)
+    build = build_config(roles)
+    assert build.values["min-milldrill-hole-diameter"] == 2.1
+    assert any("2.1" in w for w in build.warnings)
+    # the default 0.8 mm end mill keeps the configured 1.7 mm
+    assert _default_values().values["min-milldrill-hole-diameter"] == 1.7
+
+
+# ---- L9: strict booleans -------------------------------------------------------------------
+
+def test_l9_parse_bool():
+    for v in (True, 1, "1", "true", "TRUE", "yes", "on"):
+        assert parse_bool(v) is True
+    for v in (False, 0, "0", "false", "no", "off", ""):
+        assert parse_bool(v) is False
+    for v in ("maybe", 2, None, [], "falsch"):
+        with pytest.raises(ValueError):
+            parse_bool(v)

@@ -54,17 +54,18 @@ def test_generate_job(tmp_path):
 
 
 def test_drills_available_rounding(tmp_path):
-    res = generate_job(tmp_path, drill=DRILL, drills_available=[1.0])
-    # 0.8 mm holes are drilled with the 1.0 mm drill, the 2 mm hole is milled
-    assert [(t.number, t.category, t.diameter) for t in res.tools] == [(1, "drill", 1.0), (2, "endmill", 0.8)]
-    assert "drills-available=1" in res.config_path.read_text()
+    # 0.8 mm holes may use the 1.0 mm drill only with a tolerance >= 0.2 mm; the 2 mm hole is milled
+    res = generate_job(tmp_path, drill=DRILL, drills_available=[1.0], drill_tolerance=0.2)
+    assert [(t.number, t.category, t.diameter) for t in res.tools] == [(2, "endmill", 0.8), (4, "drill", 1.0)]
+    assert "drills-available=1:-0.2:+0.2" in res.config_path.read_text()
+    assert any("0.8 mm se vrtají vrtákem 1 mm" in w for w in res.warnings)
 
 
 def test_pcb2gcode_failure(tmp_path):
     bad = tmp_path / "bad.gbr"
     bad.write_text("this is not a gerber\n")
     with pytest.raises(Pcb2GcodeError) as e:
-        generate_job(tmp_path / "job", front=bad, settings={"mill-feed": -5})
+        generate_job(tmp_path / "job", front=bad)
     assert e.value.returncode != 0
     assert e.value.stderr
 

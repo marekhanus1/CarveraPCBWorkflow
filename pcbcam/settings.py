@@ -43,7 +43,170 @@ DEFAULT_OPTIONS = {
 
 # Options the library sets itself; overriding them would break the job directory layout.
 RESERVED_KEYS = {"output-dir", "front", "back", "outline", "drill", "config", "cut-side",
-                 "front-output", "back-output", "outline-output", "drill-output", "milldrill-output"}
+                 "front-output", "back-output", "outline-output", "drill-output", "milldrill-output",
+                 "drill-side", "drills-available", "basename", "noconfigfile"}
+
+# Holes are snapped to an available drill only within this tolerance [mm] (both directions).
+DRILL_TOLERANCE_MM = 0.15
+# The smallest milled hole must be at least this much larger than the milldrill end mill.
+MILLDRILL_MARGIN_MM = 0.1
+
+# Tool parameters come from the tool library; overriding them per job would make the G-code
+# header / M118 name a tool whose parameters are not the ones used.
+TOOL_KEYS = {
+    "mill-diameters", "zwork", "mill-feed", "mill-speed", "mill-vertfeed", "mill-infeed",
+    "cutter-diameter", "zcut", "cut-feed", "cut-speed", "cut-vertfeed", "cut-infeed",
+    "zdrill", "drill-feed", "drill-speed", "milldrill-diameter",
+}
+# Options that must keep the value of DEFAULT_SETTINGS (units, G-code dialect the merge relies on).
+FIXED_KEYS = {"metric": 1, "metricoutput": 1, "nog64": 1, "nog91-1": 1, "nog81": 1}
+# Options that would inject foreign G-code, remove tool changes, probe, or break the drill/tool mapping.
+FORBIDDEN_KEYS = {
+    "preamble", "preamble-text", "postamble", "pre-milling-gcode", "post-milling-gcode", "nom6",
+    "software", "onedrill", "milldrill", "drill-front", "cut-front", "svg", "g64", "no-export",
+    "al-front", "al-back", "al-x", "al-y", "al-probefeed", "al-probe-on", "al-probe-off",
+    "al-probecode", "al-probevar", "al-setzzero",
+}
+
+
+def _num(key, value):
+    if isinstance(value, bool):
+        raise ValueError(f"Nastavení {key}: očekávám číslo, zadáno {value!r}")
+    if isinstance(value, str):
+        try:
+            value = float(value.strip().replace(",", "."))
+        except ValueError:
+            raise ValueError(f"Nastavení {key}: očekávám číslo, zadáno {value!r}") from None
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"Nastavení {key}: očekávám konečné číslo, zadáno {value!r}")
+    return value
+
+
+def _range(lo=None, hi=None, lo_incl=True, hi_incl=True, integer=False):
+    def check(key, value):
+        v = _num(key, value)
+        if integer and v != int(v):
+            raise ValueError(f"Nastavení {key}: očekávám celé číslo, zadáno {value!r}")
+        if lo is not None and (v < lo or (not lo_incl and v == lo)):
+            raise ValueError(f"Nastavení {key}: musí být {'>=' if lo_incl else '>'} {lo:g}, zadáno {value!r}")
+        if hi is not None and (v > hi or (not hi_incl and v == hi)):
+            raise ValueError(f"Nastavení {key}: musí být {'<=' if hi_incl else '<'} {hi:g}, zadáno {value!r}")
+        return int(v) if integer else v
+    return check
+
+
+def _flag(key, value):
+    try:
+        return parse_bool(value)
+    except ValueError:
+        raise ValueError(f"Nastavení {key}: očekávám 0/1 (true/false), zadáno {value!r}") from None
+
+
+def _overlap(key, value):
+    if isinstance(value, str) and value.strip().endswith("%"):
+        _range(0, 100, lo_incl=False, hi_incl=False)(key, value.strip()[:-1])
+        return value.strip()
+    return _range(0, None, lo_incl=False)(key, value)
+
+
+def _choice(*choices):
+    def check(key, value):
+        if not isinstance(value, str) or value.strip() not in choices:
+            raise ValueError(f"Nastavení {key}: povolené hodnoty {', '.join(choices)}, zadáno {value!r}")
+        return value.strip()
+    return check
+
+
+def _min_milldrill(key, value):
+    if isinstance(value, str) and value.strip().lower() == "inf":
+        return "inf"  # pcb2gcode: no milled holes
+    return _range(0, None, lo_incl=False)(key, value)
+
+
+# Per-job overridable pcb2gcode options and their validators (anything else is rejected).
+SETTING_VALIDATORS = {
+    "zsafe": _range(0, 50, lo_incl=False),
+    "zchange": _range(0, 100, lo_incl=False),
+    "spinup-time": _range(0, 60),
+    "mirror-axis": _range(),
+    "milling-overlap": _overlap,
+    "isolation-width": _range(0, 50),
+    "extra-passes": _range(0, 50, integer=True),
+    "offset": _range(0, 10),
+    "tolerance": _range(0, 1, lo_incl=False),
+    "voronoi": _flag,
+    "optimise": _range(0, 1),
+    "eulerian-paths": _flag,
+    "tsp-2opt": _flag,
+    "path-finding-limit": _range(0, None, integer=True),
+    "preserve-thermal-reliefs": _flag,
+    "invert-gerbers": _flag,
+    "draw-gerber-lines": _flag,
+    "fill-outline": _flag,
+    "vectorial": _flag,
+    "backtrack": _range(0, None),
+    "mill-feed-direction": _choice("climb", "conventional", "any"),
+    "bridges": _range(0, 20),
+    "bridgesnum": _range(0, 50, integer=True),
+    "zbridges": _range(-5, 0, hi_incl=True),
+    "g0-vertical-speed": _range(0, None, lo_incl=False),
+    "g0-horizontal-speed": _range(0, None, lo_incl=False),
+    "zmilldrill": _range(-5, 0, hi_incl=False),
+    "min-milldrill-hole-diameter": _min_milldrill,
+    "x-offset": _range(),
+    "y-offset": _range(),
+    "zero-start": _flag,
+    "mirror-absolute": _flag,
+    "ignore-warnings": _flag,
+    "single-thread": _flag,
+}
+
+
+def parse_bool(value) -> bool:
+    """Strict bool: True/False, 1/0, "1"/"0", "true"/"false", "yes"/"no", "on"/"off"."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, float) and value in (0.0, 1.0):
+        return bool(value)
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("1", "true", "yes", "on", "ano"):
+            return True
+        if v in ("0", "false", "no", "off", "ne", ""):
+            return False
+    raise ValueError(f"expected a boolean, got {value!r}")
+
+
+def validate_setting(key: str, value):
+    """Validate one per-job pcb2gcode override; return the normalized value (None = remove)."""
+    if not isinstance(key, str):
+        raise ValueError(f"Neplatný klíč nastavení {key!r}")
+    if key in RESERVED_KEYS:
+        raise ValueError(f"Setting {key!r} is managed by the job and cannot be overridden")
+    if key in DEFAULT_OPTIONS:
+        raise ValueError(f"{key!r} is a post-processing option, pass it in options=")
+    if key in TOOL_KEYS:
+        raise ValueError(f"Nastavení {key!r} pochází z knihovny nástrojů – změň parametry nástroje v knihovně "
+                         f"(jinak by hlavička G-code uváděla nástroj s jinými parametry)")
+    if key in FIXED_KEYS:
+        try:
+            ok = value is not None and parse_bool(value) is bool(FIXED_KEYS[key])
+        except ValueError:
+            ok = False
+        if ok:
+            return FIXED_KEYS[key]
+        raise ValueError(f"Nastavení {key!r} musí zůstat {FIXED_KEYS[key]} (na tom závisí G-code pro Carveru)")
+    if key in FORBIDDEN_KEYS:
+        raise ValueError(f"Nastavení {key!r} není povolené (vložilo by cizí G-code, odstranilo výměny "
+                         f"nástrojů nebo rozbilo přiřazení vrtáků)")
+    validator = SETTING_VALIDATORS.get(key)
+    if validator is None:
+        raise ValueError(f"Neznámé nebo nepovolené nastavení {key!r}; povolená: {', '.join(sorted(SETTING_VALIDATORS))}")
+    if value is None:
+        return None
+    return validator(key, value)
 
 # Key order of the generated file (same order as the former config.cfg); other keys follow.
 CONFIG_ORDER = [
@@ -109,8 +272,27 @@ def format_value(value) -> str:
     return str(value)
 
 
+def normalize_drills(drills_available) -> list[float] | None:
+    """Sorted unique drill diameters [mm]; None = use the hole sizes of the drill file."""
+    if drills_available is None:
+        return None
+    if isinstance(drills_available, (str, bytes)) or not hasattr(drills_available, "__iter__"):
+        raise ValueError(f"drills_available must be a list of diameters, got {drills_available!r}")
+    out = set()
+    for d in drills_available:
+        try:
+            v = float(d.replace(",", ".") if isinstance(d, str) else d)
+        except (TypeError, ValueError):
+            raise ValueError(f"Neplatný průměr vrtáku {d!r}") from None
+        if isinstance(d, bool) or not math.isfinite(v) or not 0 < v <= 10:
+            raise ValueError(f"Neplatný průměr vrtáku {d!r} (musí být číslo v intervalu (0, 10] mm)")
+        out.add(round(v, 3))
+    return sorted(out)
+
+
 def build_config(roles: dict[str, Tool], settings: dict | None = None,
-                 drills_available=None, output_dir: str = ".") -> ConfigBuild:
+                 drills_available=None, output_dir: str = ".",
+                 drill_tolerance: float = DRILL_TOLERANCE_MM) -> ConfigBuild:
     """Return the pcb2gcode option values for a job (not yet rendered)."""
     build = ConfigBuild()
     values = dict(DEFAULT_SETTINGS)
@@ -149,25 +331,41 @@ def build_config(roles: dict[str, Tool], settings: dict | None = None,
         if outline and tool.id != outline.id and (
                 tool.feed_mm_min != outline.feed_mm_min or tool.spindle_rpm != outline.spindle_rpm):
             build.warnings.append(
-                f"Milled holes use feed/speed of the outline tool {outline.name!r}, "
-                f"not of {tool.name!r} (pcb2gcode limitation)")
+                f"Milled holes use feed/speed of the outline tool {outline.name!r} "
+                f"(feed {outline.feed_mm_min:g} mm/min, {outline.spindle_rpm:g} rpm), "
+                f"not of {tool.name!r} (feed {tool.feed_mm_min:g} mm/min, {tool.spindle_rpm:g} rpm) "
+                f"(pcb2gcode limitation)")
 
-    if drills_available is not None:
-        diameters = sorted({round(float(d), 3) for d in drills_available})
-        if any(d <= 0 for d in diameters):
-            raise ValueError(f"Invalid drill diameter in {drills_available!r}")
-        if diameters:
-            values["drills-available"] = ",".join(format_diameter(d) for d in diameters)
+    tol = _range(0, 1)("drill_tolerance", drill_tolerance)
+    diameters = normalize_drills(drills_available)
+    if diameters:
+        # pcb2gcode syntax <diameter>:<-tol>:<+tol>: a hole is rounded only to a drill within the
+        # tolerance (holes outside it are rejected earlier by generate_job, never shrunk)
+        t = format_diameter(tol) if tol else "0"
+        values["drills-available"] = ",".join(f"{format_diameter(d)}:-{t}:+{t}" for d in diameters)
 
+    if settings is not None and not isinstance(settings, dict):
+        raise ValueError(f"settings must be a dict, got {type(settings).__name__}")
     for key, value in (settings or {}).items():
-        if key in RESERVED_KEYS:
-            raise ValueError(f"Setting {key!r} is managed by the job and cannot be overridden")
-        if key in DEFAULT_OPTIONS:
-            raise ValueError(f"{key!r} is a post-processing option, pass it in options=")
+        value = validate_setting(key, value)
         if value is None:
             values.pop(key, None)
         else:
             values[key] = value
+
+    zsafe = _num("zsafe", values.get("zsafe", 0))
+    if "zchange" in values and _num("zchange", values["zchange"]) < zsafe:
+        raise ValueError(f"Nastavení zchange ({values['zchange']}) musí být >= zsafe ({values['zsafe']})")
+
+    # milled holes: the end mill must be clearly smaller than the smallest milled hole
+    if (md := roles.get("milldrill")) and "min-milldrill-hole-diameter" in values:
+        current = values["min-milldrill-hole-diameter"]
+        minimum = round(md.diameter_mm + MILLDRILL_MARGIN_MM, 3)
+        if current != "inf" and float(current) < minimum:
+            values["min-milldrill-hole-diameter"] = minimum
+            build.warnings.append(
+                f"Nejmenší frézovaná díra zvětšena z {format_diameter(float(current))} na "
+                f"{format_diameter(minimum)} mm (fréza {md.name!r} má průměr {format_diameter(md.diameter_mm)} mm)")
 
     build.values = values
     return build

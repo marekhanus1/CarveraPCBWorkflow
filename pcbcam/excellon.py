@@ -12,7 +12,11 @@ def format_diameter(d: float) -> str:
 
 
 def parse_drill_sizes(path) -> dict:
-    """Return {diameter_mm: hole_count} from an Excellon drill file."""
+    """Return {diameter_mm: hole_count} from an Excellon drill file.
+
+    Tools that are defined but never used have a count of 0. Raises ValueError on a malformed
+    tool definition (callers treat an empty result as "no holes").
+    """
     scale = 1.0
     tools = {}  # tool number -> diameter in mm
     counts = {}  # tool number -> hole count
@@ -25,7 +29,11 @@ def parse_drill_sizes(path) -> dict:
             elif line.startswith("METRIC") or line == "M71":
                 scale = 1.0
             elif m := TOOL_DEF_RE.match(line):
-                tools[int(m.group(1))] = float(m.group(2)) * scale
+                try:
+                    diameter = float(m.group(2))
+                except ValueError:
+                    raise ValueError(f"{path}: neplatná definice vrtáku {line!r}") from None
+                tools[int(m.group(1))] = diameter * scale
             elif m := TOOL_SELECT_RE.match(line):
                 current = int(m.group(1))
             elif current is not None and line[:1] in ("X", "Y"):

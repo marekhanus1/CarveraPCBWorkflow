@@ -2,10 +2,13 @@ import json
 import logging
 import shutil
 import sys
+import threading
+import traceback
 from pathlib import Path
 
 from pcbcam import (
     Pcb2GcodeError,
+    PcbCamError,
     ToolLibrary,
     ToolLibraryError,
     format_diameter,
@@ -58,6 +61,8 @@ OUTPUT_DIR = APP_DIR / "output"
 TOOLS_JSON = OUTPUT_DIR / TOOLS_NAME
 # GUI state: drills the user unchecked or added in the drill list
 GUI_SETTINGS_PATH = APP_DIR / "gui_settings.json"
+# tool library file; None = pcbcam default (tool_library.json, shared with the web hub)
+LIBRARY_PATH = None
 # SVGs are rasterized once at this size (longest side, px); higher = sharper zoom, slower render
 SVG_RENDER_SIZE = 4000
 
@@ -72,6 +77,38 @@ def load_gui_settings() -> dict:
 
 def save_gui_settings(data: dict):
     GUI_SETTINGS_PATH.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def load_library() -> ToolLibrary:
+    """Load the tool library from disk (raises on any problem)."""
+    return ToolLibrary.load(LIBRARY_PATH, create=True)
+
+
+def _excepthook(exc_type, exc, tb):
+    """Safety net: PyQt6 aborts the app on an exception escaping a slot unless sys.excepthook is set."""
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc, tb)
+        return
+    logging.error("Unhandled exception", exc_info=(exc_type, exc, tb))
+    app = QApplication.instance()
+    if app is None or threading.current_thread() is not threading.main_thread():
+        return
+    if getattr(_excepthook, "showing", False):
+        return  # an exception while the previous error box is open
+    _excepthook.showing = True
+    try:
+        box = QMessageBox(QMessageBox.Icon.Critical, "Unexpected error",
+                          f"{exc_type.__name__}: {exc}", parent=app.activeWindow())
+        box.setDetailedText("".join(traceback.format_exception(exc_type, exc, tb)))
+        box.exec()
+    except Exception:
+        logging.exception("Cannot show the error dialog")
+    finally:
+        _excepthook.showing = False
+
+
+def install_excepthook():
+    sys.excepthook = _excepthook
 
 
 class FilePickerRow(QWidget):
@@ -153,7 +190,14 @@ class DrillListWidget(QGroupBox):
             try:
                 sizes = parse_drill_sizes(path)
             except OSError as e:
+                sizes = {}
                 QMessageBox.warning(self, "Drill file", f"Cannot read drill file:\n{e}")
+            except Exception as e:  # malformed file: ValueError, pcbcam errors, ...
+                logging.warning("Cannot parse drill file %s: %s", path, e)
+                sizes = {}
+                QMessageBox.warning(self, "Drill file", f"Cannot parse drill file {path}:\n{e}")
+            if not isinstance(sizes, dict):
+                sizes = {}
         if sizes:
             self.info_label.setText(
                 f"Found {len(sizes)} hole size(s). Uncheck drills you don't have and add "
@@ -227,7 +271,11 @@ class DrillListWidget(QGroupBox):
         self.remove_btn.setEnabled(bool(item and item.data(self.CUSTOM_ROLE)))
 
     def selected_diameters(self):
-        """Checked drill diameters, or None when no drill file is loaded (use the file's sizes)."""
+        """Checked drill diameters, or None when no drill file is loaded (use the file's sizes).
+
+        An empty list means the user unchecked every drill; the caller must not pass it to the
+        job (pcbcam would treat it as "use the holes as they are").
+        """
         if self.list.count() == 0:
             return None
         return [e[0] for e in self._entries() if e[2]]
@@ -304,7 +352,8 @@ class ProcessWorker(QObject):
             result = generate_job(OUTPUT_DIR, library=self.library,
                                   drills_available=self.drills_available, **self.inputs)
             self.succeeded.emit(result)
-        except Pcb2GcodeError as e:
+        except (Pcb2GcodeError, PcbCamError, ToolLibraryError) as e:
+            # expected errors (pcb2gcode failure, back side refused, invalid tool library, ...)
             self.failed.emit(str(e))
         except Exception as e:
             logging.exception("Processing failed")
@@ -313,27 +362,49 @@ class ProcessWorker(QObject):
             self.finished.emit()
 
 
+def _file_stamp(path):
+    """Identity of a file version (mtime_ns, size), None if missing."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 class SvgRenderSignals(QObject):
-    rendered = pyqtSignal(str, QImage)
+    # path, file stamp the render started from, viewer generation, image
+    rendered = pyqtSignal(str, object, int, QImage)
 
 
 class SvgRenderTask(QRunnable):
-    def __init__(self, path: str, signals: SvgRenderSignals):
+    def __init__(self, path: str, stamp, generation: int, signals: SvgRenderSignals):
         super().__init__()
         self.path = path
+        self.stamp = stamp
+        self.generation = generation
         self.signals = signals
 
     def run(self):
-        reader = QImageReader(self.path)
-        size = reader.size()
-        if size.isValid():
-            reader.setScaledSize(
-                size.scaled(
-                    QSize(SVG_RENDER_SIZE, SVG_RENDER_SIZE),
-                    Qt.AspectRatioMode.KeepAspectRatio,
+        # an exception escaping QRunnable.run aborts the app, so nothing may leave this method
+        try:
+            reader = QImageReader(self.path)
+            size = reader.size()
+            if size.isValid():
+                reader.setScaledSize(
+                    size.scaled(
+                        QSize(SVG_RENDER_SIZE, SVG_RENDER_SIZE),
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                    )
                 )
-            )
-        self.signals.rendered.emit(self.path, reader.read())
+            image = reader.read()
+            # the file may have been replaced (new Process) while rendering: don't label the old
+            # picture with the new file's stamp
+            stamp = self.stamp if _file_stamp(self.path) == self.stamp else None
+            self.signals.rendered.emit(self.path, stamp, self.generation, image)
+        except RuntimeError:
+            pass  # the viewer was destroyed (window closed) while rendering
+        except Exception:
+            logging.exception("Rendering %s failed", self.path)
 
 
 class ZoomableView(QGraphicsView):
@@ -357,12 +428,16 @@ class ZoomableView(QGraphicsView):
 class SvgViewer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.cache = {}  # path -> (mtime, QPixmap)
+        self.cache = {}  # path -> (file stamp, QPixmap)
+        # bumped by clear(): renders started for an earlier Process are ignored
+        self.generation = 0
+        # True once a Process of this session succeeded; outputs of earlier sessions are never shown
+        self.has_results = False
         self.last_export = None
         # G-code of the last successful Process in this session; None = nothing to export
         # (a stale merged.nc of an earlier/failed run must never be exported)
         self.gcode_path = None
-        self.pending = set()
+        self.pending = set()  # (path, stamp) being rendered
         self.signals = SvgRenderSignals()
         self.signals.rendered.connect(self._on_rendered)
 
@@ -419,6 +494,16 @@ class SvgViewer(QWidget):
         self.pixmap_item.setPixmap(QPixmap())
         self.spinner.stop()
         self.status_label.clear()
+        self.has_results = False
+        self.generation += 1
+        self.pending.clear()
+        self.cache.clear()
+
+    def show_results(self, gcode_path):
+        """Show the outputs of a successful Process."""
+        self.has_results = True
+        self.refresh()
+        self.set_gcode(gcode_path if gcode_path and Path(gcode_path).exists() else None)
 
     def export_gcode(self):
         source = self.gcode_path
@@ -441,6 +526,11 @@ class SvgViewer(QWidget):
         self.status_label.setText(f"Exported to {path}")
 
     def refresh(self):
+        if not self.has_results:
+            self.file_list.clear()
+            self.pixmap_item.setPixmap(QPixmap())
+            self.status_label.setText("No results in this session yet, run Process first.")
+            return
         current = self.file_list.currentItem()
         current_name = current.text() if current else None
         names = sorted(p.name for p in OUTPUT_DIR.glob("*.svg"))
@@ -462,33 +552,39 @@ class SvgViewer(QWidget):
         if not name:
             return
         path = str(OUTPUT_DIR / name)
-        try:
-            mtime = Path(path).stat().st_mtime
-        except FileNotFoundError:
+        stamp = _file_stamp(path)
+        if stamp is None:
             return
 
         cached = self.cache.get(path)
-        if cached and cached[0] == mtime:
+        if cached and cached[0] == stamp:
             self._display(cached[1])
             return
 
         self.pixmap_item.setPixmap(QPixmap())
         self.status_label.setText(f"Rendering {name}...")
         self.spinner.start()
-        if path not in self.pending:
-            self.pending.add(path)
-            QThreadPool.globalInstance().start(SvgRenderTask(path, self.signals))
+        if (path, stamp) not in self.pending:
+            self.pending.add((path, stamp))
+            QThreadPool.globalInstance().start(SvgRenderTask(path, stamp, self.generation, self.signals))
 
-    def _on_rendered(self, path: str, image: QImage):
-        self.pending.discard(path)
+    def _on_rendered(self, path: str, stamp, generation: int, image: QImage):
+        if generation != self.generation:
+            return  # render of a previous Process' file
+        if stamp is None:
+            # the file changed while rendering; render the current version again
+            self.pending = {p for p in self.pending if p[0] != path}
+            current = self.file_list.currentItem()
+            if current and str(OUTPUT_DIR / current.text()) == path:
+                self._show(current.text())
+            return
+        self.pending.discard((path, stamp))
         pixmap = QPixmap.fromImage(image)
-        try:
-            self.cache[path] = (Path(path).stat().st_mtime, pixmap)
-        except FileNotFoundError:
-            pass
+        if _file_stamp(path) == stamp:
+            self.cache[path] = (stamp, pixmap)
 
         current = self.file_list.currentItem()
-        if current and str(OUTPUT_DIR / current.text()) == path:
+        if current and str(OUTPUT_DIR / current.text()) == path and _file_stamp(path) == stamp:
             if image.isNull():
                 self.spinner.stop()
                 self.status_label.setText(f"Failed to render {current.text()}")
@@ -533,10 +629,17 @@ class ToolListTab(QWidget):
         self.table.setRowCount(0)
         self.status_label.setText(message)
 
+    def set_note(self, note: str):
+        """Extra line under the status (e.g. the tool library changed since this Process)."""
+        text = self.status_label.text().split("\n")[0]
+        self.status_label.setText(f"{text}\n{note}" if note else text)
+
     def refresh(self):
         self.table.setRowCount(0)
         try:
             tools = json.loads(TOOLS_JSON.read_text())
+            if not isinstance(tools, list):
+                raise ValueError("tools.json is not a list")
         except (OSError, ValueError):
             self.status_label.setText("No tool list yet, run Process first.")
             return
@@ -544,18 +647,26 @@ class ToolListTab(QWidget):
             f"{len(tools)} tool(s). When Carvera asks for a tool number, insert the tool listed here."
         )
         for tool in tools:
+            if not isinstance(tool, dict):
+                continue
             row = self.table.rowCount()
             self.table.insertRow(row)
-            number = QTableWidgetItem(f"T{tool['number']}")
+            number = QTableWidgetItem(f"T{tool.get('number', '?')}")
             bold = number.font()
             bold.setBold(True)
             number.setFont(bold)
+            diameter = tool.get("diameter")
+            try:
+                diameter_text = f"{format_diameter(float(diameter))} mm"
+            except (TypeError, ValueError):
+                diameter_text = str(diameter or "")
+            operations = tool.get("operations") or []
             values = [
                 number,
-                QTableWidgetItem(tool.get("name", "")),
-                QTableWidgetItem(tool["type"]),
-                QTableWidgetItem(f"{format_diameter(tool['diameter'])} mm"),
-                QTableWidgetItem(", ".join(tool["operations"])),
+                QTableWidgetItem(str(tool.get("name", ""))),
+                QTableWidgetItem(str(tool.get("type", ""))),
+                QTableWidgetItem(diameter_text),
+                QTableWidgetItem(", ".join(map(str, operations))),
             ]
             for col, item in enumerate(values):
                 self.table.setItem(row, col, item)
@@ -568,25 +679,74 @@ class MainWindow(QMainWindow):
         self.resize(900, 600)
 
         self.library = self._load_library()
+        # library snapshot used by the last successful Process (to notice later edits, e.g. in the web hub)
+        self.processed_library = None
 
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
 
         self.last_result = None  # pcbcam.JobResult of the last successful Process
+        self._worker_thread = None  # QThread of the running Process
+        self.worker = None
+        self._close_when_done = False
+        self._worker_library = None
         self.tabs.addTab(self._create_gerber_tab(), "Gerber Files")
         self.viewer = SvgViewer()
         self.tabs.addTab(self.viewer, "Results")
         self.tool_list = ToolListTab()
         self.tabs.addTab(self.tool_list, "Tool List")
+        # outputs of an earlier session (output/*.svg, tools.json) are not shown as current results
         self.viewer.refresh()
-        self.tool_list.refresh()
+        self.tool_list.clear("No tool list yet, run Process first.")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        app = QApplication.instance()
+        if app is not None:
+            # app.quit() with a running Process: wait for pcb2gcode instead of destroying a running QThread
+            app.aboutToQuit.connect(self._wait_for_worker)
 
     def _load_library(self) -> ToolLibrary:
         try:
-            return ToolLibrary.load(create=True)
-        except (OSError, ToolLibraryError) as e:
+            return load_library()
+        except Exception as e:  # OSError, ToolLibraryError, anything else: never crash on start
+            logging.warning("Cannot load the tool library: %s", e)
             QMessageBox.warning(self, "Tool library", f"Cannot load the tool library, using defaults:\n{e}")
             return ToolLibrary.default()
+
+    def _reload_library(self) -> bool:
+        """Re-read tool_library.json (it may have been edited in the web hub). False = unusable."""
+        try:
+            self.library = load_library()
+            return True
+        except Exception as e:
+            logging.warning("Cannot reload the tool library: %s", e)
+            QMessageBox.critical(
+                self, "Tool library",
+                f"Cannot load the tool library, fix it (e.g. in the web hub) and try again:\n{e}")
+            return False
+
+    @staticmethod
+    def _library_snapshot(library):
+        try:
+            return library.to_dict()
+        except Exception:
+            return None
+
+    def _on_tab_changed(self, index):
+        if self.tabs.widget(index) is not self.tool_list or self.processing:
+            return
+        try:
+            current = self._library_snapshot(load_library())
+        except Exception as e:
+            self.tool_list.set_note(f"Cannot read the tool library: {e}")
+            return
+        if self.processed_library is not None and current != self.processed_library:
+            self.tool_list.set_note("The tool library changed since this Process, run Process again.")
+        else:
+            self.tool_list.set_note("")
+
+    @property
+    def processing(self) -> bool:
+        return self._worker_thread is not None
 
     def _create_gerber_tab(self) -> QWidget:
         tab = QWidget()
@@ -635,44 +795,96 @@ class MainWindow(QMainWindow):
         return tab
 
     def on_process(self):
+        if self.processing:
+            return
+        drills = self.drill_list.selected_diameters()
+        if drills is not None and not drills and self.drill.get_path():
+            QMessageBox.warning(
+                self, "Available drills",
+                "No drill is checked in Available Drills.\n\n"
+                "Check the drills you have (holes are rounded to the nearest checked drill).")
+            self.status_label.setText("No drill selected")
+            return
+        if not drills:
+            drills = None  # no drill file / no list: use the file's hole sizes as they are
+        if not self._reload_library():
+            self.status_label.setText("Tool library error")
+            return
+
         self.process_btn.setEnabled(False)
         self.status_label.setText("Processing...")
         self.status_label.setToolTip("")
         self.spinner.start()
         # drop the previous board's results so they cannot be exported/used after a failed run
         self.last_result = None
+        self.processed_library = None
         self.viewer.clear()
         self.tool_list.clear("Processing...")
 
-        self.thread = QThread(self)
+        thread = QThread(self)
         self.worker = ProcessWorker(
             self.library,
             self.front_copper.get_path(),
             self.bottom_copper.get_path(),
             self.outline.get_path(),
             self.drill.get_path(),
-            self.drill_list.selected_diameters())
-        self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run)
+            drills)
+        self.worker.moveToThread(thread)
+        thread.started.connect(self.worker.run)
         self.worker.failed.connect(self.on_process_failed)
         self.worker.succeeded.connect(self.on_process_succeeded)
         self.worker.finished.connect(self.on_process_finished)
-        self.worker.finished.connect(self.thread.quit)
-        self.worker.finished.connect(self.worker.deleteLater)
-        self.thread.finished.connect(self.thread.deleteLater)
-        self.thread.start()
+        self.worker.finished.connect(thread.quit)
+        self._worker_thread = thread
+        self._worker_library = self._library_snapshot(self.library)
+        thread.start()
+
+    def _wait_for_worker(self):
+        """Block until the running Process (pcb2gcode) ends; the QThread must not be destroyed while running."""
+        thread = self._worker_thread
+        if thread is None:
+            return
+        thread.quit()  # leaves the event loop once ProcessWorker.run returns
+        thread.wait()
 
     def on_process_finished(self):
+        self._wait_for_worker()
+        thread, self._worker_thread = self._worker_thread, None
+        if thread is not None:
+            thread.deleteLater()
+        if self.worker is not None:
+            self.worker.deleteLater()
+            self.worker = None
         self.spinner.stop()
         self.process_btn.setEnabled(True)
         result = self.last_result
         if result is not None:
-            self.viewer.refresh()
+            self.processed_library = self._worker_library
+            self.viewer.show_results(result.gcode_path)
             self.tool_list.refresh()
-            self.viewer.set_gcode(result.gcode_path if Path(result.gcode_path).exists() else None)
             self.tabs.setCurrentWidget(self.viewer)
         else:
             self.tool_list.clear("Processing failed, no tool list.")
+        if self._close_when_done:
+            self._close_when_done = False
+            QTimer.singleShot(0, self.close)
+
+    def closeEvent(self, event):
+        if not self.processing:
+            event.accept()
+            return
+        # closing now would destroy the running QThread (abort) or orphan pcb2gcode
+        answer = QMessageBox.question(
+            self, "Processing in progress",
+            "pcb2gcode is still running.\n\nClose the window as soon as processing finishes?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        if answer == QMessageBox.StandardButton.Yes and self.processing:
+            self._close_when_done = True
+            self.status_label.setText("Processing... (the window closes when done)")
+        event.ignore()
+        if not self.processing:  # finished while the question was open
+            QTimer.singleShot(0, self.close)
 
     def on_process_succeeded(self, result):
         self.last_result = result
@@ -682,12 +894,16 @@ class MainWindow(QMainWindow):
 
     def on_process_failed(self, message: str):
         self.status_label.setText("Failed")
+        if self._close_when_done:
+            logging.error("Processing failed: %s", message)
+            return  # the user is closing the window; don't block on a dialog
         QMessageBox.critical(self, "Processing failed", message)
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     app = QApplication(sys.argv)
+    install_excepthook()
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
