@@ -1,0 +1,10 @@
+# Přesné verze ověřené na vývojovém notebooku (Debian 13, Python 3.13.5) – pip constraints pro .venv (pcbcam + PyQt6 GUI).
+# Použití: deploy/install.sh (pip install -r requirements.txt -r requirements-dev.txt -c deploy/constraints-gui.txt).
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.1
+PyQt6_sip==13.12.0
+pytest==9.2.0

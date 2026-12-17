@@ -13,6 +13,21 @@ uživatele – ne jako systémová služba.
 | `carvera-web.desktop` | varianta A: XDG autostart (GNOME po přihlášení) |
 | `carvera-web.service` | varianta B: systemd `--user` jednotka (restart po pádu, journald) |
 | `carvera-web.conf.example` | vzor lokální konfigurace (port, host); kopie `carvera-web.conf` je v `.gitignore` |
+| `install.sh` | instalace / kontrola prostředí (`--check`, venvy, conf, `--autostart`, `--systemd`) – nic nespouští |
+| `INSTALL.md` | **návod pro notebook u Carvery (MX Linux / Debian 13, i bez systemd)** |
+| `constraints-web.txt`, `constraints-gui.txt` | přesné verze pip balíčků ověřené na vývojovém notebooku |
+
+Nová instalace (jiný notebook): postupuj podle [`INSTALL.md`](INSTALL.md).
+
+## Host bez systemd (MX Linux se sysvinit)
+
+Skripty zjistí, zda je systemd init (`/run/systemd/system` existuje, jako `sd_booted(3)`). Pokud ne,
+**systemctl vůbec nevolají**, vypíšou „systemd neběží jako init … pracuji přímo s procesem (PID soubor)“
+a start/stop/restart jdou přes PID soubor (`setsid nohup`, SIGINT → SIGTERM) – kontrola stavu stroje
+(exit 2 / 3) platí stejně. Displej: bez `DISPLAY` nebo z SSH se použije první lokální X server
+(`/tmp/.X11-unix/X<n>` → `DISPLAY=:<n>`, `XAUTHORITY=~/.Xauthority`, pokud existuje). Automatický start
+jen varianta A (XDG autostart, `deploy/install.sh --autostart`); `install.sh --systemd` na takovém
+systému odmítne.
 
 ## Doporučení pro tento notebook
 
@@ -69,12 +84,12 @@ systemctl --user daemon-reload
 ## Varianta A – XDG autostart
 
 ```bash
-mkdir -p ~/.config/autostart
-ln -sf "$PWD/deploy/carvera-web.desktop" ~/.config/autostart/carvera-web.desktop
+deploy/install.sh --autostart     # vygeneruje ~/.config/autostart/carvera-web.desktop
 ```
 
-`Exec=` v `.desktop` obsahuje absolutní cestu `/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/...`
-(XDG nezná `~`); při přesunu repozitáře ji uprav. Po přihlášení GNOME spustí `carvera-web-start.sh`,
+`install.sh` zkopíruje `deploy/carvera-web.desktop` a v `Exec=` nastaví absolutní cestu k tomuto
+repozitáři (XDG nezná `~`; šablona má cestu vývojového notebooku). Ručně (jen při stejné cestě):
+`ln -sf "$PWD/deploy/carvera-web.desktop" ~/.config/autostart/carvera-web.desktop`. Po přihlášení GNOME spustí `carvera-web-start.sh`,
 který launcher odpojí (`setsid nohup`) a výstup zapisuje do `carvera_web/logs/launcher.out`.
 Po pádu se nic samo nerestartuje – spusť `deploy/carvera-web-start.sh`.
 
@@ -89,30 +104,88 @@ deploy/carvera-web-stop.sh
 deploy/carvera-web-start.sh
 ```
 
-Restart i stop se nejdřív zeptají `http://127.0.0.1:<port>/api/state` (+ `/api/jobs`) a **odmítnou**
-(exit 2, česká hláška s důvody), pokud:
-- běží úloha (`playing`) nebo je stroj ve stavu Run / Hold / Pause / Home,
-- stroj čeká na **výměnu nástroje** (stav Tool – potvrzuje se v Controlleru, restart by ji přerušil),
-- probíhá **přenos souboru** do Carvery nebo Controller něco přenáší / načítá,
-- generuje se G-code (pcb2gcode).
+Restart i stop se nejdřív zeptají `http://127.0.0.1:<port>/api/state` (+ `/api/jobs`); kontrolu dělá
+`deploy/safety_check.py` (jen standardní knihovna, těla odpovědí dostává jako soubory). Kontrola je
+**fail-safe**: za bezpečné se považuje jen to, co výslovně odpovídá seznamu povolených stavů.
 
-Když web neodpovídá a stav nejde ověřit → exit 3. `--force` kontrolu přeskočí (na vlastní riziko).
+**Odmítnou s exit 2** (česká hláška s důvody), pokud:
+- běží úloha (`playing`),
+- stroj je připojený a jeho stav **není** `Idle`, `Alarm` ani `Sleep` (tj. i Run / Hold / Pause / Home /
+  Door / cokoliv neznámého); stav **Tool** = čeká na výměnu nástroje (potvrzuje se v Controlleru),
+- probíhá **přenos souboru** do Carvery (`upload_in_progress`, `upload.state == "uploading"`) nebo
+  Controller něco přenáší / načítá (`busy`),
+- Controller se právě připojuje / načítá (`controller_loading`),
+- generuje se G-code (pcb2gcode, job ve stavu `generating`).
+
+Odpojený stroj (`connected: false`, stav `N/A`) je bezpečný.
+
+**Odmítnou s exit 3** („nelze ověřit stav stroje“), když:
+- web **neodpovídá** (`/api/state` nebo `/api/jobs` – chyba spojení / HTTP chyba),
+- odpověď je **neplatná**: není to JSON objekt, `ready` není `true`, `ts` chybí nebo je starší / novější
+  než 10 s, chybí klíče `state` / `playing` / `connected` nebo mají špatný typ, `/api/jobs` není seznam.
+
+`--force` kontrolu přeskočí (na vlastní riziko). Těsně před odesláním signálu (nebo `systemctl stop /
+restart`) se stav kontroluje ještě jednou.
+
+**Exit 1 (odmítnuto, nic se nespustí ani nezastaví)**, když:
+- na portu běží něco, co skripty neumí zastavit – web odpovídá, ale není tu launcher se zamčeným PID
+  souborem ani aktivní jednotka (např. ručně spuštěný fake server). Restart/start by jinak spustil druhou
+  instanci = skutečný Controller, který se připojí ke stroji. Platí i s `--force`.
+- restart, když `/api/state` hlásí `"fake": true` (spravovaný fake server): restart by místo něj spustil
+  skutečný Controller. Povolí jen `CARVERA_WEB_ALLOW_FAKE=1` (testy, spolu s `CARVERA_WEB_PYTHON` wrapperem).
+- chybí python launcheru (`carvera_web/.venv/bin/python` / `CARVERA_WEB_PYTHON`) – žádný tichý fallback
+  na systémový `python3`.
+- neplatné volby (`--timeout` musí být celé číslo 1–3600, port 1–65535, volba bez hodnoty).
+
+Za „náš“ proces se považuje jen PID ze zamčeného PID souboru, který je živý, má v příkazové řádce přesně
+`-m carvera_web.launcher` (nebo `-m carvera_web.fake_server`) a sám ten PID soubor drží otevřený.
 
 Zastavení: se systemd jednotkou `systemctl --user stop`, jinak podle PID souboru
 `carvera_web/run/launcher.pid`: SIGINT (jako Ctrl+C – launcher odpojí adapter, zastaví Controller
-a web), po `--timeout` (30 s) SIGTERM, po dalších 15 s chyba (s `--force` SIGKILL).
+a web), po `--timeout` (30 s) SIGTERM, po dalších 15 s (`CARVERA_WEB_TERM_TIMEOUT`) chyba exit 4
+(s `--force` SIGKILL).
+Systemd větev se použije, jen když je jednotka aktivní a její `MainPID` je proces z PID souboru (nebo
+PID soubor zatím nikdo nedrží). **`--port` nebo `--pid-file` na příkazové řádce znamenají `--no-systemd`**
+(skript pak pracuje jen s procesem z daného PID souboru, produkční jednotky se nedotkne).
 Start: se systemd jednotkou `systemctl --user start`, jinak `setsid nohup` s venv pythonem a
-**normálním prostředím uživatele** (běžný `~/.kivy`, tedy i auto-reconnect USB). Spuštěno z SSH
-bez `DISPLAY` si skript vezme `DISPLAY`/`XAUTHORITY` ze `systemctl --user show-environment`.
+**normálním prostředím uživatele** (běžný `~/.kivy`, tedy i auto-reconnect USB). Bez `DISPLAY` – nebo
+spuštěno z SSH (`SSH_CONNECTION`), kde by přesměrovaný `DISPLAY` poslal okno na vzdálený stroj – si skript
+vezme `DISPLAY`/`XAUTHORITY` ze `systemctl --user show-environment`. `--dry-run` vypíše, který displej
+by použil. Čekání na start skončí hned, když spuštěný proces (nebo jednotka) mezitím umře.
 
 Volby: `--port N`, `--pid-file F`, `--force`, `--dry-run`, `--no-systemd`, `--timeout S`,
 `-- ARGY` (další argumenty launcheru, jen start/restart bez systemd).
-Konfigurace: proměnné `CARVERA_WEB_PORT`, `CARVERA_WEB_HOST`, `CARVERA_WEB_ALLOW_HOSTS`,
-`CARVERA_WEB_PID_FILE`, `CARVERA_WEB_LOG_DIR`, nebo soubor `deploy/carvera-web.conf`.
-Návratové kódy: 0 OK, 1 chyba, 2 odmítnuto (stroj pracuje), 3 stav nelze ověřit, 4 proces nejde zastavit.
+Konfigurace (příkazová řádka > prostředí > `deploy/carvera-web.conf` > výchozí):
+
+| Proměnná | Výchozí | Význam |
+|---|---|---|
+| `CARVERA_WEB_PORT` | 8765 | port webu |
+| `CARVERA_WEB_HOST`, `CARVERA_WEB_ALLOW_HOSTS` | 127.0.0.1 | pro launcher (bind, povolené Host) |
+| `CARVERA_WEB_CHECK_HOST` | 127.0.0.1 | kam se skripty ptají na `/api/state` a testují obsazený port |
+| `CARVERA_WEB_PID_FILE` | `carvera_web/run/launcher.pid` | PID soubor launcheru |
+| `CARVERA_WEB_LOG_DIR` | `carvera_web/logs` | kam jde `launcher.out` |
+| `CARVERA_WEB_CONF` | `deploy/carvera-web.conf` | konfigurační soubor (`/nonexistent` = žádný) |
+| `CARVERA_WEB_PYTHON` | `carvera_web/.venv/bin/python` | python launcheru (musí existovat) |
+| `CARVERA_WEB_UNIT` | `carvera-web.service` | jméno systemd `--user` jednotky |
+| `CARVERA_WEB_TERM_TIMEOUT` | 15 | čekání po SIGTERM (s) |
+| `CARVERA_WEB_ALLOW_FAKE` | – | `1` = restart smí nahradit fake server (jen testy) |
+| `CARVERA_WEB_SYSTEMD_RUNDIR` | `/run/systemd/system` | test „je systemd init?“ (testy: neexistující cesta = host bez systemd) |
+| `CARVERA_WEB_X11_DIR` | `/tmp/.X11-unix` | X sockety pro volbu displeje bez systemd |
+
+Návratové kódy: 0 OK, 1 chyba / odmítnuto (cizí proces na portu, fake, volby), 2 odmítnuto (stroj
+pracuje), 3 stav nelze ověřit (web neodpovídá / neplatná odpověď), 4 proces nejde zastavit.
 
 Jedna instance: launcher drží po celou dobu běhu `flock` na PID souboru; druhý launcher skončí
-s exit 3 („už běží“). Zastaralý PID soubor po pádu (nikdo nedrží zámek) start neblokuje.
+s exit 3 („už běží“). Zastaralý PID soubor po pádu (nikdo nedrží zámek) start neblokuje. Při ukončení
+launcher PID soubor smaže jen tehdy, když na cestě pořád leží jím zamčený soubor (stejný inode); nový
+launcher po zamčení ověří, že zamkl soubor, který na cestě skutečně je (jinak to zkusí znovu).
+
+Kontrola skriptů: `shellcheck deploy/*.sh` (bez `-x` i s ním; `# shellcheck source-path=SCRIPTDIR`),
+testy `carvera_web/tests/test_deploy_scripts.py` a `test_logsetup_pidfile.py` (fake/dummy servery na
+volných portech, `systemctl` nahrazený stubem, launcher nahrazený fake serverem – stroje se nedotknou;
+host bez systemd simuluje `CARVERA_WEB_SYSTEMD_RUNDIR`; `install.sh` se testuje v kopii repozitáře
+s falešným `HOME` a stuby `sudo`/`systemctl`/`id`/venv pythonu). Bez shellcheck v `PATH` se jeho test
+přeskočí; jinak `SHELLCHECK=/cesta/shellcheck` (např. z `pip install shellcheck-py` ve vlastním venvu).
 
 ## Logy
 

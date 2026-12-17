@@ -1,0 +1,316 @@
+# Instalace na notebook u Carvery (MX Linux / Debian 13)
+
+Návod pro **ruční** instalaci webového hubu `carvera_web` (Carvera Controller Community 2.3.0 + web
+v jednom procesu), knihovny `pcbcam` a desktopového GUI na notebook, který je trvale připojený
+USB kabelem ke **Makera Carvera AIR**. Cílový systém: **MX Linux na Debianu 13 (trixie)**; platí i pro
+čistý Debian 13. Všechny příkazy spouštěj v terminálu **jako běžný uživatel** (ne root), z grafické
+relace (přihlášená plocha). Kde je potřeba `sudo`, je to výslovně napsané.
+
+> **Zásady:** USB port ke stroji smí mít otevřený jen **jeden** program. Starý Controller a hub
+> nikdy nespouštěj současně. Veškeré ovládání stroje (připojení, homing, origin, probe, start úlohy,
+> výměna nástroje, alarm/Unlock, odsávání) zůstává **v okně Controlleru** – web jen informuje a umí
+> nahrát soubor na SD kartu.
+
+Přehled kroků:
+
+1. [Systémové balíčky](#1-systémové-balíčky)
+2. [Stažení repozitáře](#2-stažení-repozitáře)
+3. [pcb2gcode](#3-pcb2gcode)
+4. [Přístup k sériovému portu (dialout)](#4-přístup-k-sériovému-portu-dialout)
+5. [Zálohy a starý Controller](#5-zálohy-a-starý-controller)
+6. [Instalace (`deploy/install.sh`)](#6-instalace-deployinstallsh)
+7. [První spuštění](#7-první-spuštění)
+8. [Web z telefonu v LAN](#8-web-z-telefonu-v-lan)
+9. [Automatický start po přihlášení](#9-automatický-start-po-přihlášení)
+10. [Každodenní provoz, restart, aktualizace](#10-každodenní-provoz-restart-aktualizace)
+11. [Logy a hlášení chyb](#11-logy-a-hlášení-chyb)
+12. [Firmware stroje](#12-firmware-stroje)
+13. [Odinstalace / návrat ke starému Controlleru](#13-odinstalace--návrat-ke-starému-controlleru)
+
+---
+
+## 1. Systémové balíčky
+
+```bash
+sudo apt update
+sudo apt install git curl python3 python3-venv \
+    libgl1 libmtdev1t64 libhidapi-hidraw0 xclip \
+    libegl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+    libxcb-render-util0 libxcb-shape0 libxcb-xkb1
+```
+
+- `python3` + `python3-venv`: Debian 13 má Python 3.13 (vývoj probíhá na 3.13.5).
+- `libgl1`: okno Controlleru (Kivy). Ostatní Kivy knihovny (SDL2 …) jsou přibalené v pip balíčku.
+- `libmtdev1t64`, `xclip`: doporučené (bez nich jen varování v logu / nefunkční schránka),
+  `libhidapi-hidraw0`: jen pro USB pendant WHB04.
+- `libegl1`, `libxcb-*`, `libxkbcommon-x11-0`: jen pro desktopové PyQt6 GUI (`main.py`).
+  Bez GUI je můžeš vynechat a instalovat s `--no-gui`.
+
+`deploy/install.sh --check` (krok 6) vypíše přesně to, co na daném stroji chybí, včetně řádku `sudo apt install …`.
+
+## 2. Stažení repozitáře
+
+```bash
+mkdir -p ~/Documents/CarveraPCB
+git clone -b feature/web-hub https://github.com/marekhanus1/CarveraPCBWorkflow.git \
+    ~/Documents/CarveraPCB/CarveraPCBWorkflow
+cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
+git log -1 --oneline        # pro kontrolu: poslední commit větve feature/web-hub
+```
+
+Cesta je stejná jako na vývojovém notebooku (dokumentace s ní počítá), ale funguje jakákoli cesta
+**bez mezer a diakritiky**. Všechny další příkazy spouštěj z tohoto adresáře.
+
+## 3. pcb2gcode
+
+Potřeba jen pro PCB joby (Gerber → G-code); obecné G-code joby fungují i bez něj.
+**Debian 13 balíček `pcb2gcode` nemá** (`apt-cache policy pcb2gcode` nic nenajde), proto ze zdrojů.
+Na vývojovém notebooku (Debian 13, Boost 1.83, GEOS 3.13, gerbv 2.10) běží `pcb2gcode 3.0.4`,
+přesně commit `4004ea18` (= `v3.0.4-20-g4004ea18`), sestavený takto:
+
+```bash
+sudo apt install build-essential cmake pkgconf git libboost-program-options-dev \
+    gerbv libgtk2.0-dev librsvg2-dev libgeos-dev
+git clone https://github.com/pcb2gcode/pcb2gcode.git ~/src/pcb2gcode
+cd ~/src/pcb2gcode
+git checkout 4004ea18            # ověřená verze; čistý tag v3.0.4 by měl fungovat taky – ověř
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+sudo cmake --install build       # -> /usr/local/bin/pcb2gcode
+cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
+pcb2gcode --version              # první řádek musí být 3.0.4
+```
+
+(`gerbv` dodává knihovnu `libgerbv` včetně `libgerbv.pc`, `libgeos-dev` zapne podporu GEOS.)
+Pokud `cmake` hlásí chybějící balíček, doinstaluj odpovídající `…-dev` a zopakuj.
+Jiná cesta k binárce: proměnná `PCB2GCODE=/cesta/pcb2gcode`.
+
+## 4. Přístup k sériovému portu (dialout)
+
+Carvera AIR se hlásí jako `/dev/ttyUSB0` (převodník CH340) s právy `root:dialout`.
+
+```bash
+id -nG | grep -qw dialout && echo "OK – už jsi v dialout" || sudo usermod -aG dialout "$USER"
+```
+
+Po přidání do skupiny se **odhlas a znovu přihlas** (nebo restartuj) – jinak to běžící relace neví.
+`deploy/install.sh --check` to pozná („je v dialout, ale tato relace o tom ještě neví“).
+
+Pokud se po připojení kabelu `/dev/ttyUSB0` vůbec neobjeví: `sudo dmesg | grep -i -e ch34 -e brltty`.
+Na některých distribucích převodník CH340 zabere služba `brltty` (Braillův řádek) – pokud ji
+nepoužíváš, `sudo apt remove brltty` (jestli se to týká MX Linuxu, ověř).
+
+## 5. Zálohy a starý Controller
+
+Na notebooku nejspíš běží starší samostatný **Carvera Controller 2.1.0** (AppImage nebo .deb) a stroj
+má firmware **2.1.0c**.
+
+### Kde Controller ukládá nastavení
+
+Ověřeno ve zdrojích Controlleru 2.3.0: nastavení je v Kivy konfiguraci **`~/.kivy/config.ini`**
+(přesněji `$KIVY_HOME/config.ini`, bez `KIVY_HOME` tedy `~/.kivy`), sekce `[carvera]` – mimo jiné
+poslední spojení (`address`, `last_connection_method`) a `auto_reconnect_enabled` (výchozí zapnuto =
+po startu se sám připojí k poslednímu stroji). Do `~/.kivy/` patří i logy Kivy (`~/.kivy/logs`),
+nastavení probe (`~/.kivy/*-settings.json`) a seznam podložek (`beds.json`) – tyto soubory Controller
+2.3.0 bere vždy z `~/.kivy`. Starý Controller 2.1.0 je také Kivy aplikace a podle všeho používá **tentýž**
+`~/.kivy/config.ini` (ověř: `ls -la ~/.kivy` – změní se čas souboru po zavření starého Controlleru).
+Oba tedy sdílejí nastavení a nový Controller do něj může přidat klíče. Proto nejdřív záloha:
+
+```bash
+cp -a ~/.kivy ~/.kivy.zaloha-$(date +%F)
+```
+
+### Záloha konfigurace stroje (`config.txt`)
+
+Ještě ve **starém** Controlleru stáhni ze stroje `config.txt` (soubor na SD kartě stroje, správce
+souborů v Controlleru; přesný postup ověř v Controlleru) a ulož ho mimo notebook. Je potřeba hlavně
+před pozdějším upgradem firmwaru (krok 12).
+
+### Zavřít starý Controller a vypnout jeho autostart
+
+1. Zavři okno starého Controlleru.
+2. Vypni jeho automatický start: v MX Linuxu (Xfce) *Nastavení → Relace a spouštění (Session and
+   Startup) → Automatické spouštění aplikací* – odškrtni Carvera Controller. Ručně: najdi soubor
+   `grep -il carvera ~/.config/autostart/*.desktop` a do sekce `[Desktop Entry]` přidej řádek
+   `Hidden=true` (nebo soubor přesuň jinam). **Neodinstalovávej ho** – je to cesta zpět (krok 13).
+3. Kontrola, že nic nedrží port: `deploy/install.sh --check` (sekce „Běžící Controller / hub“ a
+   „Sériový port“; skript port neotevírá, jen se dívá do `/proc`).
+
+## 6. Instalace (`deploy/install.sh`)
+
+```bash
+deploy/install.sh --check     # jen kontrola, nic nemění; exit 1 = něco povinného chybí
+deploy/install.sh             # instalace
+```
+
+`install.sh` (idempotentní, lze spouštět opakovaně):
+
+- vytvoří `carvera_web/.venv` (Controller 2.3.0 + aiohttp) a `.venv` (pcbcam + PyQt6 GUI + pytest)
+  a nainstaluje do nich balíčky v **přesných verzích** ověřených na vývojovém notebooku
+  (`deploy/constraints-web.txt`, `deploy/constraints-gui.txt`; potřebuje internet),
+- vytvoří `deploy/carvera-web.conf` z `carvera-web.conf.example`, jen pokud chybí (jinak ho nemění),
+- obnoví `tool_library.json` z gitu, jen pokud chybí,
+- zkontroluje pcb2gcode, skupinu dialout, systémové knihovny, běžící starý Controller a jeho autostart,
+- **nikdy** nespouští launcher ani Controller, nesahá na `/dev/ttyUSB*` a nepoužívá `sudo`
+  (chybějící systémové balíčky vypíše jako `sudo apt install …`).
+
+Volby: `--no-gui` (bez `.venv` pro desktopové GUI), `--autostart` (krok 9), `--systemd` (jen když
+systém běží se systemd, krok 9). Rozbitý venv (např. zkopírovaný z jiného stroje) skript nemaže – řekne,
+co smazat.
+
+Volitelně testy (nepotřebují stroj ani GUI; web testy s dočasným `KIVY_HOME`, aby se nesahalo na `~/.kivy`):
+
+```bash
+.venv/bin/python -m pytest tests -q
+KIVY_HOME=$(mktemp -d) carvera_web/.venv/bin/python -m pytest carvera_web/tests -q
+```
+
+## 7. První spuštění
+
+Starý Controller musí být zavřený (krok 5). Stroj zapni a připoj USB. Pak z terminálu v grafické relaci:
+
+```bash
+deploy/carvera-web-start.sh
+```
+
+Co čekat:
+
+- Skript vypíše „systemd neběží jako init … pracuji přímo s procesem (PID soubor)“ – na MX Linuxu
+  se sysvinit je to v pořádku. Spustí launcher na pozadí (`setsid nohup`, výstup do
+  `carvera_web/logs/launcher.out`) a počká, až web odpoví: `běží: PID …, http://127.0.0.1:8765`.
+- Otevře se **normální okno Controlleru 2.3.0**. Pokud je v `~/.kivy/config.ini` zapnutý
+  `auto_reconnect_enabled` a poslední spojení bylo USB ke Carveře, Controller se **sám připojí ke
+  stroji**. Jinak se připoj v Controlleru ručně (USB, `/dev/ttyUSB0`) jako dřív.
+- Všechno ovládání stroje dál děláš **v okně Controlleru**. Zavření okna Controlleru ukončí i web.
+- Nejde to? `tail -n 50 carvera_web/logs/launcher.out` a `carvera_web/logs/carvera_web.log`.
+  „python launcheru … neexistuje“ = nedoběhl krok 6. „není dostupná grafická relace“ = spouštíš
+  mimo plochu (např. přes SSH bez přihlášeného uživatele na notebooku).
+
+Web: na notebooku otevři **http://localhost:8765** a klikni **Povolit notifikace** (odemkne i zvuk).
+Ověření:
+
+- záložka **Stav**: stroj připojený a jeho stav (`Idle` …) odpovídá tomu, co ukazuje Controller,
+- „Nahlásit problém“ funguje (vznikne složka v `carvera_web/bugreports/`) – lze smazat.
+
+Zkušební nahrání souboru na SD kartu stroje dělej **jen když chceš**: web nahraje soubor do
+`/sd/gcodes` a vybere ho v Controlleru; úlohu spouštíš vždy ty v Controlleru. Upload web dovolí jen
+když je stroj připojený, v Idle a nic neběží.
+
+## 8. Web z telefonu v LAN
+
+Výchozí je jen tento notebook (`127.0.0.1`). Pro přístup z telefonu uprav `deploy/carvera-web.conf`:
+
+```bash
+CARVERA_WEB_PORT=8765
+CARVERA_WEB_HOST=0.0.0.0
+# volitelně další jména v hlavičce Host (čárkami), např. jméno notebooku v LAN:
+#CARVERA_WEB_ALLOW_HOSTS=dilna.local
+```
+
+Pak `deploy/carvera-web-restart.sh` a na telefonu `http://<IP notebooku>:8765` (IP: `hostname -I`).
+Web přijme jen požadavky s hlavičkou `Host` = localhost, vlastní IP adresy a hostname notebooku a jména
+z `CARVERA_WEB_ALLOW_HOSTS` (ochrana proti DNS rebinding), měnící požadavky navíc vyžadují CSRF token
+stránky. **Web nemá přihlášení** – kdokoli v síti může nahrávat joby a posílat soubory do Carvery;
+používej jen v důvěryhodné síti. Systémové notifikace fungují jen na `http://localhost`; na telefonu
+přes HTTP jen banner + zvuk, dokud je stránka otevřená. Pokud je zapnutý firewall (MX Linux má `gufw`/`ufw`
+– ověř `sudo ufw status`), povol port jen z domácí sítě, např.
+`sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp` (rozsah uprav podle své sítě).
+
+## 9. Automatický start po přihlášení
+
+Až první spuštění funguje:
+
+```bash
+deploy/install.sh --autostart
+```
+
+Vytvoří `~/.config/autostart/carvera-web.desktop` se správnou cestou k `deploy/carvera-web-start.sh`
+(soubor v repozitáři má cestu vývojového notebooku, proto se generuje). Funguje v Xfce (MX Linux),
+GNOME, KDE … a **nepotřebuje systemd**. Po příštím přihlášení se hub spustí sám (v Xfce ho uvidíš
+v *Relace a spouštění → Automatické spouštění aplikací* jako „Carvera Web Hub“). Po pádu se sám
+nerestartuje – spusť `deploy/carvera-web-start.sh`.
+
+**systemd varianta** (`deploy/install.sh --systemd`) jen pokud notebook bootuje se systemd (v MX Linuxu
+volitelně v menu GRUB). Skript to pozná a jinak odmítne. Jednotku jen povolí, nespustí. Použij vždy jen
+**jednu** variantu (autostart, nebo systemd). Podrobnosti: `deploy/README.md`.
+
+MX Linux standardně startuje se **sysvinit**: `systemctl --user` tam nefunguje a skripty
+`deploy/carvera-web-*.sh` to poznají samy (žádná chyba, jen informační řádek) – start/stop/restart jdou
+přes PID soubor `carvera_web/run/launcher.pid`.
+
+## 10. Každodenní provoz, restart, aktualizace
+
+```bash
+deploy/carvera-web-start.sh             # spustí, pokud neběží
+deploy/carvera-web-stop.sh              # bezpečné zastavení
+deploy/carvera-web-restart.sh           # bezpečný restart
+deploy/carvera-web-restart.sh --dry-run # jen kontrola, co by se stalo
+```
+
+Stop i restart se nejdřív zeptají webu na stav stroje a **odmítnou** (exit 2), když běží úloha, stroj
+není v Idle / Alarm / Sleep (např. čeká na výměnu nástroje), probíhá přenos souboru nebo generování
+G-code; exit 3, když stav nejde ověřit. `--force` jen vědomě – Controller ztratí spojení se strojem.
+
+**Aktualizace** (nová verze z GitHubu):
+
+```bash
+cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
+git status                       # tool_library.json mění web (knihovna nástrojů) – je v gitu!
+cp tool_library.json ~/tool_library.zaloha-$(date +%F).json
+git pull                         # při konfliktu s tool_library.json: git stash; git pull; git stash pop
+deploy/install.sh                # doinstaluje případně změněné verze balíčků
+deploy/carvera-web-restart.sh    # odmítne, dokud stroj pracuje – zkus znovu, až bude Idle
+```
+
+## 11. Logy a hlášení chyb
+
+```bash
+tail -f carvera_web/logs/carvera_web.log   # web + Controller + Kivy (rotace 5 × 2 MB)
+less carvera_web/logs/launcher.out         # výstup při startu přes carvera-web-start.sh
+ls ~/.kivy/logs                            # vlastní logy Kivy / Controlleru
+```
+
+**Nahlásit problém** (tlačítko v hlavičce webu) vytvoří `carvera_web/bugreports/<RRRRMMDD-HHMMSS>-<název>/`
+(popis, verze, stav ~15 min zpět, sériová linka, log, volitelně soubory jobu). Na tomto notebooku
+Claude Code není: složku zabal a přenes na vývojový notebook do stejného místa v repozitáři:
+
+```bash
+tar czf ~/bugreport.tgz -C carvera_web/bugreports <RRRRMMDD-HHMMSS>-<název>
+```
+
+Tam řekni Claudovi „oprav bugreport `<název>`“; opravu pak stáhneš podle kroku 10.
+
+## 12. Firmware stroje
+
+Doporučené pořadí: **nejdřív Controller, potom firmware**. Hub s Controllerem 2.3.0 nejdřív provozuj
+s dosavadním firmwarem **2.1.0c**, upgrade firmwaru (cíl Community **2.3.1c** – s ním je hub odzkoušený
+v simulátoru) až později:
+
+- Před upgradem firmwaru zálohuj `config.txt` stroje (krok 5).
+- Firmware 2.2.0c a novější **odmítne spustit úlohu na nezhomovaném stroji**.
+- **Auto Ext. Out** (`M331.3`, odsávání se zapíná s frézou) potřebuje firmware **≥ 2.2.0c**; firmware
+  2.1.0c řádek ignoruje – na 2.1.0c nech volbu vypnutou (výchozí).
+- Zprávy **`M118`** před výměnou nástroje (název nástroje v konzoli Controlleru) mají podle zdrojů
+  firmwaru fungovat i na 2.1.0c, ale ověřené jsou jen v simulátoru s 2.3.1c – **na skutečném stroji
+  s 2.1.0c otestuj** (např. malý PCB job, sleduj konzoli Controlleru před výměnou nástroje). Kdyby
+  dělaly potíže, generování je umí vypnout (`--no-m118` v CLI `pcbcam`; volbu ve webu ověř).
+
+## 13. Odinstalace / návrat ke starému Controlleru
+
+```bash
+cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
+deploy/carvera-web-stop.sh                       # (nebo zavři okno Controlleru)
+rm -f ~/.config/autostart/carvera-web.desktop    # autostart hubu
+# jen při --systemd: systemctl --user disable carvera-web.service; rm ~/.config/systemd/user/carvera-web.service
+```
+
+Volitelně vrať původní nastavení Controlleru ze zálohy:
+
+```bash
+mv ~/.kivy ~/.kivy.hub-$(date +%F)
+cp -a ~/.kivy.zaloha-RRRR-MM-DD ~/.kivy
+```
+
+Pak znovu povol autostart starého Controlleru (odstraň `Hidden=true`, krok 5) a spusť ho. Pokud už byl
+mezitím upgradovaný firmware, ověř, že ho starý Controller 2.1.0 podporuje. Repozitář (venvy jsou uvnitř)
+lze smazat celý; `pcb2gcode` odstraníš `sudo xargs rm < ~/src/pcb2gcode/build/install_manifest.txt`.
