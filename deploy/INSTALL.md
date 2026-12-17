@@ -131,8 +131,9 @@ z `carvera-web.conf.example`):
 echo 'PCB2GCODE=/home/<uživatel>/.local/bin/pcb2gcode' >> deploy/carvera-web.conf
 ```
 
-Při ručním spuštění `deploy/install.sh --check` ji exportuj také:
-`PCB2GCODE=$HOME/.local/bin/pcb2gcode deploy/install.sh --check`.
+`deploy/install.sh --check` hledá pcb2gcode stejně jako hub: `PCB2GCODE` z `deploy/carvera-web.conf`
+(soubor jen čte, nespouští), jinak z prostředí, jinak `pcb2gcode` v `PATH`; vypíše, odkud ho vzal.
+Hodnota v conf má přednost i před `PCB2GCODE` z prostředí.
 
 ## 4. Přístup k sériovému portu (dialout)
 

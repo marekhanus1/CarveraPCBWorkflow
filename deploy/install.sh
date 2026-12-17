@@ -14,7 +14,7 @@
 # Skript NIKDY nespouští launcher ani Controller, nesahá na /dev/ttyUSB* (jen zjistí, zda existuje / kdo ho
 # drží – přes /proc, bez otevření), nepoužívá sudo: systémové balíčky jen vypíše jako příkaz `sudo apt install …`.
 # Pro testy: CARVERA_WEB_SYSTEMD_RUNDIR (výchozí /run/systemd/system), CARVERA_INSTALL_LDCONFIG (ldconfig),
-# PCB2GCODE (binárka pcb2gcode, stejně jako pcbcam).
+# PCB2GCODE (binárka pcb2gcode; jako hub: PCB2GCODE v deploy/carvera-web.conf > prostředí > PATH).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -29,7 +29,6 @@ OLD_CONTROLLER_DIR="$HOME/Applications/carvera-old"
 UNIT_TEMPLATE="$REPO_ROOT/deploy/carvera-web.service"
 UNIT_NAME="carvera-web.service"
 SYSTEMD_RUNDIR="${CARVERA_WEB_SYSTEMD_RUNDIR:-/run/systemd/system}"
-PCB2GCODE_BIN="${PCB2GCODE:-pcb2gcode}"
 CONTROLLER_VERSION="2.3.0"
 PCB2GCODE_TESTED="3.0.4"
 AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
@@ -203,18 +202,65 @@ check_libs() {
     fi
 }
 
+# _conf_raw KEY: value of KEY from deploy/carvera-web.conf only (not the example), plain text parsing –
+# never sourced/evaluated; optional leading `export `, surrounding quotes stripped. Empty when not set.
+_conf_raw() {
+    local line v=""
+    [[ -f "$CONF" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line#export }"
+        [[ "$line" == "$1="* ]] || continue
+        v="${line#"$1="}"
+        v="${v%"${v##*[![:space:]]}"}"
+        if [[ ${#v} -ge 2 && ( ( "$v" == \"*\" ) || ( "$v" == \'*\' ) ) ]]; then v="${v:1:${#v}-2}"; fi
+    done < "$CONF"
+    printf '%s' "$v"
+}
+
 check_pcb2gcode() {
     head_ "pcb2gcode (jen pro PCB joby; G-code joby ho nepotřebují)"
-    local v
-    if ! command -v "$PCB2GCODE_BIN" >/dev/null 2>&1 && [[ ! -x "$PCB2GCODE_BIN" ]]; then
-        miss "$PCB2GCODE_BIN není v PATH – v Debianu 13 není balíček, sestav ze zdrojů (deploy/INSTALL.md, krok 3)"
-        info "  balíčky pro sestavení: sudo apt install cmake pkgconf libboost-program-options-dev gerbv libgtk2.0-dev librsvg2-dev libgeos-dev libgeos++-dev"
-        return 0
+    # stejně jako hub (common.sh / systemd EnvironmentFile): PCB2GCODE z deploy/carvera-web.conf, jinak
+    # z prostředí, jinak pcb2gcode z PATH
+    local name src bin conf_val v
+    conf_val="$(_conf_raw PCB2GCODE)"
+    if [[ -n "$conf_val" && -n "${PCB2GCODE:-}" && "$conf_val" != "$PCB2GCODE" ]]; then
+        info "  PCB2GCODE: hub použije hodnotu z carvera-web.conf ($conf_val); PCB2GCODE z prostředí ($PCB2GCODE) se ignoruje"
     fi
-    v="$("$PCB2GCODE_BIN" --version 2>/dev/null | head -n 1 || true)"
-    if [[ "$v" == "$PCB2GCODE_TESTED" ]]; then ok "pcb2gcode $v"
-    elif [[ -n "$v" ]]; then warn "pcb2gcode $v – testováno s $PCB2GCODE_TESTED, ověř na testovací desce."
-    else miss "$PCB2GCODE_BIN --version selhal (chybí knihovny? spusť ho ručně)"
+    if [[ -n "$conf_val" ]]; then name="$conf_val"; src="z carvera-web.conf"
+    elif [[ -n "${PCB2GCODE:-}" ]]; then name="$PCB2GCODE"; src="prostředí"
+    else name="pcb2gcode"; src="PATH"
+    fi
+    if [[ "$name" == */* ]]; then
+        bin="$name"
+        if [[ ! -f "$bin" || ! -x "$bin" ]]; then
+            if [[ "$src" == "z carvera-web.conf" ]]; then
+                miss "pcb2gcode: $bin (PCB2GCODE v deploy/carvera-web.conf) neexistuje nebo není spustitelný – oprav cestu (absolutní, bez \$HOME) nebo sestav pcb2gcode (deploy/INSTALL.md, krok 3)"
+            else
+                miss "pcb2gcode: $bin (PCB2GCODE z prostředí) neexistuje nebo není spustitelný – oprav cestu nebo sestav pcb2gcode (deploy/INSTALL.md, krok 3)"
+            fi
+            return 0
+        fi
+    else
+        bin="$(command -v -- "$name" 2>/dev/null || true)"
+        if [[ -z "$bin" ]]; then
+            miss "$name není v PATH ani v PCB2GCODE (deploy/carvera-web.conf) – v Debianu 13 není balíček, sestav ze zdrojů (deploy/INSTALL.md, krok 3)"
+            info "  balíčky pro sestavení: sudo apt install cmake pkgconf libboost-program-options-dev gerbv libgtk2.0-dev librsvg2-dev libgeos-dev libgeos++-dev"
+            info "  po instalaci do ~/.local zapiš do deploy/carvera-web.conf plnou cestu: PCB2GCODE=$HOME/.local/bin/pcb2gcode"
+            return 0
+        fi
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+        v="$(timeout 10 "$bin" --version 2>/dev/null | head -n 1 || true)"
+    else
+        v="$("$bin" --version 2>/dev/null | head -n 1 || true)"
+    fi
+    if [[ "$v" == "$PCB2GCODE_TESTED" ]]; then ok "pcb2gcode $v ($bin, $src)"
+    elif [[ -n "$v" ]]; then warn "pcb2gcode $v ($bin, $src) – testováno s $PCB2GCODE_TESTED, ověř na testovací desce."
+    else miss "$bin --version selhal (chybí knihovny? spusť ho ručně)"; return 0
+    fi
+    if [[ "$src" == "z carvera-web.conf" ]] && ! command -v pcb2gcode >/dev/null 2>&1; then
+        info "  pcb2gcode není v PATH – v terminálu ho napiš celou cestou ($bin); hubu to nevadí (čte PCB2GCODE z carvera-web.conf)"
     fi
 }
 

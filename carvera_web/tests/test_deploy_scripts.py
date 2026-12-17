@@ -879,7 +879,91 @@ def test_install_check_relogin_hint_and_missing_pcb2gcode(inst):
     rc, out = inst["run"]("--check", STUB_GETENT="tester", PCB2GCODE="/nonexistent/pcb2gcode")
     assert rc == 1
     assert "odhlas se a znovu přihlas" in out, out
-    assert "pcb2gcode není v PATH" in out, out
+    assert "[CHYBÍ]  pcb2gcode: /nonexistent/pcb2gcode (PCB2GCODE z prostředí) neexistuje" in out, out
+
+
+def _pcb2gcode_section(out):
+    start = out.index("pcb2gcode (jen pro PCB joby")
+    end = out.index("\n=", start) if "\n=" in out[start:] else len(out)
+    return out[start:end]
+
+
+def _no_pcb2gcode_path(inst, tmp_path):
+    """PATH with the install stubs but without any pcb2gcode (stub dir copied minus pcb2gcode)."""
+    bin2 = tmp_path / "bin-nopcb"
+    bin2.mkdir()
+    for f in (tmp_path / "bin").iterdir():
+        if f.name != "pcb2gcode":
+            shutil.copy2(f, bin2 / f.name)
+    dirs = [d for d in os.environ["PATH"].split(":") if d and not os.path.exists(os.path.join(d, "pcb2gcode"))]
+    return ":".join([str(bin2)] + dirs)
+
+
+def _fake_pcb2gcode(path, version="3.0.4"):
+    _exe(path, "#!/bin/bash\necho %s\n" % version)
+    return path
+
+
+def test_install_check_pcb2gcode_from_conf_only(inst, tmp_path):
+    binp = _fake_pcb2gcode(tmp_path / "local" / "bin" / "pcb2gcode")
+    (inst["repo"] / "deploy" / "carvera-web.conf").write_text("CARVERA_WEB_PORT=8765\nPCB2GCODE='%s'\n" % binp)
+    rc, out = inst["run"]("--check", PATH=_no_pcb2gcode_path(inst, tmp_path))
+    sec = _pcb2gcode_section(out)
+    assert "[ OK ]   pcb2gcode 3.0.4 (%s, z carvera-web.conf)" % binp in sec, out
+    assert "CHYBÍ" not in sec, out
+    assert "není v PATH" in sec and "hubu to nevadí" in sec, out
+
+
+def test_install_check_pcb2gcode_from_env(inst, tmp_path):
+    binp = _fake_pcb2gcode(tmp_path / "envbin" / "pcb2gcode")
+    rc, out = inst["run"]("--check", PATH=_no_pcb2gcode_path(inst, tmp_path), PCB2GCODE=binp)
+    sec = _pcb2gcode_section(out)
+    assert "[ OK ]   pcb2gcode 3.0.4 (%s, prostředí)" % binp in sec, out
+    assert "CHYBÍ" not in sec, out
+
+
+def test_install_check_pcb2gcode_conf_beats_env(inst, tmp_path):
+    conf_bin = _fake_pcb2gcode(tmp_path / "confbin" / "pcb2gcode")
+    env_bin = _fake_pcb2gcode(tmp_path / "envbin" / "pcb2gcode", "9.9.9")
+    (inst["repo"] / "deploy" / "carvera-web.conf").write_text("PCB2GCODE=%s\n" % conf_bin)
+    rc, out = inst["run"]("--check", PCB2GCODE=env_bin)
+    sec = _pcb2gcode_section(out)
+    assert "[ OK ]   pcb2gcode 3.0.4 (%s, z carvera-web.conf)" % conf_bin in sec, out
+    assert "hub použije hodnotu z carvera-web.conf (%s); PCB2GCODE z prostředí (%s) se ignoruje" \
+        % (conf_bin, env_bin) in sec, out
+    assert "9.9.9" not in sec, out
+
+
+def test_install_check_pcb2gcode_conf_path_missing(inst, tmp_path):
+    (inst["repo"] / "deploy" / "carvera-web.conf").write_text("PCB2GCODE=/nonexistent/x/pcb2gcode\n")
+    rc, out = inst["run"]("--check")  # a pcb2gcode in PATH must not hide the broken conf entry
+    assert rc == 1
+    sec = _pcb2gcode_section(out)
+    assert "[CHYBÍ]  pcb2gcode: /nonexistent/x/pcb2gcode (PCB2GCODE v deploy/carvera-web.conf) neexistuje" in sec, out
+
+
+def test_install_check_pcb2gcode_only_on_path(inst, tmp_path):
+    rc, out = inst["run"]("--check")
+    sec = _pcb2gcode_section(out)
+    assert "[ OK ]   pcb2gcode 3.0.4 (%s, PATH)" % (tmp_path / "bin" / "pcb2gcode") in sec, out
+    assert "CHYBÍ" not in sec and "info" not in sec, out
+
+
+def test_install_check_pcb2gcode_missing_everywhere(inst, tmp_path):
+    rc, out = inst["run"]("--check", PATH=_no_pcb2gcode_path(inst, tmp_path))
+    assert rc == 1
+    assert "[CHYBÍ]  pcb2gcode není v PATH ani v PCB2GCODE" in _pcb2gcode_section(out), out
+
+
+def test_install_check_conf_is_never_executed(inst, tmp_path):
+    marker = tmp_path / "pwned"
+    (inst["repo"] / "deploy" / "carvera-web.conf").write_text(
+        "PCB2GCODE=$(touch %s)\nPCB2GCODE2=`touch %s`\n" % (marker, marker))
+    rc, out = inst["run"]("--check")
+    assert not marker.exists(), out
+    assert "[CHYBÍ]  pcb2gcode: $(touch %s)" % marker in _pcb2gcode_section(out), out
+    rc, out = inst["run"](STUB_GROUPS="tester dialout")  # install mode reads the conf too
+    assert not marker.exists(), out
 
 
 def test_install_mode_with_stub_venvs(inst):
