@@ -9,21 +9,37 @@ of a run appends its full record again, the last line of an id wins; the file is
     id, job_id, job_name, file (base name), operator {name, team} | None,
     started_at / ended_at (ISO UTC), started_ts / ended_ts / updated_ts (epoch s), duration_s,
     result "completed" | "aborted" | "alarm" | "disconnected" (None while running),
-    end_reason (event source, "unknown" for an end nobody saw), tools [{number, name, cut_length_mm}],
-    tool_changes, pauses, pause_s, max_pct, connection_lost, resumed, est_time_s, boot
+    end_reason (event source, "unknown" for an end nobody saw),
+    tools [{number, name, cut_length_mm, plunges, used}], tool_changes, pauses, pause_s, max_pct,
+    connection_lost, resumed, est_time_s, boot,
+    alarm_message (text of the machine alarm that ended the run, from the hub's `alarm` event / the
+    snapshot's alarm_message; None otherwise), waiting_tool (tool number of a tool change that was
+    cancelled by the end of the run = the machine was waiting for it; None otherwise).
+Fields added later (alarm_message, waiting_tool, tools[].plunges / used) are missing in older records;
+readers treat a missing value as None (used: unknown = counted as used).
 
 Restart: a run still open in the file (the web/Controller stopped during a job) is continued when the
 detector reports `job_resumed` (machine still playing that file), otherwise it is closed as
 "disconnected" (end_reason "unknown", end = its last saved time) at the first connected idle snapshot
 or the next job start.
 
-Tool wear: when the run belongs to a hub job with a G-code file, per-tool cut lengths come from
-`pcbcam.preview.gcode_stats()` (optional – without it runs are only counted). Completed runs add the
-whole length, aborted / alarm / disconnected ones a part proportional to the progress reached.
-`wear_limit_m` is read from the tool library entry (raw JSON key, if present).
+Tool wear: when the run belongs to a hub job with a G-code file, per-tool cut lengths and plunge
+counts come from `pcbcam.preview.gcode_stats()` (optional – without it runs are only counted).
+Completed runs add everything. Aborted / alarm / disconnected runs are split by the program's tool
+sections (`gcode_sections`: from one M6 to the next, in file lines): the progress reached
+(progress_pct ~ share of the file's lines played) gives the last line reached; tools whose section
+was passed completely add everything, the tool in whose section the run ended a part proportional to
+the lines of its section(s) played, later tools nothing (`used: False` – they did not cut and are
+not counted in the tool's runs). A program without M6 falls back to "everything × progress".
+Drills: a drill does not cut sideways (cut_length 0), so its wear is the number of holes = plunges.
+Tool kind comes from the library `type` ("drill"), else a tool with plunges and no cut length is a
+drill. Drill wear % uses `wear_limit_holes` (raw library key, if the library ever gets one) or
+otherwise `wear_limit_m` read as drilled depth: holes × |depth_mm| of the library entry.
+`wear_limit_m` / `type` / `depth_mm` are read from the tool library entry (raw JSON keys, if present).
 
 Endpoints (GET only, behind security.security_middleware like every route; same-origin only):
-    GET /api/history?limit=50&offset=0&user=&team=&result=
+    GET /api/history?limit=50&offset=0&user=&team=&result=&job_id=&from=YYYY-MM-DD&to=YYYY-MM-DD
+        (from/to = local start date, the same rule as /api/stats; job_id = hub job id)
     GET /api/stats?from=YYYY-MM-DD&to=YYYY-MM-DD
 Hub event `history_run_ended {run}` is published when a run ends (or its result changes later).
 """
@@ -33,6 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import date, datetime, timezone
@@ -53,6 +70,10 @@ PAUSE_STATES = ("Pause", "Hold", "Paused", "Hold:0", "Hold:1")
 HEARTBEAT_S = 300.0  # running run is re-saved this often (restart then knows roughly when it ended)
 ALARM_UPGRADE_S = 5.0  # alarm event this long after an "aborted" end turns it into "alarm"
 MAX_LIMIT = 500
+ALARM_MESSAGE_MAX = 300
+JOB_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")  # = jobs.JOB_ID_RE (not imported: jobs pulls in pcbcam)
+_M6 = re.compile(r"(?<![\d.])M0*6(?![\d.])")  # = pcbcam.preview._M6
+_T_WORD = re.compile(r"T\s*(\d+)")
 
 
 def iso(ts: float | None) -> str | None:
@@ -73,6 +94,44 @@ def _num(v) -> float | None:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
     return float(v)
+
+
+def gcode_sections(path) -> tuple[list[tuple[int, int, int]], int]:
+    """Tool sections of a G-code program: ([(tool, first_line, end_line), ...], total_lines).
+
+    Lines are 0-based raw file lines (every line counts, like gcode_stats "lines"); a section starts
+    at an M6 line (tool = the last T word seen) and ends before the next M6 / at the end of file.
+    Lines before the first M6 belong to no section."""
+    sections: list[list[int]] = []
+    pending = None
+    total = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for i, raw in enumerate(f):
+            total = i + 1
+            code = re.sub(r"\([^)]*\)", " ", raw).split(";", 1)[0].upper()
+            if not code.strip():
+                continue
+            m = _T_WORD.search(code)
+            if m:
+                pending = int(m.group(1))
+            if _M6.search(code) and pending is not None:
+                if sections:
+                    sections[-1][2] = i
+                sections.append([pending, i, total])
+    if sections:
+        sections[-1][2] = total
+    return [tuple(s) for s in sections], total
+
+
+def tool_fractions(sections, total_lines: int, pct: float | None) -> dict[int, float]:
+    """{tool: share of its sections' lines played} for a run that reached `pct` % of the file."""
+    reached = max(0.0, min(1.0, (pct or 0.0) / 100.0)) * total_lines
+    done: dict[int, float] = {}
+    size: dict[int, float] = {}
+    for tool, a, b in sections:
+        size[tool] = size.get(tool, 0.0) + (b - a)
+        done[tool] = done.get(tool, 0.0) + max(0.0, min(reached - a, b - a))
+    return {t: (done[t] / size[t] if size[t] > 0 else (1.0 if reached > 0 else 0.0)) for t in size}
 
 
 # --------------------------------------------------------------------------- store
@@ -205,7 +264,8 @@ class HistoryRecorder:
             "duration_s": None, "result": None, "end_reason": None, "tools": [], "tool_changes": 0,
             "pauses": 0, "pause_s": 0.0, "max_pct": None, "connection_lost": False, "resumed": 1 if resumed else 0,
             "est_time_s": None, "boot": getattr(self.hub, "boot", None),
-            "_alarm": False, "_lengths": None, "_gcode_tools": None,
+            "alarm_message": None, "waiting_tool": None,
+            "_alarm": False, "_lengths": None, "_plunges": None, "_sections": None, "_gcode_tools": None,
         }
         tool = snap.get("tool")
         if isinstance(tool, int) and not isinstance(tool, bool) and tool > 0:
@@ -222,7 +282,8 @@ class HistoryRecorder:
                 if name and not t.get("name"):
                     t["name"] = name
                 return
-        run["tools"].append({"number": number, "name": name or "", "cut_length_mm": None})
+        run["tools"].append({"number": number, "name": name or "", "cut_length_mm": None, "plunges": None,
+                             "used": None})
 
     def _match_job(self, run: dict, last_upload: dict | None) -> None:
         """Job / operator from the hub's last upload record (same rule as core.operator_of)."""
@@ -262,8 +323,12 @@ class HistoryRecorder:
                         gpath = self.jobs.gcode_path_of(meta)
                     except Exception:  # noqa: BLE001
                         gpath = None
-            header, lengths, est = None, None, None
+            header, lengths, est, plunges, sections = None, None, None, None, None
             if gpath is not None:
+                try:
+                    sections = gcode_sections(gpath)
+                except Exception:  # noqa: BLE001
+                    sections = None
                 try:
                     from .jobs import parse_gcode_tools
 
@@ -274,15 +339,16 @@ class HistoryRecorder:
                 if fn is not None:
                     try:
                         st = fn(str(gpath)) or {}
-                        lengths = {}
+                        lengths, plunges = {}, {}
                         for t in st.get("tools") or []:
                             n = t.get("number")
                             if isinstance(n, int) and not isinstance(n, bool):
                                 lengths[n] = (_num(t.get("cut_length_mm")) or 0.0, t.get("name") or "")
+                                plunges[n] = int(_num(t.get("plunges")) or 0)
                         est = _num(st.get("est_time_s"))
                     except Exception:  # noqa: BLE001
                         log.exception("history: gcode_stats failed for %s", gpath)
-                        lengths = None
+                        lengths, plunges = None, None
             with self._lock:
                 if job_id and not run.get("job_id"):
                     run["job_id"] = job_id
@@ -301,15 +367,18 @@ class HistoryRecorder:
                 if gtools:
                     run["_gcode_tools"] = gtools
                     observed = {t["number"]: t.get("name") for t in run["tools"]}
-                    run["tools"] = [{"number": n, "name": name or observed.get(n) or "", "cut_length_mm": None}
-                                    for n, name in gtools]
+                    run["tools"] = [{"number": n, "name": name or observed.get(n) or "", "cut_length_mm": None,
+                                     "plunges": None, "used": None} for n, name in gtools]
+                if sections is not None:
+                    run["_sections"] = sections
                 if lengths is not None:
                     run["_lengths"] = {n: mm for n, (mm, _name) in lengths.items()}
+                    run["_plunges"] = plunges
                     run["est_time_s"] = est
                 ended = bool(run.get("result"))
                 if ended:
                     self._apply_wear(run)
-                changed = bool(meta or gtools or lengths is not None)
+                changed = bool(meta or gtools or lengths is not None or sections)
                 if changed:
                     self._save(run)
             if ended and changed:
@@ -319,17 +388,31 @@ class HistoryRecorder:
 
     @staticmethod
     def _apply_wear(run: dict) -> None:
+        """Per-tool usage of an ended run (see the module docstring, "Tool wear")."""
         lengths = run.get("_lengths")
-        if not lengths:
+        sections = run.get("_sections")
+        if not lengths and not sections:
             return
+        lengths = lengths or {}
+        plunges = run.get("_plunges") or {}
+        pct = _num(run.get("max_pct"))
         if run.get("result") == "completed":
-            factor = 1.0
+            frac = None
+            default = 1.0
+        elif sections and sections[0]:
+            frac = tool_fractions(sections[0], sections[1], pct)
+            default = 0.0  # a tool without a section (header only) never got into the spindle
         else:
-            pct = _num(run.get("max_pct"))
-            factor = max(0.0, min(1.0, (pct or 0.0) / 100.0))
+            frac = None
+            default = max(0.0, min(1.0, (pct or 0.0) / 100.0))
         for t in run["tools"]:
-            mm = lengths.get(t["number"])
-            t["cut_length_mm"] = round(mm * factor, 1) if mm is not None else None
+            n = t["number"]
+            f = frac.get(n, default) if frac is not None else default
+            mm = lengths.get(n)
+            t["cut_length_mm"] = round(mm * f, 1) if mm is not None else None
+            pl = plunges.get(n)
+            t["plunges"] = int(round(pl * f)) if pl is not None else None
+            t["used"] = f > 0
 
     def _end(self, run: dict, result: str, reason: str, ts: float) -> None:
         """Lock held. Close `run` with `result`."""
@@ -338,6 +421,10 @@ class HistoryRecorder:
             self._in_pause_since = None
         run["result"] = result
         run["end_reason"] = reason
+        if result == "completed":
+            run["waiting_tool"] = None
+        if result != "alarm":
+            run["alarm_message"] = None
         run["ended_ts"] = ts
         run["ended_at"] = iso(ts)
         run["duration_s"] = round(max(0.0, ts - (run.get("started_ts") or ts)), 1)
@@ -361,7 +448,8 @@ class HistoryRecorder:
     def on_event(self, ev: dict) -> None:
         t = ev.get("type")
         if t not in ("job_started", "job_resumed", "job_finished", "job_aborted", "job_ended_unknown",
-                     "job_connection_lost", "tool_change", "tool_change_done", "alarm"):
+                     "job_connection_lost", "tool_change", "tool_change_done", "tool_change_cancelled",
+                     "alarm"):
             return
         ts = _num(ev.get("ts")) or self.clock()
         ended: list[dict] = []
@@ -419,20 +507,38 @@ class HistoryRecorder:
             elif t == "tool_change":
                 if cur is not None:
                     self._add_tool(cur, ev.get("tool"), ev.get("name") or "")
+                    cur["waiting_tool"] = None
             elif t == "tool_change_done":
                 if cur is not None:
                     cur["tool_changes"] = int(cur.get("tool_changes") or 0) + 1
+                    cur["waiting_tool"] = None
                     self._save(cur)
+            elif t == "tool_change_cancelled":
+                # Stop / E-stop / disconnect while the machine waited for the change: the run ends
+                # (or continues after a reconnect – then the next change / completion clears it)
+                tool = ev.get("tool")
+                if cur is not None and isinstance(tool, int) and not isinstance(tool, bool) and tool >= 0:
+                    cur["waiting_tool"] = tool
             elif t == "alarm":
+                msg = str(ev.get("message") or "").strip()[:ALARM_MESSAGE_MAX] or None
                 if cur is not None:
                     cur["_alarm"] = True
+                    if msg:
+                        cur["alarm_message"] = msg
                 else:
                     le = self._last_ended
-                    if le is not None and le.get("result") == "aborted" and ts - (le.get("ended_ts") or 0) <= ALARM_UPGRADE_S:
-                        le["result"] = "alarm"
-                        self._apply_wear(le)
-                        self._save(le)
-                        ended.append(le)
+                    if le is not None and ts - (le.get("ended_ts") or 0) <= ALARM_UPGRADE_S:
+                        changed = False
+                        if le.get("result") == "aborted":
+                            le["result"] = "alarm"
+                            self._apply_wear(le)
+                            changed = True
+                        if le.get("result") == "alarm" and msg and not le.get("alarm_message"):
+                            le["alarm_message"] = msg
+                            changed = True
+                        if changed:
+                            self._save(le)
+                            ended.append(le)
         for run in ended:
             self._publish_end(run)
 
@@ -452,6 +558,16 @@ class HistoryRecorder:
                 if not (det is not None and det.job_active):
                     ended += self._close_orphans()
             cur = self.current
+            amsg = str(snap.get("alarm_message") or "").strip()[:ALARM_MESSAGE_MAX]
+            if connected and snap.get("state") == "Alarm" and amsg:
+                le = self._last_ended
+                if cur is not None and cur.get("_alarm") and not cur.get("alarm_message"):
+                    cur["alarm_message"] = amsg
+                elif (cur is None and le is not None and le.get("result") == "alarm" and not le.get("alarm_message")
+                      and now - (le.get("ended_ts") or 0) <= ALARM_UPGRADE_S):
+                    le["alarm_message"] = amsg
+                    self._save(le)
+                    ended.append(le)
             if cur is not None and connected:
                 pct = _num((snap.get("progress") or {}).get("percent")) if isinstance(snap.get("progress"), dict) else None
                 if pct is not None:
@@ -484,7 +600,8 @@ class HistoryRecorder:
         return list(runs.values())
 
     def wear_limits(self) -> dict[int, dict]:
-        """{tool number: {"name", "wear_limit_m"}} from the raw tool library JSON (missing key -> None)."""
+        """{tool number: {"name", "type", "depth_mm", "wear_limit_m", "wear_limit_holes"}} from the raw
+        tool library JSON (missing / invalid key -> None)."""
         out: dict[int, dict] = {}
         if not self.library_path:
             return out
@@ -499,7 +616,12 @@ class HistoryRecorder:
             if isinstance(n, bool) or not isinstance(n, int):
                 continue
             lim = _num(t.get("wear_limit_m"))
-            out[n] = {"name": t.get("name") or "", "wear_limit_m": lim if lim and lim > 0 else None}
+            lim_h = _num(t.get("wear_limit_holes"))
+            ttype = t.get("type")
+            out[n] = {"name": t.get("name") or "", "type": ttype if isinstance(ttype, str) and ttype else None,
+                      "depth_mm": _num(t.get("depth_mm")),
+                      "wear_limit_m": lim if lim and lim > 0 else None,
+                      "wear_limit_holes": int(lim_h) if lim_h and lim_h > 0 else None}
         return out
 
 
@@ -515,11 +637,13 @@ def public_run(run: dict, now: float | None = None) -> dict:
         "operator": {"name": op.get("name"), "team": op.get("team") or ""} if isinstance(op, dict) and op.get("name") else None,
         "started_at": run.get("started_at"), "ended_at": run.get("ended_at"), "duration_s": dur, "result": result,
         "end_reason": run.get("end_reason"),
-        "tools": [{"number": t.get("number"), "name": t.get("name") or "", "cut_length_mm": t.get("cut_length_mm")}
+        "tools": [{"number": t.get("number"), "name": t.get("name") or "", "cut_length_mm": t.get("cut_length_mm"),
+                   "plunges": t.get("plunges"), "used": t.get("used")}
                   for t in run.get("tools") or []],
         "tool_changes": int(run.get("tool_changes") or 0), "pauses": int(run.get("pauses") or 0),
         "pause_s": run.get("pause_s") or 0.0, "progress_pct": run.get("max_pct"),
         "connection_lost": bool(run.get("connection_lost")), "est_time_s": run.get("est_time_s"),
+        "alarm_message": run.get("alarm_message") or None, "waiting_tool": run.get("waiting_tool"),
     }
 
 
@@ -527,9 +651,25 @@ def _fold(s) -> str:
     return str(s or "").strip().casefold()
 
 
+def _in_period(run: dict, date_from: date | None, date_to: date | None) -> bool:
+    """Local start date within [date_from, date_to] (None = open end); the same rule for the list and
+    the statistics."""
+    if date_from is None and date_to is None:
+        return True
+    if not run.get("started_ts"):
+        return False
+    d = datetime.fromtimestamp(run["started_ts"]).date()
+    return not ((date_from and d < date_from) or (date_to and d > date_to))
+
+
 def query_history(runs: list[dict], limit: int = 50, offset: int = 0, user: str = "", team: str = "",
-                  result: str = "", now: float | None = None) -> dict:
+                  result: str = "", now: float | None = None, job_id: str = "",
+                  date_from: date | None = None, date_to: date | None = None) -> dict:
     items = sorted(runs, key=lambda r: r.get("started_ts") or 0, reverse=True)
+    if date_from is not None or date_to is not None:
+        items = [r for r in items if _in_period(r, date_from, date_to)]
+    if job_id:
+        items = [r for r in items if r.get("job_id") == job_id]
     if user:
         items = [r for r in items if isinstance(r.get("operator"), dict) and _fold(r["operator"].get("name")) == _fold(user)]
     if team:
@@ -560,9 +700,9 @@ def compute_stats(runs: list[dict], date_from: date | None = None, date_to: date
     for r in runs:
         if r.get("result") not in RESULTS or not r.get("started_ts"):
             continue
-        local = datetime.fromtimestamp(r["started_ts"])
-        if (date_from and local.date() < date_from) or (date_to and local.date() > date_to):
+        if not _in_period(r, date_from, date_to):
             continue
+        local = datetime.fromtimestamp(r["started_ts"])
         dur = _num(r.get("duration_s")) or 0.0
         totals["runs"] += 1
         totals[r["result"]] += 1
@@ -575,10 +715,12 @@ def compute_stats(runs: list[dict], date_from: date | None = None, date_to: date
             n = t.get("number")
             if isinstance(n, bool) or not isinstance(n, int):
                 continue
-            agg = tools.setdefault(n, {"number": n, "name": "", "runs": 0, "cut_length_mm": 0.0})
-            agg["runs"] += 1
+            agg = tools.setdefault(n, {"number": n, "name": "", "runs": 0, "cut_length_mm": 0.0, "holes": 0})
+            if t.get("used") is not False:  # missing (older record) / None = unknown -> counted
+                agg["runs"] += 1
             agg["name"] = t.get("name") or agg["name"]
             agg["cut_length_mm"] += _num(t.get("cut_length_mm")) or 0.0
+            agg["holes"] += int(_num(t.get("plunges")) or 0)
 
     def _r(d):
         d["machine_time_s"] = round(d["machine_time_s"], 1)
@@ -587,11 +729,27 @@ def compute_stats(runs: list[dict], date_from: date | None = None, date_to: date
     tool_list = []
     for n in sorted(tools):
         agg = tools[n]
-        lim = (limits.get(n) or {}).get("wear_limit_m")
+        lib = limits.get(n) or {}
+        lim = lib.get("wear_limit_m")
+        lim_holes = lib.get("wear_limit_holes")
         cut_m = round(agg["cut_length_mm"] / 1000.0, 3)
-        tool_list.append({"number": n, "name": agg["name"] or (limits.get(n) or {}).get("name") or "T%d" % n,
-                          "runs": agg["runs"], "cut_length_m": cut_m, "wear_limit_m": lim,
-                          "wear_pct": round(cut_m / lim * 100.0, 1) if lim else None})
+        holes = agg["holes"]
+        ttype = lib.get("type")
+        drill = ttype == "drill" if ttype else (holes > 0 and agg["cut_length_mm"] <= 0)
+        depth = lib.get("depth_mm")
+        drilled_m = round(holes * abs(depth) / 1000.0, 3) if drill and depth else None
+        if not drill:
+            pct = round(cut_m / lim * 100.0, 1) if lim else None
+        elif lim_holes:
+            pct = round(holes / lim_holes * 100.0, 1)
+        elif lim and drilled_m is not None:
+            pct = round(drilled_m / lim * 100.0, 1)
+        else:
+            pct = None
+        tool_list.append({"number": n, "name": agg["name"] or lib.get("name") or "T%d" % n,
+                          "type": ttype, "runs": agg["runs"], "cut_length_m": cut_m, "holes": holes,
+                          "wear_unit": "holes" if drill else "m", "drilled_m": drilled_m,
+                          "wear_limit_m": lim, "wear_limit_holes": lim_holes, "wear_pct": pct})
     return {
         "totals": _r(totals),
         "by_month": [_r(months[k]) for k in sorted(months)],
@@ -628,11 +786,17 @@ async def get_history(request):
         result = request.query.get("result", "").strip()
         if result and result not in RESULTS + ("running",):
             raise core.ActionError("invalid_result", "Výsledek musí být jeden z: %s." % ", ".join(RESULTS + ("running",)), 400)
+        job_id = request.query.get("job_id", "").strip()
+        if job_id and not JOB_ID_RE.match(job_id):
+            raise core.ActionError("invalid_job_id", "Neplatné id jobu.", 400)
+        d_from = _parse_date(request.query.get("from", "").strip(), "from")
+        d_to = _parse_date(request.query.get("to", "").strip(), "to")
     except core.ActionError as e:
         return _json(e.to_dict(), e.status)
     rec: HistoryRecorder = request.app[HISTORY_KEY]
     return _json(query_history(rec.all_runs(), limit, offset, request.query.get("user", "").strip(),
-                               request.query.get("team", "").strip(), result, rec.clock()))
+                               request.query.get("team", "").strip(), result, rec.clock(), job_id=job_id,
+                               date_from=d_from, date_to=d_to))
 
 
 @same_origin_get

@@ -10,6 +10,8 @@
     disconnected: ["odpojeno", "off"], running: ["běží", "run"],
   };
   const PERIODS = [["7d", "7 dní"], ["30d", "30 dní"], ["year", "Tento rok"], ["all", "Vše"], ["custom", "Vlastní"]];
+  // suffix of the run count under the list ("10 z 14 běhů za 30 dní")
+  const PERIOD_SUFFIX = { "7d": " za 7 dní", "30d": " za 30 dní", year: " za tento rok", custom: " za zvolené období", all: "" };
   const LS_KEY = "cw.stats";
 
   function el(tag, attrs, ...children) {
@@ -34,14 +36,24 @@
   function barSpan(pct) { const sp = document.createElement("span"); sp.style.width = `${Math.max(0, Math.min(100, pct))}%`; return sp; }
   const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   const intFmt = (v) => n(v).toLocaleString(LOCALE);
+  // whole seconds truncated (not rounded) – the same rule as the status tile's "trvalo"
   function fmtDur(sec) {
-    sec = Math.max(0, Math.round(n(sec)));
+    sec = Math.max(0, Math.floor(n(sec)));
     const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
     if (h) return `${h} h ${String(m).padStart(2, "0")} min`;
     if (m) return `${m} min ${String(s).padStart(2, "0")} s`;
     return `${s} s`;
   }
   const hours = (sec) => n(sec) / 3600;
+  // Czech plural: 1 díra, 2–4 díry, 5+ děr
+  const plural = (v, one, few, many) => { const a = Math.abs(v); return a === 1 ? one : a >= 2 && a <= 4 ? few : many; };
+  const holesFmt = (v) => `${intFmt(v)} ${plural(n(v), "díra", "díry", "děr")}`;
+  // "ve 40 %", "v 55 %" (ve před dva-, tři-, čtyř-, dvanáct, dvacet–čtyřicet devět, sto–)
+  function atPct(p) {
+    const r = Math.round(n(p));
+    const ve = (r >= 2 && r <= 4) || r === 12 || (r >= 20 && r <= 49) || (r >= 100 && r <= 199);
+    return `${ve ? "ve" : "v"} ${r} %`;
+  }
   const MONTHS = ["led", "úno", "bře", "dub", "kvě", "čvn", "čvc", "srp", "zář", "říj", "lis", "pro"];
   function monthLabel(ym, withYear) {
     const m = /^(\d{4})-(\d{2})$/.exec(String(ym || ""));
@@ -96,11 +108,11 @@
     refs = {};
     const seg = el("div", { class: "seg hs-period", role: "group", "aria-label": "Období" });
     for (const [v, label] of PERIODS) seg.append(el("button", { type: "button", "data-v": v, "aria-pressed": "false",
-      onclick: () => { st.period = v; save(); syncControls(); if (v !== "custom" || (st.from && st.to)) loadStats(); } }, label));
+      onclick: () => { st.period = v; save(); syncControls(); shown = PAGE; refreshAll(); } }, label));
     refs.period = seg;
     refs.from = el("input", { type: "date", id: "hs-from", "aria-label": "Od" });
     refs.to = el("input", { type: "date", id: "hs-to", "aria-label": "Do" });
-    const onDate = () => { st.from = refs.from.value; st.to = refs.to.value; save(); if (st.from && st.to) loadStats(); };
+    const onDate = () => { st.from = refs.from.value; st.to = refs.to.value; save(); shown = PAGE; refreshAll(); };
     refs.from.addEventListener("change", onDate); refs.to.addEventListener("change", onDate);
     refs.custom = el("div", { class: "hs-custom" }, el("label", { class: "f", for: "hs-from" }, "Od", refs.from), el("label", { class: "f", for: "hs-to" }, "Do", refs.to));
 
@@ -122,7 +134,7 @@
       refs.tiles,
       el("div", { class: "hs-grid" },
         card("Strojový čas po měsících", "hodiny běhu", refs.chart),
-        card("Opotřebení nástrojů", "délka řezu vs. limit", refs.tools)),
+        card("Opotřebení nástrojů", "délka řezu / počet děr vs. limit", refs.tools)),
       card("Poslední běhy", el("label", { class: "hs-filter", for: "hs-result" }, el("span", { class: "sub", text: "Výsledek" }), refs.resSel),
         refs.hist, refs.pager)));
     syncControls();
@@ -139,9 +151,12 @@
   }
 
   // ---------------------------------------------------------------- stats
+  // "Vlastní" without both dates: nothing is loaded and nothing stale stays on the page
+  const customIncomplete = () => st.period === "custom" && !(st.from && st.to);
   async function loadStats() {
     if (!ctx || typeof ctx.api !== "function") return;
     const seq = ++statsSeq;
+    if (customIncomplete()) { setBanner("Zvol datum Od a Do.", "info"); renderStats(null); return; }
     let s;
     try { s = await ctx.api("/api/stats" + qs(range())); } catch (e) {
       if (seq !== statsSeq) return;
@@ -209,7 +224,9 @@
     if (!tools.length) return el("p", { class: "hint", text: "Zatím žádná data o nástrojích." });
     const sorted = tools.slice().sort((a, b) => n(b.wear_pct) - n(a.wear_pct) || n(a.number) - n(b.number));
     return el("table", { class: "tbl hs-table hs-tools" },
-      el("thead", {}, el("tr", {}, el("th", { text: "Nástroj" }), el("th", { class: "num hs-hide-sm", text: "Běhy" }), el("th", { class: "num hs-nw", text: "Řez" }), el("th", { text: "Opotřebení" }))),
+      el("thead", {}, el("tr", {}, el("th", { text: "Nástroj" }),
+        el("th", { class: "num hs-hide-sm", text: "Použit", title: "Počet běhů, ve kterých nástroj skutečně řezal" }),
+        el("th", { class: "num hs-nw", text: "Řez" }), el("th", { text: "Opotřebení" }))),
       el("tbody", {}, ...sorted.map((t) => {
         const pct = typeof t.wear_pct === "number" && Number.isFinite(t.wear_pct) ? t.wear_pct : null;
         const cls = pct === null ? "" : pct >= 100 ? "w-bad" : pct >= 80 ? "w-warn" : "w-ok";
@@ -220,11 +237,20 @@
               "aria-label": `Opotřebení ${Math.round(pct)} %` }, barSpan(Math.min(pct, 100))),
             el("span", { class: "hs-pct", text: `${Math.round(pct)} %` }),
             pct >= 100 ? el("span", { class: "hs-warn-t", text: "zvaž výměnu" }) : pct >= 80 ? el("span", { class: "hs-warn-t", text: "blíží se limit" }) : null);
-        const len = typeof t.cut_length_m === "number" ? `${t.cut_length_m.toLocaleString(LOCALE, { maximumFractionDigits: 1 })} m` : "–";
-        const lim = typeof t.wear_limit_m === "number" ? ` / ${t.wear_limit_m.toLocaleString(LOCALE, { maximumFractionDigits: 1 })} m` : "";
+        const m1 = (v) => `${v.toLocaleString(LOCALE, { maximumFractionDigits: 1 })} m`;
+        let len, lim = "";
+        if (t.wear_unit === "holes") {
+          // drill: wear = holes; limit in holes, or wear_limit_m read as drilled depth (holes × depth)
+          len = holesFmt(t.holes);
+          if (typeof t.wear_limit_holes === "number") lim = ` / ${intFmt(t.wear_limit_holes)}`;
+          else if (typeof t.wear_limit_m === "number" && typeof t.drilled_m === "number") lim = ` (${m1(t.drilled_m)} / ${m1(t.wear_limit_m)} vrtání)`;
+        } else {
+          len = typeof t.cut_length_m === "number" ? m1(t.cut_length_m) : "–";
+          if (typeof t.wear_limit_m === "number") lim = ` / ${m1(t.wear_limit_m)}`;
+        }
         return el("tr", {},
           el("td", {}, el("b", { text: t.number !== undefined && t.number !== null ? `T${t.number}` : "T?" }), t.name ? ` ${t.name}` : ""),
-          el("td", { class: "num hs-hide-sm", text: intFmt(t.runs) }),
+          el("td", { class: "num hs-hide-sm", text: `${intFmt(t.runs)}×` }),
           el("td", { class: "num hs-nw", text: len + lim }),
           el("td", {}, wear));
       })));
@@ -234,9 +260,11 @@
   async function loadHistory() {
     if (!ctx || typeof ctx.api !== "function") return;
     const seq = ++histSeq;
+    if (customIncomplete()) { refs.hist.replaceChildren(el("p", { class: "hint", text: "Zvol datum Od a Do." })); refs.pager.replaceChildren(); return; }
     let h;
-    // always refetch from the newest run, so a refresh keeps the list consistent with what is shown
-    try { h = await ctx.api("/api/history" + qs({ limit: Math.min(shown, MAX_SHOWN), offset: 0, result: st.result })); } catch (e) {
+    // always refetch from the newest run, so a refresh keeps the list consistent with what is shown;
+    // the same period as the tiles / chart / wear (from/to = local start date, like /api/stats)
+    try { h = await ctx.api("/api/history" + qs({ limit: Math.min(shown, MAX_SHOWN), offset: 0, result: st.result, ...range() })); } catch (e) {
       if (seq !== histSeq) return;
       refs.hist.replaceChildren(el("p", { class: "hint", text: notReady(e) ? "Historie se zatím načítá / není dostupná." : "Historii se nepodařilo načíst: " + errText(e) }));
       refs.pager.replaceChildren();
@@ -251,6 +279,22 @@
     if (!it.job_id) return;
     const hash = "#jobs/" + encodeURIComponent(it.job_id);
     if (ctx && typeof ctx.navigate === "function") ctx.navigate(hash); else location.hash = hash;
+  }
+  // how the run ended: "Alarm ve 40 %: limit switch triggered · při čekání na výměnu T2" (HS-02)
+  function endText(it) {
+    const pct = typeof it.progress_pct === "number" && Number.isFinite(it.progress_pct) ? it.progress_pct : null;
+    const wt = Number.isInteger(it.waiting_tool) ? ` · při čekání na výměnu T${it.waiting_tool}` : "";
+    const msg = String(it.alarm_message || "").split("\n")[0].replace(/^\s*alarm\s*:\s*/i, "").trim();
+    switch (it.result) {
+      case "alarm": return `Alarm${pct !== null ? " " + atPct(pct) : ""}${msg ? ": " + msg : ""}${wt}`;
+      case "aborted": return `Zastaveno${pct !== null ? " " + atPct(pct) : ""}${wt}`;
+      case "disconnected":
+        if (pct === null) return `Spojení ztraceno – výsledek neznámý${wt}`;
+        return `Spojení ztraceno ${atPct(pct)}${pct >= 99 ? " – pravděpodobně dokončeno" : ""}${wt}`;
+      case "completed": return it.connection_lost ? "Během běhu výpadek spojení" : "";
+      case "running": return pct !== null ? `Běží, ${Math.round(pct)} %` : "";
+      default: return "";
+    }
   }
   function runRow(it) {
     const [label, chipCls] = RESULT[it.result] || [String(it.result || "?"), "off"];
@@ -267,16 +311,17 @@
     el("div", { class: "hs-run-main" },
       el("div", { class: "hs-run-name", text: it.job_name || it.file || "(bez názvu)" }),
       it.job_name && it.file ? el("div", { class: "hs-run-file mono", text: it.file }) : null,
-      el("div", { class: "hs-run-meta", text: meta })),
+      el("div", { class: "hs-run-meta", text: meta }),
+      endText(it) ? el("div", { class: "hs-run-meta", text: endText(it), title: it.alarm_message || null }) : null),
     el("span", { class: "chip " + chipCls, text: label }));
   }
   function renderHistory(items, total) {
     refs.hist.replaceChildren(items.length
       ? el("ul", { class: "hs-runs" }, ...items.map(runRow))
-      : el("p", { class: "hint", text: st.result ? "Filtru neodpovídá žádný běh." : "Zatím žádné běhy." }));
+      : el("p", { class: "hint", text: st.result ? "Filtru neodpovídá žádný běh." : st.period !== "all" ? "Za zvolené období žádné běhy." : "Zatím žádné běhy." }));
     const more = total > items.length && shown < MAX_SHOWN;
     refs.pager.replaceChildren(...(total ? [
-      el("span", { class: "hint", text: `${intFmt(items.length)} z ${intFmt(total)} běhů` }),
+      el("span", { class: "hint", text: `${intFmt(items.length)} z ${intFmt(total)} běhů${PERIOD_SUFFIX[st.period] || ""}` }),
       more ? el("button", { type: "button", class: "btn sm", onclick: () => { shown += PAGE; loadHistory(); } }, "Zobrazit další") : null,
     ].filter(Boolean) : []));
   }

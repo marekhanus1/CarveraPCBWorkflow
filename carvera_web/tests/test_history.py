@@ -276,12 +276,15 @@ def test_wear_from_gcode_stats_completed_and_partial(tmp_path):
     assert [(t["number"], t["name"], t["cut_length_mm"]) for t in done["tools"]] == [
         (1, "V-bit 0.2 mm", 2000.0), (3, "Drill 0.8 mm", 100.0)]
     assert done["est_time_s"] == 600
-    assert [t["cut_length_mm"] for t in runs[0]["tools"]] == [1000.0, 50.0]  # 50 % of the job
+    # stopped at 50 % of the file lines = in the middle of the T1 section (lines 2-3 of 0-5): T1 half,
+    # T3 (its section never started) nothing and not "used"
+    assert [(t["cut_length_mm"], t["used"]) for t in runs[0]["tools"]] == [(1000.0, True), (0.0, False)]
     st = history.compute_stats(rec.all_runs(), limits=rec.wear_limits())
     t1, t3 = st["tools"]
-    assert t1 == {"number": 1, "name": "V-bit 0.2 mm", "runs": 2, "cut_length_m": 3.0, "wear_limit_m": 10.0,
+    assert t1 == {"number": 1, "name": "V-bit 0.2 mm", "type": None, "runs": 2, "cut_length_m": 3.0, "holes": 0,
+                  "wear_unit": "m", "drilled_m": None, "wear_limit_m": 10.0, "wear_limit_holes": None,
                   "wear_pct": 30.0}
-    assert t3["cut_length_m"] == 0.15 and t3["wear_limit_m"] is None and t3["wear_pct"] is None
+    assert t3["cut_length_m"] == 0.1 and t3["runs"] == 1 and t3["wear_limit_m"] is None and t3["wear_pct"] is None
 
 
 def test_operator_from_last_upload_and_unknown_file_counts_only():
@@ -373,7 +376,8 @@ def test_endpoints_shapes(tmp_path):
             st = await env.call("GET", "/api/stats?from=2026-12-01&to=2026-12-31")
             assert set(st) == {"totals", "by_month", "tools"}
             assert st["totals"]["runs"] == 1 and st["totals"]["aborted"] == 1
-            assert set(st["tools"][0]) == {"number", "name", "runs", "cut_length_m", "wear_limit_m", "wear_pct"}
+            assert set(st["tools"][0]) == {"number", "name", "type", "runs", "cut_length_m", "holes", "wear_unit",
+                                           "drilled_m", "wear_limit_m", "wear_limit_holes", "wear_pct"}
             for bad in ("/api/history?limit=0", "/api/history?limit=x", "/api/history?offset=-1",
                         "/api/history?result=nope", "/api/stats?from=2026-13-01", "/api/stats?to=dnes"):
                 j = await env.call("GET", bad, expect=400)
