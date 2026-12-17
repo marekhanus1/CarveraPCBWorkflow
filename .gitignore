@@ -8,3 +8,8 @@ gui_settings.json
 # job directories created by the library / web server
 jobs/
 .pytest_cache
+.coverage
+htmlcov/
+carvera_web/logs/
+carvera_web/bugreports/
+carvera_web/run/

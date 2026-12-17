@@ -3,13 +3,17 @@
 Notebook je **trvale připojený USB kabelem ke skutečné Makera Carvera AIR** (`/dev/ttyUSB*`).
 Na tomto stroji se přidávají featury a opravují bugy webového hubu. Podrobnosti: `README.md`,
 `carvera_web/README.md`, `deploy/README.md`, `/home/marek/Documents/CarveraPCB/carvera-sim/README.md`.
+Vývoj může probíhat i na jiném stroji bez připojené Carvery – platí na něm stejná pravidla.
+Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 
 ## Co projekt je
 
 - `pcbcam/` – jádro bez Qt: KiCad Gerber + Excellon → `pcb2gcode` → **jeden** G-code (`merged.nc`)
   pro Carveru (vrtání → izolace → frézované díry → obrys). Knihovna nástrojů `tool_library.json`
   (`pcbcam.ToolLibrary`), hlavička `(@FC|TOOL|number=…|name=…)` (Controller ≥ 2.3.0 ukáže název
-  nástroje), `M118` zpráva před každým `M6`, volitelně `M331.3` (Auto Ext. Out, výchozí vypnuto).
+  nástroje), `M118` zpráva před každým `M6`, volitelně `M331.3` (Auto Ext. Out, výchozí vypnuto; na konci
+  `M332.3`). Nástroje mají trvalé číslo `number` (T1–T99, unikátní) = číslo T v G-code; jen jednostranné
+  desky (`back` se odmítne); díry se přichytí na vrták jen v toleranci ±0,15 mm, jinak frézování nebo chyba.
   Moduly: `job.py` (`generate_job`), `gcode.py` (merge/patch), `settings.py` (`DEFAULT_SETTINGS`,
   pcb2gcode config), `tool_library.py`, `excellon.py`, `__main__.py` (CLI).
 - `main.py` – desktopové PyQt6 GUI nad `pcbcam` (sdílí `tool_library.json`).
@@ -58,9 +62,10 @@ Na tomto stroji se přidávají featury a opravují bugy webového hubu. Podrobn
 
 ```bash
 # venvy: .venv = pcbcam + GUI (PyQt6, pytest); carvera_web/.venv = web (Controller 2.3.0, aiohttp, pytest)
-.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (42 testů)
-carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (154 testů, bez GUI a stroje)
-.venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front --outline --drill [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--no-m118] [--auto-ext-out]
+.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (168 testů)
+KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (334 testů, bez GUI a stroje)
+.venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front --outline --drill [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]; --back = chyba
 .venv/bin/python main.py                                    # PyQt GUI
 ```
 
@@ -75,7 +80,8 @@ carvera_web/.venv/bin/python -m carvera_web.fake_server --port 8799 --speed 4 --
 ```
 
 Bez `--jobs/--library/...` sahá fake server na produkční `carvera_web/jobs/` a `tool_library.json`.
-Port 8765 patří produkci.
+Port 8765 patří produkci. Scénáře: `start`/`job`, `tool_done`, `stop`, `alarm`, `clear_alarm`, `disconnect`,
+`connect`, `disconnect_mid_job`, `disconnect_end` (`--reconnect-after S`, výchozí 6 s).
 
 **Simulátor** (firmware Community 2.3.1c, CA1, TCP `127.0.0.1:2222`) + skutečný Controller/launcher:
 postup přesně podle `/home/marek/Documents/CarveraPCB/carvera-sim/README.md` (`bin/carvera_sim_interactive`,
@@ -126,12 +132,20 @@ Postup:
 - `play` na nezhomovaném stroji → alarm („Machine has not been homed“); bez work origin → alarm
   „Soft Endstop … was exceeded“.
 - Přerušení: „Aborted playing or paused file.“ (stop), „ERROR: Abort during cycle“ → `Alarm` (E-stop).
+  Řádek „Aborted …“ po Stop přijde až ~2,5 s po poklesu `is_playing`.
+- Controller po připojení hlásí stav `Wait` (CNC.vars mají ještě výchozí / staré hodnoty) a `app.playing`
+  může být krátce `true` (firmware ještě není rozpoznaný) – adapter proto hlásí `connected` až po prvním
+  skutečném status reportu a `playing` počítá sám z `is_playing`.
+- Po restartu launcheru během úlohy Controller nezná vybraný soubor (`file` prázdný) → `job_resumed`
+  s prázdným `file`, jméno se doplní, až ho snapshot ukáže.
 
 ## Git
 
 - Repo je fork **https://github.com/Thugmek/CarveraPCBWorkflow** – ten je remote `upstream` (cizí repo,
   autor Michal Tomek). **Nikdy nepushovat na `upstream`.**
-- Vlastní fork uživatele bude přidán později jako `origin` (zatím neexistuje, nepřidávat sám).
-- Práce probíhá na větvích typu `feature/web-hub`; `main` drží stav upstreamu + commit 114b901.
+- Vlastní fork uživatele je remote `origin` (https://github.com/marekhanus1/CarveraPCBWorkflow) s větvemi
+  `main` a `feature/web-hub`.
+- Práce probíhá na větvích typu `feature/web-hub`; `main` (= `origin/main`, 80b6b55 „WIP: stav před migrací
+  na nový notebook“) je upstream (`ee6df18`) + jeden WIP commit (dřív 114b901, ten už v žádné větvi není).
 - Commit i push jen na výslovný pokyn uživatele. Necommitovat `carvera_web/jobs/`, `logs/`, `bugreports/`,
   `run/`, `deploy/carvera-web.conf`, venvy.

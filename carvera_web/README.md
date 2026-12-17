@@ -7,7 +7,7 @@ na notebooku s Carverou připojenou přes USB. Web je **hub, ne ovladač**:
   nebo „obyčejný“ G-code job (např. hliník z Fusion 360); náhledy, stažení, ZIP, historie odeslání.
 - **Odeslat do Carvery** – nahraje G-code na SD kartu (`/sd/gcodes`) a Controller soubor vybere.
   **Úlohu spouštíš v Controlleru** (origin, autolevel, Config & Run).
-- **Stav stroje jen pro čtení** – připojení, stav, WPos/MPos, vřeteno, posuv, průběh v %, uplynulý
+- **Stav stroje jen pro čtení** – připojení, stav, WPos/MPos, otáčky, posuv, průběh v %, uplynulý
   a odhadovaný zbývající čas, soubor, aktuální a cílový nástroj s názvem, Auto Ext. Out, model a firmware.
 - **Notifikace** (Notification API + zvuk + banner): je potřeba vyměnit nástroj, úloha dokončena,
   úloha přerušena, alarm.
@@ -65,12 +65,15 @@ v prohlížeči otevři http://localhost:8765 a klikni na **Povolit notifikace**
 **Zastavení:** zavři okno Controlleru (nebo Ctrl+C / SIGTERM). Web server skončí s ním.
 
 Další volby: `--log-dir` (výchozí `carvera_web/logs/`), `--bugreports` (výchozí `carvera_web/bugreports/`),
-`--pid-file` (výchozí `carvera_web/run/launcher.pid`). Druhá instance se stejným PID souborem se odmítne
-spustit (exit 3).
+`--pid-file` (výchozí `carvera_web/run/launcher.pid`); místo `--log-dir` / `--pid-file` lze použít proměnné
+`CARVERA_WEB_LOG_DIR` / `CARVERA_WEB_PID_FILE`. Druhá instance se stejným PID souborem se odmítne
+spustit (exit 3). Při ukončení launcher uklidí svůj dočasný adresář.
 
 **Automatický start po přihlášení, bezpečný restart a stop:** viz [`deploy/README.md`](../deploy/README.md)
 (`deploy/carvera-web-start.sh`, `-stop.sh`, `-restart.sh`; systemd `--user` jednotka nebo XDG autostart).
-Restart/stop odmítne, pokud běží úloha, stroj čeká na výměnu nástroje nebo probíhá přenos.
+Restart/stop odmítne, pokud běží úloha, stroj není v Idle / Alarm / Sleep (např. čeká na výměnu
+nástroje), probíhá přenos, Controller se připojuje / načítá (`controller_loading`) nebo se generuje G-code;
+když stav nejde ověřit (web neodpovídá), odmítne taky.
 
 ## Logy
 
@@ -98,6 +101,10 @@ vstupy/výstupy jobu“. Vznikne složka `carvera_web/bugreports/<RRRRMMDD-HHMMS
   `window.onerror` / `unhandledrejection`, poslední řádky panelu Události,
 - `job/` – s volbou přiložit: `meta.json`, `input/`, `out/` (soubory > 20 MB se vynechají, celkem max. 100 MB).
 
+Když uživatel job nevybere, hlášení se samo propojí s jobem, který odeslal soubor právě vybraný
+v Controlleru (podle historie odeslání). Uchovává se nejvýš 50 nejnovějších hlášení a celkem 500 MB –
+starší se při vytvoření nového smažou.
+
 Web pak ukáže „Uloženo do bugreports/<název> — řekni Claudovi: ‚oprav bugreport <název>‘“. Seznam hlášení je
 na záložce Stav. Nic se nikam neodesílá; CSRF token se do hlášení nedostane.
 
@@ -110,18 +117,26 @@ zapnuto) – to je chování Controlleru, ne webu.
 2. Nahraj **Front Copper** (`*-F_Cu.gbr`), **Edge Cuts** (`*-Edge_Cuts.gbr`) a **vrtání**
    (`.drl` / `.xln` / `.exc`). Gerbery max. 20 MB, G-code max. 200 MB.
 3. Po nahrání vrtání se ukážou průměry děr s počty. Zaškrtni vrtáky, které máš (výchozí: vrtáky
-   z knihovny, které odpovídají dírám). pcb2gcode zaokrouhlí díry na nejbližší dostupný vrták.
+   z knihovny, jejichž průměr odpovídá některé díře v toleranci 0,01 mm). Díra se vrtá nejbližším
+   dostupným vrtákem jen v toleranci ±0,15 mm, díry od `min-milldrill-hole-diameter` (1,7 mm) se frézují;
+   jinak generování skončí chybou „Díry … nelze vyvrtat žádným dostupným vrtákem“ (díra se nikdy
+   nezmenší).
 4. Vyber nástroje pro role izolace / obrys / frézované díry / vrtání (výchozí z knihovny) a volby:
    - **M118 zprávy** (výchozí zapnuto) – název nástroje v konzoli Controlleru při výměně,
-   - **Auto Ext. Out** (výchozí vypnuto) – `M331.3`, odsávání se zapíná s vřetenem; vyžaduje Community
+   - **Auto Ext. Out** (výchozí vypnuto) – `M331.3`, odsávání se zapíná a vypíná automaticky s frézou; vyžaduje Community
      firmware ≥ 2.2.0c (ověřeno ve zdrojích firmwaru: M331.3 je od 2.2.0c, starší firmware řádek ignoruje)
      a odsávání na relé Ext Out.
 5. **Vygenerovat G-code** – pcb2gcode běží v pracovním vlákně (ne v event loopu ani v Kivy vlákně).
-   Výsledek: tabulka nástrojů s názvy, sekce programu, varování, SVG náhledy, při chybě výstup pcb2gcode.
+   Výsledek: tabulka nástrojů s čísly T z knihovny a názvy, sekce programu, varování (např. otáčky nad
+   13000 ot/min, posunutí díry na jiný vrták), SVG náhledy. Při chybě se ukáže „Chyba přípravy G-code“
+   (`pcbcam` – vrtáky mimo toleranci, nevhodná fréza, neplatná knihovna) nebo „Chyba pcb2gcode“ s jeho
+   výstupem. Job přerušený restartem serveru se ukáže jako chyba „Generování přerušeno“.
 6. Stáhnout G-code / `tools.json` / ZIP celého jobu, nebo **Odeslat do Carvery**.
 
-Odeslání nahraje soubor jako `<název-jobu>_<RRRRMMDD-HHMM>.nc` (každé odeslání nové jméno, takže se
-existující soubor na SD kartě nikdy tiše nepřepíše), zapíše ho do historie jobu a Controller ho vybere.
+Odeslání nahraje soubor jako `<název-jobu>_<RRRRMMDD-HHMMSS>.nc` (název přepsaný do ASCII – diakritika se
+odstraní, ostatní znaky → `_`, max. 40 znaků; při shodě `-2`, `-3` …). Jméno je jedinečné přes **všechny**
+joby, takže se existující soubor na SD kartě nikdy tiše nepřepíše. Odeslání se zapíše do historie jobu
+(jméno, velikost, `sha256`, stav) a Controller soubor vybere.
 Pak **spusť úlohu v Controlleru**. Controller načte názvy nástrojů z hlavičky souboru
 (`(@FC|TOOL|…)`), takže dialog výměny nástroje ukazuje název, ne jen číslo.
 
@@ -143,14 +158,22 @@ výchozího nástroje role …) se odmítnou s chybovou hláškou.
 `carvera_web/jobs/<id>/` (v `.gitignore`), ID má tvar `RRRRMMDD-HHMMSS-xxxxxx`:
 `meta.json` (název, vytvořeno, typ `pcb|gcode`, stav, vstupy, výběr nástrojů, výsledek, historie odeslání),
 `input/` (nahrané soubory), `out/` (výstup pcbcam: `merged.nc`, `tools.json`, `*.svg`, `pcb2gcode.cfg`,
-`job.json`), `sd/` (historie: kopie odeslané do Carvery s časovým jménem). Soubor, který si bere
+`job.json`). Kopie odeslaných souborů se v jobu neuchovávají (historie má jméno, velikost a `sha256`;
+starší joby můžou mít ještě adresář `sd/`, ZIP ho přibalí). Soubor, který si bere
 Controller, leží mimo job v `carvera_web/jobs/.staging/` (Controller ho po přenosu znovu čte, proto musí
 přežít i smazání jobu); smaže se po potvrzení přenosu, zbytky starší 6 h se uklidí. Smazání jobu smaže
 jen jeho adresář (soubory už nahrané v Carveře zůstanou); během přenosu jeho souboru do Carvery
 (a během generování) se job smazat nedá (409). Nahrání vstupu během generování se odmítne (409).
+ZIP jobu se streamuje z dočasného souboru.
 
-Hlídání přenosu: když přenos nemá žádný postup déle než `velikost / 5 kB/s + 120 s` (min. 180 s),
-web ho označí jako „nepotvrzeno“ a uvolní odesílání; nic do stroje neposílá. Pokud Controller stále
+Job s chybějícím / poškozeným `meta.json` se v seznamu ukáže se stavem `corrupt` („poškozený“),
+`GET /api/jobs/{id}` vrátí 500 `job_corrupt` a web nabídne jen smazání. Job, který zůstal ve stavu
+„generuje se“ (pád / restart serveru), se při startu přepne na chybu `interrupted`; odeslání, které
+zůstalo „nahrává se“, na „nepotvrzeno“.
+
+Hlídání přenosu: když přenos nemá žádný postup déle než 240 s (bez ohledu na velikost; pomalý, ale
+postupující přenos se nikdy nevzdá), web ho označí jako „nepotvrzeno“ a uvolní odesílání; nic do stroje
+neposílá. Pokud Controller stále
 hlásí přenos, web to ukáže a další odeslání zůstane blokované, dokud se Controller neuvolní.
 
 ## Bezpečnost
@@ -162,12 +185,15 @@ Web nemá přihlášení, ale nedovolí zneužití z cizích webů (CSRF, DNS re
   Jinak 403 (i pro GET).
 - Každý měnící požadavek (POST/PUT/DELETE) musí mít **`Origin`** shodný s vlastním originem
   (pokud prohlížeč Origin nepošle, musí poslat `Sec-Fetch-Site: same-origin`), jinak 403.
-- Navíc musí mít hlavičku **`X-CSRF-Token`** s náhodným tokenem procesu, který je vložený do `index.html`
-  (po restartu serveru stránku obnov). Jinak 403.
+- Navíc musí mít hlavičku **`X-CSRF-Token`** s náhodným tokenem procesu, který je vložený do `index.html`.
+  Jinak 403. Stránka otevřená přes restart serveru si nový token sama načte z `GET /api/csrf` (pozná to
+  podle změny `boot` ve stavu nebo podle odpovědi 403 `bad_csrf`).
 - **Content-Type** musí odpovídat endpointu (`application/json`, u nahrávání souborů
   `multipart/form-data`), jinak 415 – blokuje „jednoduché“ cross-site požadavky `text/plain`.
 - Hlavičky `Content-Security-Policy`, `X-Frame-Options: DENY`, `nosniff`; SVG náhledy se servírují jen
   z adresáře jobu, podle whitelistu názvu, s `CSP: sandbox` a zobrazují se přes `<img>`.
+- `index.html` a API mají `Cache-Control: no-store`, statické soubory `no-cache` (po nasazení se vždy
+  načte nový JS/CSS).
 
 **LAN (`--host 0.0.0.0`)**: při startu se vypíše varování. Kdokoli v síti může nahrávat a mazat joby,
 měnit knihovnu nástrojů a posílat soubory do Carvery – používej jen v důvěryhodné síti.
@@ -179,27 +205,48 @@ HTTPS). Z telefonu přes obyčejné HTTP v LAN fungují jen **banner na stránce
 stránka otevřená). HTTPS / ntfy je plánovaný pozdější krok. Při čekání na výměnu nástroje se pípnutí
 opakuje každých 30 s.
 
+Když web server přestane odpovídat (restart, pád), stránka přejde do **offline režimu** (lišta nahoře,
+zobrazený stav je zastaralý, zvuky se vypnou) a sama se znovu připojí. Po návratu dohraje události, které
+mezitím vznikly (z `/api/events/recent`; notifikace jen pro události mladší 5 min), obnoví CSRF token,
+seznam jobů a knihovnu. Bannery (výměna nástroje, alarm, odpojení) se schovají, jakmile stav stroje
+přestane odpovídat.
+
 ## Dev / test režim bez Controlleru a stroje
 
 ```bash
-carvera_web/.venv/bin/python -m carvera_web.fake_server --port 8765 --speed 4 --tool-wait 8
+S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br; cp tool_library.json $S/
+carvera_web/.venv/bin/python -m carvera_web.fake_server --port 8799 --speed 4 --tool-wait 8 \
+  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br
 ```
 
-Volby jako launcher (`--jobs`, `--library`, `--log-dir`, `--bugreports`) a `--pid-file` (pak ho umí zastavit i
-`deploy/carvera-web-stop.sh --port … --pid-file …`).
+Port 8765 patří produkci. Bez `--jobs/--library/--log-dir/--bugreports` sahá fake server na produkční
+`carvera_web/jobs/`, `tool_library.json`, `carvera_web/logs/` a `carvera_web/bugreports/` – pro testy vždy
+pomocné adresáře. Další volby: `--speed` (násobek rychlosti simulace), `--tool-wait S` (za kolik s
+„uživatel“ potvrdí výměnu nástroje), `--reconnect-after S` (scénáře `disconnect_*`: za kolik s se USB
+spojení vrátí, výchozí 6), `--pid-file` (pak ho umí zastavit i
+`deploy/carvera-web-stop.sh --port 8799 --pid-file …`; `--port`/`--pid-file` znamenají `--no-systemd`,
+produkční jednotky se to nedotkne).
 
 Celý hub funguje (joby, pcbcam, knihovna). „Odeslání do Carvery“ jen zaznamená soubor a po ~2 s ho
 „vybere“. Simulace toho, co uživatel dělá v Controlleru, tlačítky na stránce (Stav → Fake scénáře) nebo
 `POST /api/fake/scenario {"name": …}`:
-`start` (spustí vybraný soubor; ve 40 % stav Tool – čeká na T2; simulovaný uživatel potvrdí po
-`--tool-wait` s), `tool_done`, `alarm` (alarm ve 30 %), `clear_alarm`, `disconnect`, `connect`.
+`start` / `job` (spustí vybraný soubor; ve 40 % stav Tool – čeká na T2; simulovaný uživatel potvrdí po
+`--tool-wait` s), `tool_done` (potvrdit výměnu hned), `stop` (Stop v Controlleru: playing 1 → 0 a po 1 s
+řádek „Aborted playing or paused file.“), `alarm` (úloha s alarmem ve 30 %), `clear_alarm` (Unlock),
+`disconnect`, `connect`, `disconnect_mid_job` (USB vypadne během úlohy, po `--reconnect-after` s se vrátí
+a úloha pořád běží → `job_connection_lost`, `job_resumed`), `disconnect_end` (úloha během výpadku
+skončí → `job_ended_unknown`). Seznam vrací i `/api/info` (`scenarios`), web z něj staví tlačítka.
 Názvy nástrojů ve fake režimu se berou z hlavičky naposledy odeslaného souboru.
 
 Testy (bez GUI a bez stroje; PCB testy přeskočí, pokud chybí pcb2gcode):
 
 ```bash
-carvera_web/.venv/bin/python -m pytest carvera_web/tests -q
+KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q     # 306 testů
 ```
+
+`KIVY_HOME` mířící mimo `~/.kivy` je nutný pro testy, které importují moduly Controlleru (jinak Kivy
+založí / přepíše `~/.kivy/config.ini` produkčního Controlleru).
 
 ## API
 
@@ -208,12 +255,13 @@ hlavičky podle kapitoly Bezpečnost.
 
 | Metoda | Cesta | Popis |
 |---|---|---|
-| GET | `/api/state` | snapshot stavu (JSON) |
-| GET | `/api/events` | SSE: `event: state` (4× za s) a `event: event` (`tool_change`, `tool_change_done`, `tool_change_cancelled`, `job_started`, `job_finished`, `job_aborted`, `alarm`, `connected`, `disconnected`, `upload_started`, `upload_done`, `upload_unknown`, `job_generated`) |
-| GET | `/api/events/recent` | posledních 100 událostí |
-| GET | `/api/info` | verze, fake režim, cesta pcb2gcode a knihovny, limity |
-| GET / POST | `/api/jobs` | seznam jobů / nový job `{"name", "type": "pcb"\|"gcode"}` |
-| GET / DELETE | `/api/jobs/{id}` | detail (meta) / smazání |
+| GET | `/api/state` | snapshot stavu (JSON, viz níže) |
+| GET | `/api/events` | SSE: `event: state` (4× za s) a `event: event` (události viz níže) |
+| GET | `/api/events/recent` | posledních 100 událostí (dohrání po výpadku spojení) |
+| GET | `/api/csrf` | `{"token"}` – aktuální CSRF token (stránka otevřená přes restart serveru) |
+| GET | `/api/info` | `fake`, `scenarios`, `controller_version`, `boot`, `pcb2gcode`, `library_path`, `log_file`, `bugreports_dir` (jen základní jména souborů, žádné absolutní cesty), `limits` (`gerber_mb`, `gcode_mb`) |
+| GET / POST | `/api/jobs` | seznam jobů (poškozené se stavem `corrupt`) / nový job `{"name", "type": "pcb"\|"gcode"}` |
+| GET / DELETE | `/api/jobs/{id}` | detail (meta; poškozený job → 500 `job_corrupt`) / smazání (i poškozeného) |
 | POST | `/api/jobs/{id}/rename` | `{"name"}` |
 | POST | `/api/jobs/{id}/files/{role}` | multipart pole `file`; role `front`, `outline`, `drill` (PCB) nebo `gcode` |
 | GET | `/api/jobs/{id}/drills` | vrtáky z knihovny a výchozí výběr |
@@ -225,7 +273,35 @@ hlavičky podle kapitoly Bezpečnost.
 | PUT | `/api/library/defaults` | `{role: id}` |
 | POST | `/api/bugreport` | `{"description", "job_id"?, "attach_job"?, "client"?}` → 201 `{"name", "files", "message"}` |
 | GET | `/api/bugreports` | seznam hlášení (`name`, `created`, `summary` = 1. řádek popisu, `job_id`) |
-| POST | `/api/fake/scenario` | jen fake režim |
+| POST | `/api/fake/scenario` | jen fake režim, `{"name": "<scénář>"}` |
+
+Události (`{type, ts, id, boot, …}`; `id` roste v rámci jednoho procesu, `boot` = ID procesu serveru):
+
+| Typ | Pole | Kdy |
+|---|---|---|
+| `connected`, `disconnected` | – | Controller se připojil / odpojil od Carvery |
+| `alarm` / `alarm_cleared` | `message` / – | stav `Alarm` začal / skončil |
+| `tool_change` | `tool`, `name`, `current_tool` | stroj čeká na výměnu nástroje (stav `Tool`) |
+| `tool_change_done`, `tool_change_cancelled` | `tool` | výměna potvrzena / zrušena (Stop, E-stop, odpojení) |
+| `job_started` | `file` | řádek „Playing …“ nebo náběh `playing` |
+| `job_resumed` | `file`, `reason`: `already_playing` \| `reconnect` | web / Controller restartován nebo USB obnoveno, úloha pořád běží (`file` může být prázdný, dokud ho Controller nezná) |
+| `job_finished` | `file`, `source`: `status` \| `firmware`, `line`? | konec úlohy; ze stavu jen když průběh dosáhl ≥ 99 % a do 4 s nepřišlo „Aborted …“ |
+| `job_aborted` | `file`, `source`: `firmware` \| `stopped` \| `status` \| `not_started`, `line`? | `firmware` = řádek „Aborted playing or paused file.“ (Stop v Controlleru, web ukáže „Úloha zastavena“) nebo „Aborted by halt“; `stopped` = konec pod 99 %; `status` = alarm během úlohy; `not_started` = „Playing“ bez náběhu `playing` do 15 s |
+| `job_connection_lost` | `file` | USB vypadlo během úlohy (stroj může dál řezat) |
+| `job_ended_unknown` | `file`, `source`: `reconnect` | po obnovení spojení úloha neběží – výsledek neznámý |
+| `upload_started`, `upload_done`, `upload_unknown` | `file`, `remote` / `message`, `reason`? | přenos na SD kartu (`reason: watchdog` = 240 s bez postupu) |
+| `job_generated` | `job_id`, `name`, `status` | pcbcam doběhl (`ready` / `error`) |
+
+Snapshot (`/api/state`, SSE `state`): `ready`, `ts`, `boot`, `controller_version`, `connected`, `state`
+(`N/A` odpojeno, `Wait` hned po připojení, `Idle`, `Run`, `Hold`, `Tool`, `Alarm`, …), `playing`
+(při odpojení vždy `false`; `connected` je `true` až po prvním skutečném status reportu, ve stavu `Wait`
+ještě `false`), `file` (po restartu Controlleru může být prázdný), `wpos`,
+`mpos`, `spindle_rpm`, `spindle_target`, `feed`, `feed_override`, `spindle_override`,
+`progress` (`percent`, `lines`, `seconds`, `remaining`), `tool`, `tool_name`, `target_tool` (jen ve stavu
+`Tool`, jinak −1), `target_tool_name`, `auto_ext_out`, `firmware_version`, `model`, `alarm_message`,
+`halt_reason`, `busy`, `controller_loading` (Controller se připojuje / načítá), `popup_open`, `upload`
+(`state`, `file`, `remote`, `message`, `ts`), `upload_in_progress`, `has_atc`, `tool_wait_since` /
+`alarm_since` (serverový čas vstupu do stavu `Tool` / `Alarm`, jinak `null`). Fake server přidává `fake: true`.
 
 ## Struktura
 
@@ -247,9 +323,10 @@ hlavičky podle kapitoly Bezpečnost.
 - Názvy nástrojů ve stavu se berou z CAM hlavičky vybraného souboru (tool table Controlleru); pokud
   chybí, zobrazí se jen `T<n>`.
 - Konec úlohy: přerušení z řádků firmwaru („Aborted playing or paused file.“, „Aborted by halt“), normální
-  konec z poklesu příznaku playing (`is_playing` 1 → 0, ~2 s potvrzení). Firmware 2.3.1c pro `play`
+  konec z poklesu příznaku playing (`is_playing` 1 → 0) – „dokončeno“ jen při průběhu ≥ 99 % a po 4 s
+  bez řádku „Aborted …“ (ten chodí až ~2,5 s po poklesu), pod 99 % = „zastaveno“. Firmware 2.3.1c pro `play`
   **neposílá** „Done printing file“ (ověřeno na simulátoru). Stav „Idle“ během úlohy (prodleva G04, doběh
-  vřetena) ani 100 % (dosaženo pár sekund před koncem, při G28) konec neznamenají; web ukáže „Run (prodleva)“.
+  frézy) ani 100 % (dosaženo pár sekund před koncem, při G28) konec neznamenají; web ukáže „Run (prodleva)“.
 - `halt_reason` firmware po Unlock nenuluje – alarm se pozná jen ze stavu `Alarm`. Cílový nástroj má smysl
   jen ve stavu `Tool` (mimo něj web posílá `target_tool = -1`).
 - Auto Ext. Out (M331.3) je „lepivé“ – zůstane zapnuté i po konci úlohy a po E-stop/Unlock, dokud ho
