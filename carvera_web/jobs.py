@@ -458,7 +458,7 @@ def _validate_meta(meta, job_id: str) -> dict:
     uploads = meta.setdefault("uploads", [])
     if not isinstance(uploads, list) or not all(isinstance(u, dict) for u in uploads):
         raise _Corrupt("meta.json jobu má neplatnou historii odeslání.")
-    for k in ("selection", "result", "error"):
+    for k in ("selection", "result", "error", "result_selection"):
         if meta.get(k) is not None and not isinstance(meta[k], dict):
             raise _Corrupt("meta.json jobu má neplatné pole %s." % k)
         meta.setdefault(k, None)
@@ -677,6 +677,52 @@ def _measure_board(files_abs: dict) -> tuple[dict | None, list | None, list[str]
     return size, sizes, problems
 
 
+MAX_CHECKS = 50  # findings of the input check stored per board
+
+
+def _check_board_files(files_abs: dict, names: dict | None = None) -> list[dict]:
+    """Input check of one board right after import / a file change (pcbcam.validate.check_inputs,
+    the same check the generation runs first; no pcb2gcode, fast). `names` = {path: original
+    name}. Returns [{level, code, message}] (errors first); [] when the check is unavailable.
+    Slow-ish (parses Gerbers): call without the store lock."""
+    validate = _pcbcam_module("validate")
+    if validate is None or not hasattr(validate, "check_inputs") or not _board_has_files({"files": files_abs}):
+        return []
+    names = names or {}
+    nm = lambda p: names.get(str(p)) or os.path.basename(str(p))  # noqa: E731
+    drills = [str(d["path"]) for d in files_abs.get("drills") or []]
+    out: list[dict] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="cw-check-") as tmp:
+            drill, dname = (drills[0], nm(drills[0])) if len(drills) == 1 else (None, None)
+            if len(drills) > 1:
+                excellon = _pcbcam_module("excellon")
+                merge = getattr(excellon, "merge_drill_files", None) if excellon else None
+                if merge is not None:
+                    drill = os.path.join(tmp, "merged.drl")
+                    try:
+                        merge(drills, drill, names={p: nm(p) for p in drills})
+                        dname = "sloučené vrtání (%s)" % ", ".join(nm(p) for p in drills)
+                    except (OSError, ValueError) as e:
+                        out.append({"level": "error", "code": "drill_merge", "message": "Vrtací soubory %s nelze "
+                                    "sloučit: %s" % (", ".join(nm(p) for p in drills), e)})
+                        drill = None
+            front, outline = files_abs.get("front"), files_abs.get("outline")
+            check = validate.check_inputs(front, outline, drill, names={
+                "front": nm(front) if front else None, "outline": nm(outline) if outline else None, "drill": dname})
+            msgs = check.messages.to_list() if hasattr(check.messages, "to_list") else list(check.messages)
+    except Exception:  # noqa: BLE001 - the generation runs the same check and reports it properly
+        log.warning("input check failed", exc_info=True)
+        return out
+    order = {"error": 0, "warning": 1, "info": 2}
+    for m in msgs:
+        if isinstance(m, dict) and m.get("message"):
+            lvl = m.get("level") if m.get("level") in order else "warning"
+            out.append({"level": lvl, "code": str(m.get("code") or ""), "message": str(m["message"])})
+    out.sort(key=lambda m: order[m["level"]])
+    return out[:MAX_CHECKS]
+
+
 def _public_rec(rec: dict | None, with_kind: bool = False) -> dict | None:
     if rec is None:
         return None
@@ -700,7 +746,8 @@ def _resolved(meta: dict, b: dict) -> dict:
     if src is None:
         return b
     return dict(b, name="%s (%d)" % (src["name"], b["copy_index"]), files=src["files"], size=src.get("size"),
-                drill_sizes=src.get("drill_sizes"), problems=src.get("problems") or [])
+                drill_sizes=src.get("drill_sizes"), problems=src.get("problems") or [],
+                checks=src.get("checks"))
 
 
 def _public_board(b: dict, meta: dict | None = None) -> dict:
@@ -711,7 +758,9 @@ def _public_board(b: dict, meta: dict | None = None) -> dict:
                      "outline": _public_rec(f.get("outline")),
                      "drills": [_public_rec(d, True) for d in f.get("drills") or []]},
            "size": r.get("size"), "placement": dict(b["placement"]), "drill_sizes": r.get("drill_sizes"),
-           "problems": list(r.get("problems") or []), "rev": b.get("rev", 0)}
+           "problems": list(r.get("problems") or []), "rev": b.get("rev", 0),
+           # input check findings [{level, code, message}]; None = not checked (job of an older version)
+           "checks": list(r["checks"]) if isinstance(r.get("checks"), list) else None}
     if b.get("copy_of"):
         out.update(copy_of=b["copy_of"], copy_index=b["copy_index"])
     elif meta is not None:
@@ -931,6 +980,9 @@ class JobStore:
     def _public(self, meta: dict) -> dict:
         m = self._effective(meta)
         m["ready"] = bool(self.gcode_path_of(m))
+        # the G-code was generated with other tools / drills / options than the job has now
+        m["outdated"] = bool(m["ready"] and self.selection_outdated(m))
+        m.pop("result_selection", None)
         m["sd_stem"] = core.sd_stem(m["name"], fallback=m["id"])  # SD file name = <sd_stem>_<time>.nc
         m["kind"] = m["type"]
         m["boards"] = [_public_board(b, meta) for b in m.get("boards") or []]
@@ -1234,12 +1286,15 @@ class JobStore:
             meta = self._read(job_id)
             b = self._board(meta, board_id)
             rev, files = b["rev"], self._abs_files(job_id, b)
+            names = {files[r]: b["files"][r]["name"] for r in BOARD_ROLES if b["files"].get(r)}
+            names.update({fd["path"]: rec["name"] for rec, fd in zip(b["files"]["drills"], files["drills"])})
         size, sizes, problems = _measure_board(files)
+        checks = _check_board_files(files, names)
         with self._lock:
             meta = self._read(job_id)
             b = next((x for x in meta["boards"] if x["id"] == board_id), None)
             if b is not None and b["rev"] == rev:
-                b.update(size=size, drill_sizes=sizes, problems=problems)
+                b.update(size=size, drill_sizes=sizes, problems=problems, checks=checks)
                 meta["drill_sizes"] = self._job_drill_sizes(meta)
                 self._write(meta)
             return self._public(meta)
@@ -1333,9 +1388,10 @@ class JobStore:
             used.update(str(d["path"]) for d in pb["drills"])
             if not (any(pb["files"].values()) or pb["drills"]):
                 continue
-            pb["size"], pb["drill_sizes"], pb["problems"] = _measure_board(
-                {**{r: (str(v) if v else None) for r, v in pb["files"].items()},
-                 "drills": [{"path": str(d["path"]), "kind": d["kind"]} for d in pb["drills"]]})
+            fabs = {**{r: (str(v) if v else None) for r, v in pb["files"].items()},
+                    "drills": [{"path": str(d["path"]), "kind": d["kind"]} for d in pb["drills"]]}
+            pb["size"], pb["drill_sizes"], pb["problems"] = _measure_board(fabs)
+            pb["checks"] = _check_board_files(fabs, names)
             boards.append(pb)
         seen = set(used)
         for ig in res.get("ignored") or []:
@@ -1428,7 +1484,7 @@ class JobStore:
                     bname = "Deska %d" % (len(meta["boards"]) + 1)
                 b = {"id": bid, "name": bname, "rev": 1, "files": files, "size": pb.get("size"),
                      "placement": self._next_placement(meta, pb.get("size")), "drill_sizes": pb.get("drill_sizes"),
-                     "problems": pb.get("problems") or []}
+                     "problems": pb.get("problems") or [], "checks": pb.get("checks")}
                 meta["boards"].append(b)
                 added.append(bid)
             for ig in prepared["ignored"]:
@@ -1755,6 +1811,40 @@ class JobStore:
         pub["overflow"] = overflow
         return pub
 
+    @staticmethod
+    def selection_outdated(meta: dict) -> bool:
+        """True when the selection saved in the job (tools / drills / options) differs from the one
+        the current result was generated with."""
+        if meta.get("type") != "pcb" or not meta.get("result"):
+            return False
+        used = meta.get("result_selection")
+        cur = meta.get("selection")
+        if not isinstance(used, dict) or not isinstance(cur, dict):
+            return False
+        return any(cur.get(k) != used.get(k) for k in ("tools", "drills_available", "options"))
+
+    def set_selection(self, job_id: str, body: dict) -> dict:
+        """POST /selection {"tools"?, "drills_available"?, "options"?}: the generation parameters are
+        saved as soon as they change in the page (merged into the saved ones). The result is kept; when
+        it was generated with other parameters the job is `outdated` (cannot be sent until generated
+        again). Allowed while generating (the running generation uses its own copy)."""
+        if not isinstance(body, dict) or not body or set(body) - {"tools", "drills_available", "options"}:
+            raise core.ActionError("invalid_selection", "Výběr: tools, drills_available, options.", 400)
+        with self._lock:
+            meta = self._read(job_id)
+            if meta["type"] != "pcb":
+                raise core.ActionError("invalid_type", "Nástroje, vrtáky a volby má jen PCB job.", 400)
+            old = meta.get("selection") or {}
+            base = {k: old.get(k) for k in ("tools", "drills_available", "options") if old.get(k) is not None}
+            if isinstance(body.get("options"), dict) and isinstance(base.get("options"), dict):
+                body = dict(body, options=dict(base["options"], **body["options"]))
+            sel = self.validate_generate(base | body)
+            if meta.get("result") and not isinstance(meta.get("result_selection"), dict) and meta.get("selection"):
+                meta["result_selection"] = meta["selection"]  # result of an older version: generated with it
+            meta["selection"] = sel
+            self._write(meta)
+            return self._public(meta)
+
     def set_options(self, job_id: str, body: dict) -> dict:
         """{"double_sided"?: bool, "flip_axis"?: "x"|"y"}."""
         if not body or set(body) - {"double_sided", "flip_axis"}:
@@ -1893,6 +1983,18 @@ class JobStore:
         return self._cached_svg(job_id, "output-%d-" % output, key, lambda: preview.gcode_svg(str(path), stock=stock))
 
     # ---- repeat (clone) ---------------------------------------------------------------------
+    def _copy_name(self, name: str) -> str:
+        """Name of a copy: "blink (kopie)", "blink (kopie 2)" … (unique among the jobs)."""
+        base = re.sub(r"\s*\(kopie(?: \d+)?\)$", "", name).strip() or name
+        try:
+            taken = {j.get("name") for j in self.list()}
+        except Exception:  # noqa: BLE001
+            taken = set()
+        cand, i = "%s (kopie)" % base[:70], 2
+        while cand in taken and i < 1000:
+            cand, i = "%s (kopie %d)" % (base[:70], i), i + 1
+        return cand
+
     def clone(self, job_id: str, *, name=None, created_by: dict | None = None, params=None) -> dict:
         """New job with the inputs, boards, layout, options and generation parameters of `job_id`
         (`params` overrides tools / drills_available / options). Blocking: worker thread."""
@@ -1904,7 +2006,7 @@ class JobStore:
         if params:
             base = {k: v for k, v in (sel or {}).items() if k in ("tools", "drills_available", "options")}
             sel = self.validate_generate(base | params)
-        new_name = core.sanitize_job_name(name) if name is not None else src["name"]
+        new_name = core.sanitize_job_name(name) if name is not None else self._copy_name(src["name"])
         job = self.create(new_name, src["type"], created_by=created_by)
         nid = job["id"]
         try:
@@ -1969,7 +2071,7 @@ class JobStore:
                 raise core.ActionError("busy", "Job se už generuje.")
             if not any(_board_has_files(b) for b in meta["boards"]):
                 raise core.ActionError("no_inputs", "Nahraj aspoň jeden vstupní soubor (Gerber / vrtání).", 400)
-            meta.update(status="generating", selection=selection, error=None, result=None,
+            meta.update(status="generating", selection=selection, result_selection=selection, error=None, result=None,
                         generate_started=time.time(), generate_input_rev=int(meta.get("input_rev") or 0))
             self._generating.add(job_id)
             try:
@@ -2015,7 +2117,8 @@ class JobStore:
         with self._lock:
             meta = self._read(job_id)
             d = self.job_dir(job_id)
-        sel = meta["selection"] or {}
+        sel = meta.get("result_selection") or meta["selection"] or {}
+        dropped_back = []
         boards = []
         for b in meta["boards"]:
             b = _resolved(meta, b)  # a copy: the files of its design at its own placement
@@ -2029,7 +2132,12 @@ class JobStore:
                     names[f[r]] = b["files"][r]["name"]
             for rec, fd in zip(b["files"]["drills"], f["drills"]):
                 names[fd["path"]] = rec["name"]
-            boards.append({"id": b["id"], "name": b["name"], "front": f["front"], "back": f["back"],
+            back = f["back"]
+            if back and not meta.get("double_sided") and f["front"]:
+                # single-sided job: a back copper file (every KiCad export has B_Cu) is not used
+                dropped_back.append("%s (%s)" % (b["files"]["back"]["name"], b["name"]))
+                back = None
+            boards.append({"id": b["id"], "name": b["name"], "front": f["front"], "back": back,
                            "outline": f["outline"], "drills": [fd["path"] for fd in f["drills"]],
                            "drill_kinds": [fd["kind"] for fd in f["drills"]], "input_names": names,
                            "placement": dict(b["placement"])})
@@ -2044,6 +2152,11 @@ class JobStore:
                 drills_available=sel.get("drills_available"), library_path=str(self.library.path),
             )
             result = self._result_summary(res, d / "out")
+            if dropped_back:
+                result.setdefault("messages", []).append({
+                    "level": "info", "code": "back_unused",
+                    "message": "Zadní měď se nepoužila – jednostranná deska: %s. Pro obě strany zapni "
+                               "oboustrannou desku v kroku 4." % ", ".join(dict.fromkeys(dropped_back))})
         except ValidationError as e:
             # input / G-code checks failed: the job stays "error" (cannot be sent) with every finding
             error = {"code": "validation", "message": str(e)[:MAX_LOG_CHARS], "stderr": "",
@@ -2197,6 +2310,9 @@ class JobStore:
         with self._lock:
             meta = self._read(job_id)
             src = self.gcode_path_of(meta, output)
+            if src is not None and self.selection_outdated(meta):
+                raise core.ActionError("outdated", "G-code neodpovídá aktuálnímu nastavení (nástroje, vrtáky, "
+                                       "volby) – vygeneruj ho znovu.", 409)
             if src is None:
                 raise core.ActionError("no_gcode", "Job zatím nemá G-code – nejdřív ho vygeneruj / nahraj."
                                        if output == 0 else "Job nemá výstup č. %d." % (output + 1), 409)

@@ -300,6 +300,7 @@ JOB_JSON_POSTS = [
     ("POST", "/api/jobs/{id}/layout", {"stock": {"w": 10, "h": 10}}),
     ("POST", "/api/jobs/{id}/layout/auto", {}),
     ("POST", "/api/jobs/{id}/options", {"double_sided": True}),
+    ("POST", "/api/jobs/{id}/selection", {"options": {"auto_ext_out": True}}),
     ("POST", "/api/jobs/{id}/clone", {}),
     ("DELETE", "/api/jobs/{id}/boards/b1", {}),
 ]

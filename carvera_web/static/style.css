@@ -851,3 +851,69 @@ body.offline #banner { opacity: .6; }
   .ck { flex-wrap: wrap; }
   .ck-act { margin-left: 32px; }
 }
+
+/* ---------- UX pass S: last run, tool card, header, library cards ---------- */
+.linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--accent-fg); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.linkbtn:hover { color: var(--fg); }
+.dh-name-auto { margin-top: 2px; }
+/* ST-01: last finished run in the device tile */
+.remain .lr-head { display: block; }
+.remain .lr-head.lr-tool { color: var(--st-tool-fg, var(--fg)); }
+.remain .lr-head.lr-alarm { color: var(--st-alarm-fg); }
+.remain .lr-sub { display: block; font-size: 14px; color: var(--muted); font-weight: 600; letter-spacing: 0; margin-top: 4px; }
+.device.lastrun .stats .stat:nth-child(-n+2) { display: none; }
+/* ST-04: tool change card */
+.attn .tc-desc { font-weight: 700; margin: 2px 0 6px; }
+.attn .tc-steps { margin: 4px 0 4px; padding-left: 1.3em; color: var(--fg); }
+.attn .tc-steps li { margin: 1px 0; }
+.attn .tc-note { display: block; font-size: 12.5px; }
+.attn .tc-beep-btn { min-height: 0; padding: 2px 8px; font-size: 12.5px; }
+@media (max-width: 720px) { .attn .tc-steps { text-align: left; display: inline-block; } }
+/* ST-14 / JQ-16: tablet header (721–1100 px) must not overflow: titles shrink with an ellipsis,
+   the bug button is icon-only (as on the phone), redundant "Připojeno" is dropped */
+@media (min-width: 721px) and (max-width: 1100px) {
+  .topbar { gap: 8px; }
+  .topbar .titles { flex: 0 1 auto; min-width: 0; }
+  .topbar h1, .topbar .crumb { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; hyphens: none; }
+  .topbar h1 { font-size: 20px; }
+  .topbar .chip, .topbar .btn { flex: none; }
+  .topbar #btn-bug .lbl { display: none; }
+  .topbar #btn-bug { width: 36px; padding: 0; justify-content: center; }
+  .topbar .user-chip { max-width: 150px; flex: 0 1 auto; min-width: 0; }
+  #conn.idle { display: none; }
+}
+@media (min-width: 721px) and (max-width: 900px) {
+  .topbar .crumb { display: none; }
+  .topbar #fake { display: none; }
+}
+/* ST-17: fake scenario buttons wrap instead of sticking out of the card on a phone */
+#fake-btns .btn { white-space: normal; height: auto; min-height: 32px; max-width: 100%; text-align: left; padding-top: 4px; padding-bottom: 4px; }
+/* LH-07: tool library as cards on a phone – name, type, Ø and the Upravit / Smazat buttons visible
+   without horizontal scrolling; the internal ID stays in the edit form */
+@media (max-width: 600px) {
+  table.tbl.lib-table thead { display: none; }
+  table.tbl.lib-table, table.tbl.lib-table tbody { display: block; width: 100%; }
+  .tbl-wrap:has(> .lib-table) { overflow-x: visible; }
+  table.tbl.lib-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  table.tbl.lib-table tr.editing { background: var(--accent-50); }
+  table.tbl.lib-table td { display: block; padding: 0; border: 0; white-space: normal; text-align: left; }
+  table.tbl.lib-table td.id { display: none; }
+  table.tbl.lib-table td.c-tno { order: 0; }
+  table.tbl.lib-table td.nm { order: 1; flex: 1 1 calc(100% - 150px); min-width: 0; }
+  table.tbl.lib-table td.c-act { order: 2; margin-left: auto; }
+  table.tbl.lib-table tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  table.tbl.lib-table td.c-type { order: 4; font-size: 12.5px; }
+  table.tbl.lib-table td.c-meta { order: 5; font-size: 12.5px; color: var(--muted); }
+  table.tbl.lib-table td.c-rpm, table.tbl.lib-table td.c-feed, table.tbl.lib-table td.c-depth { display: block; }
+  table.tbl.lib-table td.c-meta:has(.muted-dash) { display: none; }
+  table.tbl.lib-table td.c-dia::before { content: "Ø "; }
+  table.tbl.lib-table td.c-dia::after { content: " mm"; }
+  table.tbl.lib-table td.c-rpm::before, table.tbl.lib-table td.c-feed::before, table.tbl.lib-table td.c-depth::before { content: "· "; }
+  table.tbl.lib-table td.c-rpm::after { content: " ot/min"; }
+  table.tbl.lib-table td.c-feed::after { content: " mm/min"; }
+  table.tbl.lib-table td.c-depth::before { content: "· hloubka "; }
+  table.tbl.lib-table td.c-depth::after { content: " mm"; }
+}
+/* LH-08: form fields pre-filled from Kalkulačka V-bitu (not saved yet) */
+#tool-form label.prefill input, #tool-form label.prefill select { border-color: var(--accent); background: var(--accent-50); }
+#tool-form label.prefill::after { content: "z kalkulačky"; font-size: 11px; font-weight: 600; color: var(--accent-fg); }

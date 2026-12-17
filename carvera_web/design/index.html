@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Varianty vzhledu – Carvera web hub</title>
+<style>
+  :root { --bg:#f3f4f6; --card:#fff; --text:#1f2328; --muted:#5b6470; --line:#d9dde3; --link:#1f5fbf; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 28px 32px 8px; max-width: 1500px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 24px; font-weight: 650; }
+  .note { margin: 0; color: var(--muted); font-size: 14px; }
+  main { max-width: 1500px; margin: 0 auto; padding: 20px 32px 40px;
+         display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          overflow: hidden; display: flex; flex-direction: column; }
+  .preview { position: relative; width: 100%; aspect-ratio: 1366 / 768; overflow: hidden;
+             border-bottom: 1px solid var(--line); background: #e8eaed; }
+  .preview iframe { position: absolute; top: 0; left: 0; width: 1366px; height: 768px; border: 0;
+                    transform-origin: 0 0; transform: scale(var(--s, 0.5)); pointer-events: none; }
+  .preview a.cover { position: absolute; inset: 0; }
+  .body { padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  h2 { margin: 0; font-size: 17px; font-weight: 650; }
+  .body p { margin: 0; color: var(--muted); font-size: 14px; flex: 1; }
+  .open { align-self: flex-start; margin-top: 8px; padding: 6px 14px; border: 1px solid var(--line);
+          border-radius: 6px; color: var(--link); text-decoration: none; font-weight: 600; font-size: 14px; }
+  .open:hover { background: #eef3fb; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Varianty vzhledu – Carvera web hub</h1>
+  <p class="note">Každá maketa má v pravém dolním rohu přepínač stavů (Idle, Běh, Výměna toolu, Alarm, Odpojeno). Data jsou ukázková, web nikdy neovládá stroj.</p>
+</header>
+<main>
+  <article class="card">
+    <div class="preview"><iframe src="variant-a-connect.html" title="Náhled varianty A" tabindex="-1" loading="eager"></iframe><a class="cover" href="variant-a-connect.html" aria-label="Otevřít variantu A"></a></div>
+    <div class="body">
+      <h2>A – Ve stylu Prusa Connect</h2>
+      <p>Boční menu, bílé karty a oranžový akcent. Průběh programu jako kruhový ukazatel, k dispozici tmavý režim.</p>
+      <a class="open" href="variant-a-connect.html">Otevřít</a>
+    </div>
+  </article>
+  <article class="card">
+    <div class="preview"><iframe src="variant-b-hmi.html" title="Náhled varianty B" tabindex="-1" loading="eager"></iframe><a class="cover" href="variant-b-hmi.html" aria-label="Otevřít variantu B"></a></div>
+    <div class="body">
+      <h2>B – Průmyslový panel (tmavý)</h2>
+      <p>Čitelný z dálky, s barevným pruhem stavu. Obří zobrazení výměny toolu a segmentovaný průběh se značkami toolů.</p>
+      <a class="open" href="variant-b-hmi.html">Otevřít</a>
+    </div>
+  </article>
+  <article class="card">
+    <div class="preview"><iframe src="variant-c-minimal.html" title="Náhled varianty C" tabindex="-1" loading="eager"></iframe><a class="cover" href="variant-c-minimal.html" aria-label="Otevřít variantu C"></a></div>
+    <div class="body">
+      <h2>C – Minimalistický světlý</h2>
+      <p>Hodně prostoru a tyrkysový akcent. Časová osa programu s vyznačenými výměnami toolů, automatický tmavý režim.</p>
+      <a class="open" href="variant-c-minimal.html">Otevřít</a>
+    </div>
+  </article>
+  <article class="card">
+    <div class="preview"><iframe src="variant-d-workbench.html" title="Náhled varianty D" tabindex="-1" loading="eager"></iframe><a class="cover" href="variant-d-workbench.html" aria-label="Otevřít variantu D"></a></div>
+    <div class="body">
+      <h2>D – PCB pracoviště</h2>
+      <p>Postup v krocích, velký náhled desky s vrstvami a pás pořadí toolů. Nástěnka nástrojů v barvách FR4 a mědi.</p>
+      <a class="open" href="variant-d-workbench.html">Otevřít</a>
+    </div>
+  </article>
+</main>
+<script>
+  // Scale each 1366x768 iframe to the width of its card.
+  function fit() {
+    document.querySelectorAll('.preview').forEach(function (p) {
+      p.style.setProperty('--s', (p.clientWidth / 1366).toFixed(4));
+    });
+  }
+  window.addEventListener('resize', fit);
+  fit();
+</script>
+</body>
+</html>

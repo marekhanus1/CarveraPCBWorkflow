@@ -73,3 +73,51 @@
   #view-historie .hs-wear { min-width: 90px; gap: 4px 8px; }
   #view-historie .hs-table td, #view-historie .hs-table th { padding: 8px 6px; }
 }
+
+/* =====================================================================
+   Joby – průvodce PCB jobu (jobs-board.js, preview.js): souhrn po
+   vygenerování s hlavním tlačítkem Odeslat, důvod blokace generování,
+   sbalené Podrobnosti, informační řádek zadní mědi, nápověda ke zoomu.
+   ===================================================================== */
+.ck-info .ck-ic { background: var(--info-bg); color: var(--info-fg); font-style: italic; }
+.ck-info .ck-note { color: var(--muted); }
+.ck-both { white-space: nowrap; }
+
+/* krok 5: proč nejde generovat */
+.jb-gblock { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-top: 4px;
+  border-radius: var(--radius-sm); background: var(--st-off-bg); color: var(--fg); font-size: 13px; font-weight: 600;
+  border: 1px solid var(--line); overflow-wrap: anywhere; }
+.jb-gblock > span { flex: 1 1 240px; min-width: 0; }
+
+/* krok 5: souhrn hotového G-code + Odeslat */
+.jb-gsum { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; margin-top: 4px; border-radius: var(--radius-sm);
+  background: var(--st-idle-bg); border: 1px solid color-mix(in srgb, var(--st-idle) 35%, transparent); }
+.jb-gsum-h { font-size: 14px; overflow-wrap: anywhere; }
+.jb-gsum-h b { color: var(--st-idle-fg); }
+.jb-gsum-h.bad { color: var(--st-tool-fg); font-weight: 700; }
+.jb-gsum:has(.jb-gsum-h.bad) { background: var(--st-tool-bg); border-color: color-mix(in srgb, var(--st-tool) 45%, transparent); }
+.jb-gsum-tools { overflow-wrap: anywhere; }
+.jb-gsum-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jb-gsum-why:empty, .jb-gsum-last:empty { display: none; }
+.jb-gsum-why { color: var(--st-tool-fg); font-weight: 600; }
+#ps-gen .genrow { margin-top: 10px; }
+
+/* výsledek: tabulky pro pokročilé sbalené */
+.jb-details { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0 12px; }
+.jb-details > summary { cursor: pointer; padding: 10px 0; font-weight: 600; font-size: 13px; color: var(--muted); }
+.jb-details[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+.jb-details[open] { padding-bottom: 12px; }
+.jb-details:empty, #outstats-box:empty { display: none; }
+
+/* náhled: kolečko bez Ctrl posouvá stránku – krátká nápověda */
+.pv-hint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 80%; padding: 8px 12px;
+  border-radius: var(--radius-sm); background: rgba(0, 0, 0, .72); color: #fff; font-size: 13px; text-align: center;
+  pointer-events: none; z-index: 2; }
+.pv-vp:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+@media (max-width: 720px) {
+  /* hotové sbalené kroky na jeden řádek: Odeslat (krok 5) zůstane blízko začátku detailu */
+  .pstep[data-state="ok"]:not(.open) .ps-sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .jb-gsum { padding: 12px; }
+  .jb-gsum-act .btn.primary { flex: 1 1 100%; justify-content: center; }
+}

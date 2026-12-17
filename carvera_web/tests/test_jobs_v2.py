@@ -404,7 +404,7 @@ def test_clone_copies_inputs_layout_options_and_params(tmp_path):
             new = await env.call("POST", "/api/jobs/%s/clone" % jid,
                                  {"params": {"options": {"auto_ext_out": True}}},
                                  headers=env.headers(**{"X-CW-User": USER}), expect=201)
-            assert new["id"] != jid and new["cloned_from"] == jid and new["name"] == "Originál"
+            assert new["id"] != jid and new["cloned_from"] == jid and new["name"] == "Originál (kopie)"
             assert new["created_by"] == {"name": "Šárka", "team": "Elektro"} and new["status"] == "draft"
             assert new["stock"] == {"w": 100, "h": 70} and new["flip_axis"] == "y"
             assert new["boards"][0]["placement"] == {"x": 5, "y": 6, "rot": 0}
@@ -418,6 +418,9 @@ def test_clone_copies_inputs_layout_options_and_params(tmp_path):
             assert (await env.call("GET", "/api/jobs/" + new["id"]))["boards"][0]["files"]["front"]
             new2 = await env.call("POST", "/api/jobs/%s/clone" % new["id"], {"name": "Druhá"}, expect=201)
             assert new2["name"] == "Druhá" and new2["created_by"] is None
+            # a copy of a copy: "(kopie 2)", not "(kopie) (kopie)"
+            new3 = await env.call("POST", "/api/jobs/%s/clone" % new["id"], {}, expect=201)
+            assert new3["name"] == "Originál (kopie 2)"
             for body in ({"params": {"tools": {"laser": "x"}}}, {"params": []}, {"generate": "maybe"}, {"x": 1},
                          {"name": ""}):
                 await env.call("POST", "/api/jobs/%s/clone" % new["id"], body, expect=400)

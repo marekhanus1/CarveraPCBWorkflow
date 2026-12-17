@@ -202,7 +202,7 @@
 
     // 4) Co změnit
     refs.fix = el("div", { class: "vb-fixbody" });
-    refs.fixBtn = el("button", { type: "button", class: "btn primary vb-fixbtn", onclick: () => { if (ctx && ctx.navigate) ctx.navigate("library"); } }, "Otevřít Nástroje");
+    refs.fixBtn = el("button", { type: "button", class: "btn primary vb-fixbtn", onclick: openFix }, "Otevřít Nástroje");
     const fixCard = el("section", { class: "card vb-card", "aria-labelledby": "vb-h-fix" },
       el("h2", { class: "vb-h", id: "vb-h-fix" }, el("span", { class: "vb-num", "aria-hidden": "true", text: "3" }), "Co změnit"),
       refs.fix, refs.fixBtn);
@@ -319,10 +319,27 @@
 
   // Where the numbers live: tool library (Nástroje) -> "Hloubka [mm, záporná]" = zwork,
   // "Průměr [mm]" = mill-diameters (pcb2gcode spaces the isolation paths by it), "Úhel V-bitu [°]".
+  // LH-08: "Upravit T1 s těmito hodnotami" opens the tool form pre-filled; saving stays with the user
+  let fixTarget = null; // {id: tool id or null (add), values}
+  function openFix() {
+    if (ctx && typeof ctx.editLibraryTool === "function" && fixTarget) {
+      ctx.editLibraryTool(fixTarget.id, fixTarget.values, "Kalkulačky V-bitu");
+    } else if (ctx && ctx.navigate) ctx.navigate("library");
+  }
   function renderFix(t, depth, width, through) {
     const wantDepth = -round3(depth), wantDia = round3(width);
     const items = [];
     refs.fixBtn.classList.remove("hidden");
+    const values = { depth_mm: wantDepth, diameter_mm: wantDia, angle_deg: st.angle };
+    if (t) {
+      fixTarget = { id: String(t.id), values };
+      refs.fixBtn.textContent = `Upravit ${Number.isInteger(t.number) ? "T" + t.number : (t.name || t.id)} s těmito hodnotami`;
+    } else {
+      const a = String(Math.round(st.angle * 10) / 10);
+      fixTarget = { id: null, values: Object.assign({ type: "vbit", suggest_id: `vbit-${a}-${wantDia}`, suggest_name: `V-bit ${a}° ${wantDia} mm` }, values) };
+      refs.fixBtn.textContent = "Přidat V-bit s těmito hodnotami";
+    }
+    if (!through) refs.fixBtn.classList.add("hidden");
     if (t) {
       const curDepth = typeof t.depth_mm === "number" ? t.depth_mm : null;
       const curDia = typeof t.diameter_mm === "number" ? t.diameter_mm : null;
@@ -337,8 +354,7 @@
         items.push(el("p", { class: "vb-fix-done", text: `✓ Fréza ${toolLabel(t)} už má v knihovně přesně tyto hodnoty – není co měnit.` }));
         refs.fixBtn.classList.add("hidden");
       } else {
-        items.push(el("p", {}, "Na záložce ", el("b", { text: "Nástroje" }), " u frézy ", el("b", { text: toolLabel(t) }),
-          " klikni na ", el("b", { text: "Upravit" }), " a nastav:"), list);
+        items.push(el("p", {}, "U frézy ", el("b", { text: toolLabel(t) }), " v Nástrojích nastav (tlačítko níže otevře úpravu s vyplněnými hodnotami, uložíš sám):"), list);
       }
       items.push(el("p", { class: "hint", text: "Průměr = šířka drážky – podle něj pcb2gcode rozmístí dráhy izolace. Hloubka se zadává záporně (pod povrch)." }));
       if (defaultIso && String(t.id) !== defaultIso) {
@@ -346,7 +362,7 @@
         items.push(el("p", { class: "hint", text: `Pozor: na izolaci se teď ve výchozím stavu bere ${d ? toolLabel(d) : defaultIso}. Tuhle frézu vyber v jobu (Izolace) nebo v Nástrojích ve „Výchozí nástroje rolí“.` }));
       }
     } else {
-      items.push(el("p", {}, "Tuhle frézu v knihovně nemáš. Na záložce ", el("b", { text: "Nástroje" }), " ji přidej (", el("b", { text: "Přidat nástroj" }), "):"),
+      items.push(el("p", {}, "Tuhle frézu v knihovně nemáš. Tlačítkem níže ji přidáš do Nástrojů s těmito hodnotami (ID, název, otáčky a posuv doplníš):"),
         el("ul", { class: "vb-fixlist" },
           fixRow("Typ", "V-bit", "", false),
           fixRow("Průměr [mm]", fmt(wantDia), "", false),

@@ -393,6 +393,8 @@
                     <svg class="i sm ps-chev" aria-hidden="true"><use href="#i-chev"/></svg>
                   </button>
                   <div class="ps-body" id="ps-gen-body">
+                    <div id="gen-summary" class="jb-gsum hidden" aria-live="polite"></div>
+                    <div id="gen-block" class="jb-gblock hidden" role="status"></div>
                     <div class="genrow"><button type="button" id="btn-generate" class="btn primary"><svg class="i sm" aria-hidden="true"><use href="#i-play"/></svg>Vygenerovat G-code</button>
                       <span id="gen-state"></span></div>
                     <div id="ps-gen-slot"></div>
@@ -426,19 +428,24 @@
               <div id="job-result" class="section hidden">
                 <h3 id="result-h">Výsledek</h3>
                 <ul id="warnings" class="warnings"></ul>
-                <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th class="num">Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table></div>
-                <div id="sections-box" class="hidden">
-                  <h4>Sekce programu</h4>
-                  <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th class="num">Řádky</th></tr></thead><tbody id="sections-table"></tbody></table></div>
-                </div>
                 <div id="outprev-box" class="jb-outbox hidden"></div>
-                <div id="svgs" class="previews"></div>
-                <details id="stderr-box" class="stderr hidden"><summary>Výstup pcb2gcode (stderr)</summary><pre id="stderr"></pre></details>
-                <div class="downloads">
-                  <a id="dl-gcode" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg>Stáhnout G-code</a>
-                  <a id="dl-tools" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-file"/></svg>tools.json</a>
-                  <a id="dl-zip" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-zip"/></svg>ZIP celého jobu</a>
-                </div>
+                <!-- PCB job: tables for the advanced user, folded (jobs-board.js opens it for a G-code job) -->
+                <details id="result-details" class="jb-details">
+                  <summary>Podrobnosti – nástroje, sekce programu, statistika, soubory</summary>
+                  <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th class="num">Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table></div>
+                  <div id="sections-box" class="hidden">
+                    <h4>Sekce programu</h4>
+                    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th class="num">Řádky</th></tr></thead><tbody id="sections-table"></tbody></table></div>
+                  </div>
+                  <div id="outstats-box" class="jb-outbox"></div>
+                  <div id="svgs" class="previews"></div>
+                  <details id="stderr-box" class="stderr hidden"><summary>Výstup pcb2gcode (stderr)</summary><pre id="stderr"></pre></details>
+                  <div class="downloads">
+                    <a id="dl-gcode" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg>Stáhnout G-code</a>
+                    <a id="dl-tools" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-file"/></svg>tools.json</a>
+                    <a id="dl-zip" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-zip"/></svg>ZIP celého jobu</a>
+                  </div>
+                </details>
               </div>
 
               <div id="send-box" class="section hidden">

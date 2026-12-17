@@ -2,7 +2,10 @@
 // Carvera Hub – zoomable / pannable SVG preview (board layers, toolpaths).
 // The SVG comes from the server as a file and is shown via <img src> (never inlined).
 // Zoom changes the image's layout size (crisp re-rasterisation), pan is a CSS translate.
-// Wheel = zoom at the cursor, drag = pan, two fingers = pinch, double click / "Celá" = fit.
+// Ctrl/⌘ + wheel (or wheel after a click into the preview) = zoom at the cursor; a plain wheel scrolls
+// the page (a hint says how to zoom). Drag = pan, two fingers = pinch, double click / "Celá" = fit.
+// The image is fitted when it loads and again whenever the preview gets its size (a folded step
+// opened, a layout change) until the user zooms / pans.
 //
 // cwPreview({
 //   url(layersOn: string[], opts) -> string     // image URL for the current toggles
@@ -14,7 +17,7 @@
 
 function cwPreview(opts) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-  const st = { s: 1, x: 0, y: 0, nw: 0, nh: 0, userMoved: false, loaded: false };
+  const st = { s: 1, x: 0, y: 0, nw: 0, nh: 0, userMoved: false, loaded: false, needFit: true };
   const layers = (opts.layers || []).map((l) => Object.assign({}, l));
   const toggles = (opts.toggles || []).map((t) => Object.assign({}, t));
   let urlFn = opts.url;
@@ -54,7 +57,9 @@ function cwPreview(opts) {
   img.decoding = "async";
   stage.append(img);
   const status = mk("div", "pv-status", "Načítám náhled…");
-  vp.append(stage, status);
+  const wheelHint = mk("div", "pv-hint hidden", "Pro přiblížení drž Ctrl (⌘) a toč kolečkem, nebo klikni do náhledu.");
+  wheelHint.setAttribute("aria-hidden", "true");
+  vp.append(stage, status, wheelHint);
   root.append(bar, vp);
   if (!layers.length && !toggles.length) lay.classList.add("hidden");
 
@@ -65,7 +70,9 @@ function cwPreview(opts) {
   }
   function fit() {
     const w = vp.clientWidth, h = vp.clientHeight;
-    if (!st.nw || !st.nh || !w || !h) return;
+    // not laid out yet (folded step, hidden tab): fit as soon as the preview gets a size
+    if (!st.nw || !st.nh || !w || !h) { st.needFit = true; return; }
+    st.needFit = false;
     st.s = Math.min(w / st.nw, h / st.nh) * 0.94;
     st.x = (w - st.nw * st.s) / 2;
     st.y = (h - st.nh * st.s) / 2;
@@ -87,8 +94,18 @@ function cwPreview(opts) {
   bMinus.onclick = () => zoomAt(1 / 1.4, ...center());
   bFit.onclick = fit;
   vp.addEventListener("dblclick", fit);
+  let hintTimer = null;
   vp.addEventListener("wheel", (e) => {
+    // a plain wheel over the preview scrolls the page; zoom with Ctrl/⌘ (trackpad pinch sends ctrlKey)
+    // or once the preview is active (clicked / focused)
+    if (!(e.ctrlKey || e.metaKey) && document.activeElement !== vp) {
+      wheelHint.classList.remove("hidden");
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => wheelHint.classList.add("hidden"), 1500);
+      return;
+    }
     e.preventDefault();
+    wheelHint.classList.add("hidden");
     const r = vp.getBoundingClientRect();
     zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)), e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
@@ -152,7 +169,7 @@ function cwPreview(opts) {
     st.nw = nw; st.nh = nh; st.loaded = true;
     status.classList.add("hidden");
     vp.classList.remove("err");
-    if (first || changed || !st.userMoved) fit(); else apply();
+    if (first || changed || !st.userMoved || st.needFit) fit(); else apply();
   });
   img.addEventListener("error", () => {
     // one retry (the server may be rendering the same preview for another request right now)
@@ -165,7 +182,8 @@ function cwPreview(opts) {
     status.classList.remove("hidden");
     vp.classList.add("err");
   });
-  if (window.ResizeObserver) new ResizeObserver(() => { if (st.loaded && !st.userMoved) fit(); }).observe(vp);
+  if (window.ResizeObserver) new ResizeObserver(() => { if (st.loaded && (!st.userMoved || st.needFit)) fit(); }).observe(vp);
+  // pointerdown focuses the viewport (tabindex) = "active": the wheel zooms until focus leaves
 
   function load() {
     const on = layers.filter((l) => l.on).map((l) => l.key);

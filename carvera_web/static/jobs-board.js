@@ -133,13 +133,15 @@ function jbUnwrap(r) { return r && r.job && typeof r.job === "object" && r.job.i
 // ---------------------------------------------------------------- per-job UI state
 // open: step key -> true/false chosen by the user in this job (otherwise the step decides itself)
 // adding: the "add another board" chooser is open
-const JB = { jobId: null, cards: new Map(), layout: null, outPrev: null, outSel: 0, outSig: "", open: {}, adding: false, busy: false };
+const JB = { jobId: null, cards: new Map(), layout: null, outPrev: null, outSel: 0, outSig: "", open: {}, adding: false, busy: false,
+  selSaving: false, selTimer: null, selSeq: 0, sumSig: "", detailsFor: null };
 function jbReset(jobId) {
   JB.jobId = jobId;
   JB.cards.clear();
   JB.layout = null;
   JB.outPrev = null; JB.outSel = 0; JB.outSig = "";
   JB.open = {}; JB.adding = false;
+  JB.selSaving = false; JB.sumSig = ""; // a pending save of the previous job still goes out (its own values)
   $("boards").replaceChildren();
   delete $("import-report").dataset.sig;
   $("import-report").replaceChildren();
@@ -179,7 +181,13 @@ async function jbAddFiles(files) {
     const job = jbUnwrap(await jbAddBoard(id, files, (t) => { if (JB.jobId === id) jbSrcStatus(t); }));
     if (JB.jobId !== id) return;
     const n = (job && Array.isArray(job.added_boards)) ? job.added_boards.length : 0;
-    jbSrcStatus(n ? `✓ Přidán${n === 1 ? "a 1 deska" : n < 5 ? `y ${n} desky` : `o ${n} desek`}.` : "Žádná nová deska – soubory jsou mezi nepoužitými.", n ? "ok" : "err");
+    // "Přidána 1 deska – chybí přední měď": the board was added but cannot be machined yet
+    const added = n && Array.isArray(job.boards) ? job.boards.filter((b) => job.added_boards.includes(b.id)) : [];
+    const bad = added.map((b) => [b, jbBoardState(job, b)]).filter(([, st]) => st === "miss" || st === "fix");
+    const issue = bad.length ? jbBoardIssue(job, bad[0][0]) : "";
+    const txt = n ? `Přidán${n === 1 ? "a 1 deska" : n < 5 ? `y ${n} desky` : `o ${n} desek`}` : "";
+    jbSrcStatus(!n ? "Žádná nová deska – soubory jsou mezi nepoužitými."
+      : bad.length ? `! ${txt}${n > 1 ? ` – ${bad[0][0].name}:` : " –"} ${issue}` : `✓ ${txt}.`, n && !bad.length ? "ok" : "err");
     JB.adding = false;
     if (job && job.id) jbApply(job); else loadJob(id);
     if (job && job.name_auto) setTimeout(() => maybeSuggestName(id), 400);
@@ -287,14 +295,17 @@ function jbChecklist(j, b) {
   const rows = [];
   const fr = (rec, role) => (rec ? [{ name: rec.name, role }] : []);
   rows.push({ key: "front", label: "Přední měď", files: fr(f.front, "front"), upload: "front",
-    state: f.front ? "ok" : (f.back && !dbl ? "warn" : "miss"),
-    note: f.front ? "" : (f.back && !dbl ? "chybí – frézuje se zadní měď" : "chybí – bez mědi nejde frézovat izolaci") });
+    state: f.front ? "ok" : "miss",
+    note: f.front ? "" : (f.back && !dbl ? "chybí – jednostranná deska frézuje jen přední měď" : "chybí – bez mědi nejde frézovat izolaci") });
   if (dbl || f.back) {
-    // a back copper file in a single-sided job stops the generation (pcbcam refuses it)
+    // single-sided job: the back copper of a KiCad export is not used (the server leaves it out);
+    // a board whose only copper is the back one cannot be machined single-sided
     rows.push({ key: "back", label: "Zadní měď", files: fr(f.back, "back"), upload: "back",
-      state: f.back ? (dbl ? "ok" : "fix") : "miss",
-      note: f.back ? (dbl ? "" : "Jednostranná deska: zadní měď nepoužij, nebo zapni oboustrannou desku v kroku 4.") : "chybí – potřebná pro oboustrannou desku",
-      ignore: f.back && !dbl ? f.back.name : null });
+      state: f.back ? (dbl ? "ok" : (f.front ? "info" : "fix")) : "miss",
+      note: f.back ? (dbl ? "" : f.front ? "nepoužije se – deska se frézuje jen z přední strany"
+        : "Jediná měď desky je zadní. Zapni „Frézovat obě strany“, nebo v KiCadu kresli spoje na F.Cu.")
+        : "chybí – potřebná pro oboustrannou desku",
+      both: !!f.back && !dbl });
   }
   rows.push({ key: "outline", label: "Obrys", files: fr(f.outline, "outline"), upload: "outline",
     state: f.outline ? "ok" : "warn", note: f.outline ? "" : "chybí – deska se nevyřízne a neznáme její rozměr" });
@@ -306,9 +317,35 @@ function jbChecklist(j, b) {
   if (!dbl && !f.back) rows.push({ key: "back", label: "Zadní měď", files: [], upload: "back", state: "opt", note: "jen pro oboustranné desky", minor: true });
   return rows;
 }
+// findings of the input check run after import (pcbcam.validate.check_inputs); the checklist rows
+// already say what is missing, the "PTH only" hint is just information
+const JB_CHECK_SKIP = new Set(["outline_missing", "board_size", "origin_shifted"]);
+const JB_CHECK_INFO = new Set(["npth_missing"]);
+function jbChecks(b) {
+  return (Array.isArray(b && b.checks) ? b.checks : []).filter((c) => c && c.message && !JB_CHECK_SKIP.has(c.code))
+    .map((c) => (JB_CHECK_INFO.has(c.code) && c.level === "warning" ? Object.assign({}, c, { level: "info" }) : c));
+}
+// miss (a file is missing) > fix (a file / finding must be fixed) > warn (check it) > ok
 function jbBoardState(j, b) {
+  const rows = jbChecklist(j, b), checks = jbChecks(b);
+  if (rows.some((r) => r.state === "miss")) return "miss";
+  if (rows.some((r) => r.state === "fix") || checks.some((c) => c.level === "error")) return "fix";
+  if (rows.some((r) => r.state === "warn") || checks.some((c) => c.level === "warning")) return "warn";
+  return "ok";
+}
+// first thing to fix on a board, in words ("chybí přední měď", "Obrys desky není uzavřený …")
+function jbBoardIssue(j, b) {
   const rows = jbChecklist(j, b);
-  return rows.some((r) => r.state === "miss") ? "miss" : rows.some((r) => r.state === "fix") ? "fix" : "ok";
+  const miss = rows.find((r) => r.state === "miss");
+  if (miss) return `chybí ${miss.label.toLowerCase()}`;
+  const fix = rows.find((r) => r.state === "fix");
+  if (fix) return fix.note || fix.label;
+  const err = jbChecks(b).find((c) => c.level === "error");
+  if (err) return err.message;
+  const warn = rows.find((r) => r.state === "warn");
+  if (warn) return `${warn.label.toLowerCase()} ${warn.note || ""}`.trim();
+  const w = jbChecks(b).find((c) => c.level === "warning");
+  return w ? w.message : "";
 }
 
 function jbRenderBoards(j) {
@@ -321,7 +358,7 @@ function jbRenderBoards(j) {
     c.num.textContent = String(i + 1);
     c.num.classList.toggle("hidden", boards.length < 2);
     jbFillCount(c, j, b);
-    const sig = JSON.stringify([jbBoardSig(b), b.problems, !!j.double_sided, j.status === "generating"]);
+    const sig = JSON.stringify([jbBoardSig(b), b.problems, b.checks, !!j.double_sided, j.status === "generating"]);
     if (c.sig !== sig) {
       c.sig = sig;
       c.board = b;
@@ -332,7 +369,7 @@ function jbRenderBoards(j) {
       c.prev.setUrlBuilder((layers, o) => jbPreviewUrl(j.id, b, layers, !!o.mirror_back));
       jbFillChecklist(c, j, b);
       const probs = (b.problems || []).map((p) => (typeof p === "string" ? { level: "warning", message: p } : p));
-      c.problems.replaceChildren(...messageItems(probs));
+      c.problems.replaceChildren(...messageItems(probs.concat(jbChecks(b))));
     }
     c.del.disabled = boards.length <= 1;
     c.del.title = boards.length <= 1 ? "Poslední desku nejde odebrat – smaž celý job."
@@ -385,7 +422,7 @@ function jbBuildCard(j, b) {
       el("div", { class: "jb-prev" }, c.prev.el)));
   return c;
 }
-const JB_CK_ICON = { ok: "✓", miss: "!", fix: "!", warn: "!", opt: "–" };
+const JB_CK_ICON = { ok: "✓", miss: "!", fix: "!", warn: "!", opt: "–", info: "i" };
 const JB_UPLOAD_ACCEPT = { front: ".gbr,.ger,.gtl,.gbl,.pho,.art", back: ".gbr,.ger,.gbl,.gtl,.pho,.art", outline: ".gbr,.ger,.gko,.gm1,.gml,.gm",
   pth: ".drl,.xln,.exc,.txt", npth: ".drl,.xln,.exc,.txt" };
 function jbFillChecklist(c, j, b) {
@@ -427,15 +464,12 @@ function jbFillChecklist(c, j, b) {
       }
     });
     const acts = [upLab];
-    if (r.ignore) {
-      const ign = el("button", { type: "button", class: "btn sm ck-ign", title: "Soubor přesunout mezi nepoužité" }, "nepoužít");
-      ign.disabled = busy;
-      ign.onclick = async () => {
-        ign.disabled = true;
-        try { jbApply(jbUnwrap(await jbPost(`/boards/${encodeURIComponent(b.id)}/roles`, { assignments: [{ name: r.ignore, role: "ignore" }] }))); }
-        catch (e) { ign.disabled = false; showBanner("Změna role: " + e.message, "alarm", "roles"); }
-      };
-      acts.unshift(ign);
+    if (r.both) {
+      // one click to the double-sided mode (step 4); the stock size (step 3) places the pins
+      const both = el("button", { type: "button", class: "btn sm ck-both", title: "Zapne oboustrannou desku (krok 4): dva programy, horní a spodní strana" }, "Frézovat obě strany");
+      both.disabled = busy;
+      both.onclick = () => { both.disabled = true; jbEnableDouble(); };
+      acts.unshift(both);
     }
     const row = el("li", { class: `ck ck-${r.state}` + (r.minor ? " ck-minor" : "") }, st,
       el("div", { class: "ck-main" }, el("b", { class: "ck-label", text: r.label }), ...files, note),
@@ -509,23 +543,49 @@ async function jbRemoveBoard(b) {
 
 // ---------------------------------------------------------------- steps: status, summary, open / closed
 const JB_STEP_KEYS = ["src", "tools", "layout", "opts", "gen", "send"];
-const JB_ST = { ok: ["✓ hotovo", "idle"], miss: ["! chybí", "alarm"], fix: ["! oprav", "alarm"], err: ["! chyba", "alarm"], warn: ["! zkontroluj", "tool"], lock: ["zamčené", "off"], run: ["generuje se…", "run"], opt: ["volitelné", "off"] };
+const JB_ST = { wait: ["čeká na opravu", "off"], ok: ["✓ hotovo", "idle"], miss: ["! chybí", "alarm"], fix: ["! oprav", "alarm"], err: ["! chyba", "alarm"], warn: ["! zkontroluj", "tool"], lock: ["zamčené", "off"], run: ["generuje se…", "run"], opt: ["volitelné", "off"] };
 function jbPlural(n, one, few, many) { return n === 1 ? one : n >= 2 && n <= 4 ? few : many; }
 function jbToolName(role) {
   const s = document.querySelector(`[data-tool-role="${role}"]`);
   const t = s && s.value && library && library.tools.find((x) => x.id === s.value);
   return t ? (Number.isInteger(t.number) ? `T${t.number} ${t.name}` : t.name) : "";
 }
+// why "Vygenerovat" cannot run now: {step, text} or null (the button is disabled and says why)
+function jbGenBlock(j, st, ctx) {
+  if (st.src === "miss" || st.src === "fix") {
+    const b = ctx.boards.find((x) => { const s = jbBoardState(j, x); return s === "miss" || s === "fix"; });
+    const issue = b ? jbBoardIssue(j, b) : "";
+    return { step: "src", text: `Nejdřív oprav krok 1 (Podklady)${b && ctx.boards.length > 1 ? ` – deska ${b.name}` : ""}${issue ? `: ${issue}` : "."}` };
+  }
+  if (st.tools === "miss") return { step: "tools", text: "Nejdřív v kroku 2 zaškrtni aspoň jeden vrták, který máš." };
+  if (j.double_sided && !ctx.stock) return { step: "layout", text: "Oboustranná deska: nejdřív v kroku 3 nastav rozměr cuprextitu – podle něj se umístí zarovnávací kolíky." };
+  if (st.opts === "miss") return { step: "opts", text: "Nejdřív dokonči krok 4 (Možnosti) – oboustranná deska potřebuje zadní měď u každé desky." };
+  if (ctx.layoutErr) return { step: "layout", text: "Nejdřív oprav rozmístění v kroku 3 – desky se překrývají nebo leží mimo cuprextit." };
+  return null;
+}
+function jbGoStep(k) {
+  JB.open[k] = true;
+  if (currentJob) jbSteps(currentJob);
+  const card = $("ps-" + k);
+  if (card) {
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    card.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    $(`ps-${k}-head`).focus({ preventScroll: true });
+  }
+}
 function jbSteps(j) {
   const all = jbBoards(j) || [];
   const boards = jbDesigns(j);
   const has = jbHasInputs(j);
   const bStates = boards.map((b) => jbBoardState(j, b));
-  const srcState = !boards.length ? (has ? "ok" : "miss") : bStates.includes("miss") ? "miss" : bStates.includes("fix") ? "fix" : "ok";
+  const srcState = !boards.length ? (has ? "ok" : "miss")
+    : ["miss", "fix", "warn"].find((x) => bStates.includes(x)) || "ok";
   const gen = j.status === "generating";
   const stock = j.stock && j.stock.w > 0 && j.stock.h > 0;
   const layoutErr = (j.layout_messages || []).some((m) => m && m.level === "error");
   const sent = (j.uploads || []).some((u) => u.status === "done");
+  // the G-code was generated with other tools / drills / options (or a change is being saved)
+  const outdated = !!(j.ready && j.outdated);
   const st = {}, sum = {};
   // 1 sources
   if (!boards.length && !has) { st.src = ""; sum.src = "Nahraj Gerbery a vrtání z KiCadu (ZIP, složka nebo soubory)."; }
@@ -537,8 +597,11 @@ function jbSteps(j) {
       ? [names, jbSizeText(boards[0]), `${nFiles} ${jbPlural(nFiles, "soubor", "soubory", "souborů")}`,
         all.length > 1 ? `${all.length} ${jbPlural(all.length, "kus", "kusy", "kusů")}` : ""].filter(Boolean).join(" · ")
       : `${jbCountText(j)}: ${names}`;
-    if (srcState === "miss") sum.src = "Chybí soubor – " + sum.src;
-    else if (srcState === "fix") sum.src = "Zkontroluj soubory – " + sum.src;
+    const bi = bStates.findIndex((x) => x === srcState);
+    const issue = srcState !== "ok" && bi >= 0 ? jbBoardIssue(j, boards[bi]) : "";
+    const short = issue.length > 90 ? issue.slice(0, 88) + "…" : issue;
+    if (srcState === "miss" || srcState === "fix") sum.src = (short ? short[0].toUpperCase() + short.slice(1) : "Oprav soubory") + " – " + sum.src;
+    else if (srcState === "warn") sum.src = "Zkontroluj: " + short + " – " + sum.src;
   }
   const unlocked = has;
   // 2 drills & tools
@@ -571,18 +634,23 @@ function jbSteps(j) {
     sum.opts = [j.double_sided ? `Oboustranná (otočení podle osy ${j.flip_axis === "y" ? "Y" : "X"})` : "Jednostranná",
       $("opt-m118").checked ? "M118 zprávy" : "", $("opt-autoext").checked ? "Auto Ext. Out" : ""].filter(Boolean).join(" · ");
   }
-  // 5 generate
+  // 5 generate: blocked while an earlier step is not finished (it would only fail after a while)
+  const block = unlocked && !gen ? jbGenBlock(j, st, { boards, stock, layoutErr }) : null;
   if (!unlocked) { st.gen = "lock"; sum.gen = "Nejdřív nahraj podklady (krok 1)."; }
-  else if (gen) { st.gen = "run"; sum.gen = "pcb2gcode běží…"; }
+  else if (gen) { st.gen = "run"; sum.gen = "Generuji G-code… (obvykle 10–30 s)"; }
+  else if (j.ready && outdated) { st.gen = "warn"; sum.gen = "Nastavení se změnilo – vygeneruj znovu."; }
   else if (j.ready) {
     st.gen = "ok";
     const outs = jbOutputs(j) || [];
     const t = j.stats && j.stats.est_time_s > 0 ? ` · odhad ${jbFmtDur(j.stats.est_time_s)}` : "";
     sum.gen = (outs.length > 1 ? `${outs.length} soubory G-code` : "G-code vygenerován") + (multi ? ` · ${jbCountText(j)}` : "") + t;
-  } else if (j.status === "error") { st.gen = "err"; sum.gen = "Generování selhalo – podrobnosti uvnitř."; }
+  } else if (j.status === "error") { st.gen = block ? "lock" : "err"; sum.gen = block ? block.text : "Generování selhalo – podrobnosti uvnitř."; }
+  else if (block) { st.gen = "wait"; sum.gen = block.text; }
   else { st.gen = ""; sum.gen = j.error ? "Vstupy se změnily – vygeneruj znovu." : "Připraveno ke generování."; }
+  if (st.gen === "lock" && unlocked) st.gen = "wait"; // still open: the error and the reason stay visible
   // 6 send
   if (!j.ready) { st.send = "lock"; sum.send = "Nejdřív vygeneruj G-code (krok 5)."; }
+  else if (outdated) { st.send = "warn"; sum.send = "G-code neodpovídá nastavení – nejdřív ho vygeneruj znovu (krok 5)."; }
   else {
     st.send = sent ? "ok" : "";
     const last = (j.uploads || []).slice(-1)[0];
@@ -590,12 +658,12 @@ function jbSteps(j) {
   }
   // which steps are open by default: the first unfinished one + what needs attention
   const auto = {
-    src: st.src !== "ok" || JB.adding || (!j.ready && !gen),
+    src: (st.src !== "ok" && st.src !== "warn") || JB.adding || (!j.ready && !gen),
     tools: unlocked && !j.ready && !gen && st.tools !== "ok" ? true : unlocked && !j.ready && !j.error && j.status === "draft",
     layout: unlocked && (multi || !!j.double_sided) && !j.ready,
     opts: st.opts === "miss",
     gen: unlocked,
-    send: !!j.ready,
+    send: !!j.ready && !outdated,
   };
   for (const k of JB_STEP_KEYS) {
     const card = $("ps-" + k), head = $(`ps-${k}-head`);
@@ -611,8 +679,24 @@ function jbSteps(j) {
     const badge = JB_ST[s];
     $(`ps-${k}-st`).replaceChildren(...(badge ? [el("span", { class: "chip " + badge[1], text: badge[0] })] : []));
   }
+  // generate button: primary until there is a current G-code, then secondary ("Odeslat" is the main action)
   const gb = $("btn-generate"), gt = gb.lastChild;
   if (gt && gt.nodeType === Node.TEXT_NODE) gt.textContent = j.ready || j.error ? "Vygenerovat znovu" : "Vygenerovat G-code";
+  gb.disabled = gen || !has || !!block;
+  gb.title = block ? block.text : "";
+  gb.classList.toggle("primary", !(j.ready && !outdated));
+  if (gen) $("gen-state").replaceChildren(el("span", { class: "chip run", text: "Generuji G-code…" }));
+  else if (j.ready && outdated) $("gen-state").replaceChildren(el("span", { class: "chip tool", text: "G-code je zastaralý" }));
+  else if (j.ready) $("gen-state").replaceChildren(); // the summary above says it
+  const gbx = $("gen-block");
+  if (block) {
+    const go = el("button", { type: "button", class: "btn sm" }, `Přejít na krok ${JB_STEP_KEYS.indexOf(block.step) + 1}`);
+    go.onclick = () => jbGoStep(block.step);
+    gbx.replaceChildren(el("span", { text: block.text }), go);
+  } else gbx.replaceChildren();
+  gbx.classList.toggle("hidden", !block);
+  jbRenderSummary(j, outdated);
+  jbLocalizeResult();
   $("layout-lead").textContent = multi
     ? "Rozmísti desky na cuprextit: táhni je myší, nebo zvol „Rozmístit automaticky“."
     : "Jedna deska: G-code má počátek v levém dolním rohu desky. Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde.";
@@ -666,11 +750,120 @@ function jbInit() {
   jbDropZone($("ps-src"), (files) => { if (!$("ps-src").classList.contains("locked")) jbAddFiles(files); });
   $("btn-add-board").addEventListener("click", () => { JB.adding = true; JB.open.src = true; jbSrcStatus(""); if (currentJob) renderJob(false); $("src-pick").scrollIntoView({ block: "nearest" }); });
   $("src-cancel").addEventListener("click", () => { JB.adding = false; jbSrcStatus(""); if (currentJob) renderJob(false); });
-  for (const id of ["opt-m118", "opt-autoext"]) $(id).addEventListener("change", () => { if (currentJob) jbSteps(currentJob); });
-  $("drill-avail").addEventListener("change", () => { if (currentJob) jbSteps(currentJob); });
-  document.querySelectorAll("[data-tool-role]").forEach((s) => s.addEventListener("change", () => { if (currentJob) jbSteps(currentJob); }));
+  for (const id of ["opt-m118", "opt-autoext"]) $(id).addEventListener("change", jbSaveSelection);
+  $("drill-avail").addEventListener("change", jbSaveSelection);
+  document.querySelectorAll("[data-tool-role]").forEach((s) => s.addEventListener("change", jbSaveSelection));
   $("opt-double").addEventListener("change", () => jbSetOptions({ double_sided: $("opt-double").checked, flip_axis: $("opt-flip").value }));
   $("opt-flip").addEventListener("change", () => jbSetOptions({ flip_axis: $("opt-flip").value }));
+}
+
+// ---------------------------------------------------------------- generation parameters saved on change
+// tools / drills / options are saved as soon as they change (POST /selection); the server marks a
+// generated G-code that used other values as `outdated` (cannot be sent until generated again)
+function jbSelectionBody() {
+  const tools = {};
+  document.querySelectorAll("[data-tool-role]").forEach((s) => { if (s.value) tools[s.dataset.toolRole] = s.value; });
+  const body = { tools, options: { m118_tool_messages: $("opt-m118").checked, auto_ext_out: $("opt-autoext").checked } };
+  const j = currentJob;
+  if (j && j.drill_sizes && j.drill_sizes.length) {
+    const drills = [...document.querySelectorAll("#drill-avail input:checked")].map((c) => Number(c.value));
+    if (drills.length) body.drills_available = drills; // none ticked: step 2 says so, nothing to save
+  }
+  return body;
+}
+function jbSaveSelection() {
+  const j = currentJob;
+  if (!j || j.type !== "pcb" || j.id !== selectedJobId) return;
+  const id = j.id, body = jbSelectionBody(); // values of this job now (another job may be open when it is sent)
+  JB.selSaving = true;
+  jbSteps(j);
+  jbUpdateSendButtons(); // no send of the old G-code while the change is being saved
+  clearTimeout(JB.selTimer);
+  JB.selTimer = setTimeout(async () => {
+    const seq = (JB.selSeq = (JB.selSeq || 0) + 1);
+    try {
+      const job = jbUnwrap(await api("POST", jobUrl(id, "/selection"), body));
+      if (seq !== JB.selSeq) return;
+      if (id === JB.jobId) JB.selSaving = false;
+      hideBanner("selection");
+      if (job && job.id === selectedJobId) jbApply(job);
+    } catch (e) {
+      if (seq !== JB.selSeq) return;
+      JB.selSaving = false;
+      // an older hub without /selection: the values still go with "Vygenerovat" (no outdated check)
+      if (!(e && (e.status === 404 || e.status === 405))) showBanner("Uložení nastavení: " + e.message, "alarm", "selection");
+      if (currentJob && currentJob.id === id) jbSteps(currentJob);
+    }
+  }, 350);
+}
+// "Frézovat obě strany": double-sided on, show the stock size (step 3) and the options (step 4)
+async function jbEnableDouble() {
+  JB.open.layout = true; JB.open.opts = true;
+  await jbSetOptions({ double_sided: true, flip_axis: $("opt-flip").value || "x" });
+  const j = currentJob;
+  if (j && !(j.stock && j.stock.w > 0 && j.stock.h > 0)) jbGoStep("layout");
+}
+
+// ---------------------------------------------------------------- result summary (step 5)
+const JB_OPS = { "Drilling": "Vrtání", "Milled holes": "Frézované díry", "Isolation (front)": "Izolace – přední měď",
+  "Isolation (back)": "Izolace – zadní měď", "Outline": "Obrys", "Alignment pin holes": "Díry pro kolíky" };
+const JB_TYPES = { "End mill": "Fréza", "Endmill": "Fréza", "endmill": "Fréza", "Drill": "Vrták", "drill": "Vrták", "VBit": "V-bit", "vbit": "V-bit" };
+function jbOpName(s) { return String(s || "").split(/\s*,\s*/).map((x) => JB_OPS[x] || x).join(", "); }
+// result tables are filled by app.js with the names pcbcam writes into the G-code (English): show Czech
+function jbLocalizeResult() {
+  for (const tr of document.querySelectorAll("#tools-table tr")) {
+    const td = tr.children;
+    if (td.length < 5) continue;
+    if (JB_TYPES[td[2].textContent]) td[2].textContent = JB_TYPES[td[2].textContent];
+    td[4].textContent = jbOpName(td[4].textContent);
+  }
+  for (const tr of document.querySelectorAll("#sections-table tr")) if (tr.firstChild) tr.firstChild.textContent = jbOpName(tr.firstChild.textContent);
+}
+// tools in the order they are used: from the statistics (program order), else the result's tool table
+function jbToolsInOrder(j, o) {
+  const st = (o && o.stats) || j.stats;
+  const list = st && Array.isArray(st.tools) && st.tools.length ? st.tools : (o && Array.isArray(o.tools) ? o.tools : ((j.result && j.result.tools) || []));
+  return list.map((t) => (Number.isInteger(t.number) ? `T${t.number} ${t.name || ""}` : String(t.name || ""))).filter((x) => x.trim());
+}
+function jbRenderSummary(j, outdated) {
+  const box = $("gen-summary");
+  const outs = jbOutputs(j) || [];
+  const show = !!(j.ready && outs.length) && j.status !== "generating";
+  box.classList.toggle("hidden", !show);
+  if (!show) { box.replaceChildren(); JB.sumSig = ""; return; }
+  const last = (j.uploads || []).slice(-1)[0];
+  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last]);
+  if (sig === JB.sumSig) { jbUpdateSendButtons(); return; }
+  JB.sumSig = sig;
+  const parts = [];
+  if (j.stats && j.stats.est_time_s > 0) parts.push(`odhad ${jbFmtDur(j.stats.est_time_s)}`);
+  const tools = jbToolsInOrder(j, outs.length === 1 ? outs[0] : null);
+  if (tools.length) parts.push(`${tools.length} ${jbPlural(tools.length, "nástroj", "nástroje", "nástrojů")}`);
+  if ((jbBoards(j) || []).length > 1) parts.push(jbCountText(j));
+  const head = outdated
+    ? el("div", { class: "jb-gsum-h bad" }, "! Nastavení se změnilo – G-code neodpovídá nástrojům, vrtákům nebo volbám. Vygeneruj ho znovu.")
+    : el("div", { class: "jb-gsum-h" }, el("b", { text: outs.length > 1 ? `✓ ${outs.length} programy G-code hotové` : "✓ G-code hotový" }),
+      parts.length ? ` · ${parts.join(" · ")}` : "");
+  const kids = [head];
+  if (tools.length && !outdated) kids.push(el("div", { class: "hint jb-gsum-tools", text: "Pořadí nástrojů: " + tools.join(" → ") }));
+  const btns = outs.map((o, i) => {
+    const b = el("button", { type: "button", class: "btn primary js-send-output" + (outs.length === 1 ? " lg" : ""), "data-n": String(i) },
+      icon("send"), outs.length > 1 ? `Odeslat ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}` : "Odeslat do Carvery");
+    b.onclick = () => sendJob(i);
+    return b;
+  });
+  const dls = outs.map((o, i) => el("a", { class: "btn ghost sm", href: jbOutputDownload(j, i), download: "" }, icon("download"),
+    outs.length > 1 ? `Stáhnout ${i + 1}.` : "Stáhnout"));
+  kids.push(el("div", { class: "jb-gsum-act" }, ...btns, ...dls));
+  kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
+  if (last && !outdated) {
+    const UPT = { uploading: "nahrává se…", done: "nahráno ✓ – spusť úlohu v Controlleru", unknown: "nepotvrzeno – zkontroluj v Controlleru" };
+    kids.push(el("div", { class: "hint jb-gsum-last" }, `Naposledy odesláno ${fmtDate(last.ts)}: `, el("span", { class: "mono", text: String(last.remote || "") }),
+      ` – ${UPT[last.status] || last.status}`));
+  }
+  if (outs.length > 1 && j.double_sided) kids.push(el("div", { class: "hint", text: "Pořadí stran a postup otočení desky najdeš v kroku 6." }));
+  box.replaceChildren(...kids);
+  jbUpdateSendButtons();
 }
 
 // ---------------------------------------------------------------- outputs (after generation)
@@ -720,7 +913,7 @@ function jbRenderOutputs(j) {
   const use = !!(j.ready && outs && outs.length);
   box.classList.toggle("hidden", !use);
   pbox.classList.toggle("hidden", !use);
-  if (!use) { box.replaceChildren(); pbox.replaceChildren(); JB.outSig = ""; JB.outPrev = null; return false; }
+  if (!use) { box.replaceChildren(); pbox.replaceChildren(); $("outstats-box").replaceChildren(); JB.outSig = ""; JB.outPrev = null; return false; }
   const sig = JSON.stringify([j.id, outs, j.stats, j.double_sided, j.flip_axis, j.result && j.result.finished]);
   if (sig === JB.outSig) { jbUpdateSendButtons(); return true; }
   JB.outSig = sig;
@@ -756,13 +949,28 @@ function jbRenderOutputs(j) {
     ...(tabs ? [tabs] : []), JB.outPrev.el];
   const o = outs[JB.outSel] || {};
   const st = jbStatsNode(o.stats || (outs.length === 1 || !o.stats ? j.stats : null));
-  if (st) pk.push(el("h4", { text: outs.length > 1 && o.stats ? `Statistika – ${jbOutputTitle(o, JB.outSel)}` : "Statistika" }), st);
   pbox.replaceChildren(...pk);
+  // statistics table: in "Podrobnosti" (the summary above already says the time and the tools)
+  $("outstats-box").replaceChildren(...(st ? [el("h4", { text: outs.length > 1 && o.stats ? `Statistika – ${jbOutputTitle(o, JB.outSel)}` : "Statistika" }), st] : []));
   jbUpdateSendButtons();
   return true;
 }
 function jbUpdateSendButtons() {
-  const reason = sendBlockReason();
-  const ok = !!(currentJob && currentJob.ready && currentJob.id === selectedJobId);
+  const j = currentJob;
+  const stale = !!(j && j.ready && (j.outdated || JB.selSaving));
+  const reason = stale ? "G-code neodpovídá aktuálnímu nastavení – vygeneruj ho znovu (krok 5)." : sendBlockReason();
+  const ok = !!(j && j.ready && j.id === selectedJobId);
   document.querySelectorAll(".js-send-output").forEach((b) => { b.disabled = !!reason || !ok; b.title = reason; });
+  const why = $("gen-send-why");
+  if (why) why.textContent = ok && reason ? reason : "";
+  jbSyncResultLayout(j);
+}
+// the result tables are folded under "Podrobnosti" for a PCB job; a G-code job has only them -> open
+function jbSyncResultLayout(j) {
+  const d = $("result-details");
+  if (!d || !j) return;
+  if (j.type !== "pcb" && $("outstats-box").firstChild) $("outstats-box").replaceChildren(); // left from a PCB job
+  if (JB.detailsFor === j.id) return;
+  JB.detailsFor = j.id;
+  d.open = j.type !== "pcb";
 }

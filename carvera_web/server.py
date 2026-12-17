@@ -364,6 +364,15 @@ async def set_options(request):
     return _json(request.app[JOBS_KEY].set_options(request.match_info["job_id"], body))
 
 
+@body_kind("json")
+@handle_errors
+async def set_selection(request):
+    """POST /api/jobs/{id}/selection {"tools"?, "drills_available"?, "options"?}: generation parameters
+    saved on change (the job gets "outdated" when its G-code was generated with other ones)."""
+    body = await _body(request)
+    return _json(request.app[JOBS_KEY].set_selection(request.match_info["job_id"], body))
+
+
 def _svg_response(path):
     # Built from untrusted Gerbers / G-code: shown via <img>; strict CSP + sandbox + nosniff anyway.
     return web.FileResponse(path, headers={
@@ -906,6 +915,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_post("/api/jobs/{job_id}/layout", set_layout)
     r.add_post("/api/jobs/{job_id}/layout/auto", auto_layout)
     r.add_post("/api/jobs/{job_id}/options", set_options)
+    r.add_post("/api/jobs/{job_id}/selection", set_selection)
     r.add_get("/api/jobs/{job_id}/outputs/{n}/preview.svg", output_preview)
     r.add_get("/api/jobs/{job_id}/outputs/{n}/gcode", download_gcode)
     r.add_post("/api/jobs/{job_id}/clone", clone_job)

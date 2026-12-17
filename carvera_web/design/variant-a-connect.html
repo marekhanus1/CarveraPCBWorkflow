@@ -1,0 +1,880 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carvera Hub – varianta A (Connect)</title>
+<style>
+/* =====================================================================
+   Varianta A – "fleet dashboard" styl: levý sidebar, světle šedé pozadí,
+   bílé karty, oranžový akcent, dlaždice stroje s kruhovým průběhem.
+   ===================================================================== */
+:root {
+  --accent: #ed6b21; --accent-600: #d85d16; --accent-50: #fff1e8;
+  --bg: #f2f3f5; --card: #ffffff; --fg: #1f2329; --muted: #6b7380; --faint: #9aa1ab;
+  --line: #e6e8ec; --line-strong: #d5d9df; --hover: #f7f8fa; --input: #ffffff;
+  --sidebar: #ffffff; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 2px 8px rgba(16,24,40,.05);
+  --shadow-lg: 0 10px 30px rgba(16,24,40,.16);
+  /* stavové barvy – použité všude stejně (pill, prstenec, sidebar tečka) */
+  --st-idle: #1f9d55;  --st-idle-bg: #e5f6ec;
+  --st-run: #ed6b21;   --st-run-bg: #fff1e8;
+  --st-tool: #d19a00;  --st-tool-bg: #fff6db;
+  --st-alarm: #d93838; --st-alarm-bg: #fdeaea;
+  --st-off: #7d8692;   --st-off-bg: #eef0f3;
+  --info: #2f6fdb; --info-bg: #e9f0fd;
+  --radius: 12px; --radius-sm: 8px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+[data-theme="dark"] {
+  --bg: #121417; --card: #1b1e23; --fg: #e9ebee; --muted: #9aa2ad; --faint: #6f7782;
+  --line: #2a2e35; --line-strong: #363b43; --hover: #22262c; --input: #15181c;
+  --sidebar: #17191d; --shadow: 0 1px 2px rgba(0,0,0,.4); --shadow-lg: 0 10px 30px rgba(0,0,0,.6);
+  --accent-50: #3a2414;
+  --st-idle-bg: #15301f; --st-run-bg: #3a2414; --st-tool-bg: #3a2f10; --st-alarm-bg: #3c1a1a; --st-off-bg: #262a30;
+  --st-tool: #e8ad1c; --info-bg: #172742; --info: #6ea0f5;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.45 var(--font); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+.hidden { display: none !important; }
+.mono { font-family: var(--mono); }
+svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+svg.i.sm { width: 16px; height: 16px; }
+
+/* ---------- app shell ---------- */
+.app { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+.sidebar { background: var(--sidebar); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 18px 12px; position: sticky; top: 0; height: 100vh; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 22px; font-weight: 700; font-size: 16px; letter-spacing: -.01em; }
+.brand-mark { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; color: #fff; }
+.brand small { display: block; font-weight: 500; font-size: 11px; color: var(--muted); letter-spacing: 0; }
+.nav { display: flex; flex-direction: column; gap: 2px; }
+.nav button { all: unset; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--radius-sm); color: var(--muted); font-weight: 600; cursor: pointer; position: relative; }
+.nav button:hover { background: var(--hover); color: var(--fg); }
+.nav button.active { background: var(--accent-50); color: var(--accent); }
+.nav button.active::before { content: ""; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.nav .count { margin-left: auto; font-size: 11px; background: var(--line); color: var(--muted); border-radius: 10px; padding: 1px 7px; }
+.nav .dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--st-c, var(--st-off)); }
+.side-sep { height: 1px; background: var(--line); margin: 16px 6px; }
+.side-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); padding: 0 12px 8px; font-weight: 600; }
+.side-device { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--line); }
+.side-device .n { font-weight: 600; } .side-device .s { font-size: 12px; color: var(--muted); }
+.side-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 2px; }
+.side-bottom button { all: unset; display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: var(--radius-sm); color: var(--muted); cursor: pointer; font-weight: 500; }
+.side-bottom button:hover { background: var(--hover); color: var(--fg); }
+
+.main { min-width: 0; display: flex; flex-direction: column; }
+.topbar { display: flex; align-items: center; gap: 12px; padding: 14px 28px; background: var(--bg); position: sticky; top: 0; z-index: 5; border-bottom: 1px solid transparent; }
+.topbar.scrolled { border-bottom-color: var(--line); background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(6px); }
+.topbar h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.topbar .crumb { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+.content { padding: 4px 28px 40px; }
+
+/* ---------- buttons, chips, form ---------- */
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--card); color: var(--fg); font: 600 13.5px var(--font); cursor: pointer; text-decoration: none; white-space: nowrap; }
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-600); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+.btn.ghost:hover { background: var(--hover); color: var(--fg); }
+.btn.danger { color: var(--st-alarm); }
+.btn.sm { height: 30px; padding: 0 10px; font-size: 12.5px; }
+.btn.lg { height: 46px; padding: 0 22px; font-size: 15px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.icon-btn { width: 36px; padding: 0; justify-content: center; }
+
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--st-off-bg); color: var(--st-off); white-space: nowrap; }
+.chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.chip.plain::before { display: none; }
+.chip.idle  { background: var(--st-idle-bg);  color: var(--st-idle); }
+.chip.run   { background: var(--st-run-bg);   color: var(--st-run); }
+.chip.tool  { background: var(--st-tool-bg);  color: var(--st-tool); }
+.chip.alarm { background: var(--st-alarm-bg); color: var(--st-alarm); }
+.chip.off   { background: var(--st-off-bg);   color: var(--st-off); }
+.chip.info  { background: var(--info-bg); color: var(--info); }
+.chip.run::before { animation: blink 1.4s infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+
+label.f { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+input[type=text], input:not([type]), select, textarea { font: 14px var(--font); color: var(--fg); background: var(--input); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 8px 10px; min-height: 36px; outline: none; width: 100%; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+.check { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
+.check input { accent-color: var(--accent); width: 16px; height: 16px; margin-top: 2px; }
+.check small { display: block; color: var(--muted); }
+
+/* ---------- cards ---------- */
+.card { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); border: 1px solid var(--line); padding: 20px; min-width: 0; }
+.card-h { display: flex; align-items: center; gap: 10px; margin: -2px 0 14px; }
+.card-h h2 { margin: 0; font-size: 15px; font-weight: 700; }
+.card-h .sub { color: var(--muted); font-size: 12.5px; }
+.hint { color: var(--muted); font-size: 12.5px; }
+.kv { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; }
+.kv > div { padding: 9px 0; border-bottom: 1px solid var(--line); }
+.kv > div:nth-last-child(-n+2) { border-bottom: 0; }
+.kv .k { color: var(--muted); } .kv .v { font-weight: 600; text-align: right; }
+
+.grid-status { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.span2 { grid-column: span 2; } .span3 { grid-column: 1 / -1; }
+
+/* ---------- attention cards (tool change / alarm / banner) ---------- */
+.banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--info-bg); color: var(--info); font-weight: 600; margin-bottom: 16px; }
+.banner .btn { margin-left: auto; }
+.attn { display: flex; gap: 18px; align-items: center; border-radius: var(--radius); padding: 18px 22px; margin-bottom: 20px; border: 1px solid; }
+.attn .ic { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.attn .ic svg { width: 28px; height: 28px; }
+.attn h3 { margin: 0 0 2px; font-size: 19px; letter-spacing: -.01em; }
+.attn p { margin: 0; color: var(--muted); }
+.attn.tool { background: var(--st-tool-bg); border-color: color-mix(in srgb, var(--st-tool) 45%, transparent); }
+.attn.tool .ic { background: var(--st-tool); color: #fff; animation: ring 1.6s infinite; }
+.attn.alarm { background: var(--st-alarm-bg); border-color: color-mix(in srgb, var(--st-alarm) 45%, transparent); }
+.attn.alarm .ic { background: var(--st-alarm); color: #fff; }
+.attn .big { font-weight: 800; }
+.attn .meta { display: flex; gap: 18px; margin-top: 8px; flex-wrap: wrap; font-size: 13px; }
+.attn .meta b { font-weight: 700; }
+@keyframes ring { 0%,100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-tool) 55%, transparent); } 60% { box-shadow: 0 0 0 12px transparent; } }
+
+/* ---------- device tile ---------- */
+.device { padding: 0; overflow: hidden; }
+.device-top { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.device-thumb { width: 40px; height: 40px; border-radius: 10px; background: var(--hover); display: grid; place-items: center; color: var(--muted); border: 1px solid var(--line); }
+.device-top .n { font-weight: 700; font-size: 15px; } .device-top .s { color: var(--muted); font-size: 12.5px; }
+.device-body { display: grid; grid-template-columns: 210px 1fr; gap: 28px; padding: 22px 24px 20px; align-items: center; }
+.ringbox { position: relative; width: 200px; height: 200px; }
+.ringbox svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ringbox .track { stroke: var(--line); }
+.ringbox .bar { stroke: var(--st-c); transition: stroke-dashoffset .6s ease, stroke .3s; }
+.ringbox .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.ringbox .pct { font-size: 44px; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+.ringbox .pct small { font-size: 20px; font-weight: 700; color: var(--muted); }
+.ringbox .lab { color: var(--muted); font-size: 12px; margin-top: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.ringbox .center svg.i { width: 46px; height: 46px; color: var(--st-c); transform: none; }
+.remain-lab { color: var(--muted); font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.remain { font-size: 46px; font-weight: 800; letter-spacing: -.03em; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.remain .eta { font-size: 14px; color: var(--muted); font-weight: 600; letter-spacing: 0; margin-left: 8px; }
+.file { display: flex; align-items: center; gap: 8px; margin: 12px 0 16px; font-family: var(--mono); font-size: 13.5px; word-break: break-all; }
+.file svg { color: var(--muted); }
+.stats { display: grid; grid-template-columns: 1fr 1.35fr 1.2fr 1.1fr; gap: 10px; }
+.stat { background: var(--hover); border-radius: var(--radius-sm); padding: 10px 12px; }
+.stat .k { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.stat .v { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; }
+.stat .v small { font-size: 12px; color: var(--muted); font-weight: 600; }
+.device-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; background: var(--hover); color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); }
+
+/* tool card */
+.toolslot { display: flex; gap: 14px; align-items: center; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--line); }
+.toolslot + .toolslot { margin-top: 10px; }
+.toolslot .tn { width: 46px; height: 46px; border-radius: 10px; display: grid; place-items: center; font-weight: 800; font-size: 16px; background: var(--hover); flex: none; }
+.toolslot .nm { font-weight: 700; } .toolslot .ds { font-size: 12.5px; color: var(--muted); }
+.toolslot .lb { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 700; }
+.toolslot.target { border-color: color-mix(in srgb, var(--st-tool) 55%, transparent); background: var(--st-tool-bg); }
+.toolslot.target .tn { background: var(--st-tool); color: #fff; }
+.toolslot.muted { opacity: .55; }
+
+/* positions */
+table.pos { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+table.pos th { font-size: 11.5px; color: var(--muted); font-weight: 700; text-align: right; padding: 0 4px 8px; }
+table.pos th:first-child { text-align: left; }
+table.pos td { font-family: var(--mono); font-size: 15px; font-weight: 600; text-align: right; padding: 8px 4px; border-top: 1px solid var(--line); }
+table.pos td:first-child { font-family: var(--font); font-size: 12.5px; color: var(--muted); text-align: left; }
+
+/* timeline log */
+.log { list-style: none; margin: 0; padding: 0; }
+.log li { display: grid; grid-template-columns: minmax(64px, auto) 18px 1fr; gap: 10px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.log li:last-child { border-bottom: 0; }
+.log .t { color: var(--faint); font-family: var(--mono); font-size: 12px; padding-top: 1px; white-space: nowrap; }
+.log .d { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--st-off); justify-self: center; }
+.log .d.idle { background: var(--st-idle); } .log .d.run { background: var(--st-run); } .log .d.tool { background: var(--st-tool); } .log .d.alarm { background: var(--st-alarm); } .log .d.info { background: var(--info); }
+.scroll { max-height: 280px; overflow: auto; margin-right: -8px; padding-right: 8px; }
+
+.bug { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.bug:last-child { border-bottom: 0; }
+.bug .n { font-family: var(--mono); font-size: 12.5px; word-break: break-all; } .bug .d { color: var(--muted); font-size: 12.5px; }
+
+/* ---------- tables ---------- */
+table.tbl { width: 100%; border-collapse: collapse; }
+table.tbl th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700; padding: 10px 12px; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+table.tbl td { padding: 11px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+table.tbl tr:last-child td { border-bottom: 0; }
+table.tbl tbody tr:hover td { background: var(--hover); }
+table.tbl td.num, table.tbl th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tno { display: inline-grid; place-items: center; min-width: 30px; height: 24px; padding: 0 6px; border-radius: 6px; background: var(--hover); border: 1px solid var(--line); font-weight: 700; font-size: 12px; }
+.tbl-wrap { overflow-x: auto; }
+
+/* ---------- jobs ---------- */
+.jobs-layout { display: grid; grid-template-columns: 340px minmax(0,1fr); gap: 20px; align-items: start; }
+.joblist { padding: 0; overflow: hidden; }
+.joblist .head { padding: 16px 16px 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--line); }
+.joblist .head .row { display: flex; gap: 8px; }
+.joblist .head .row .btn { flex: 1; justify-content: center; }
+.search { position: relative; } .search svg { position: absolute; left: 10px; top: 9px; color: var(--faint); } .search input { padding-left: 34px; }
+.seg { display: flex; background: var(--hover); border-radius: var(--radius-sm); padding: 3px; gap: 2px; }
+.seg button { all: unset; flex: 1; text-align: center; padding: 5px 0; border-radius: 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.seg button.on { background: var(--card); color: var(--fg); box-shadow: var(--shadow); }
+.jobitem { display: flex; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); cursor: pointer; position: relative; }
+.jobitem:hover { background: var(--hover); }
+.jobitem.sel { background: var(--accent-50); }
+.jobitem.sel::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
+.jobitem .ji { width: 40px; height: 40px; border-radius: 10px; background: var(--hover); border: 1px solid var(--line); display: grid; place-items: center; color: var(--muted); flex: none; }
+.jobitem .jn { font-weight: 700; } .jobitem .jm { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.jobitem .jc { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+
+.detail-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.detail-head h2 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
+.steps { display: flex; gap: 0; margin: 18px 0 4px; }
+.step { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.step .n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; border: 2px solid var(--line-strong); font-size: 12px; flex: none; }
+.step.done .n { background: var(--st-idle); border-color: var(--st-idle); color: #fff; }
+.step.cur .n { border-color: var(--accent); color: var(--accent); }
+.step.cur { color: var(--fg); }
+.step:not(:last-child)::after { content: ""; flex: 1; height: 2px; background: var(--line); margin: 0 10px; }
+.step.done:not(:last-child)::after { background: var(--st-idle); }
+.section { padding: 20px 0; border-top: 1px solid var(--line); }
+.section:first-of-type { border-top: 0; }
+.section h3 { margin: 0 0 14px; font-size: 15px; display: flex; align-items: center; gap: 10px; }
+.section h3 .n { width: 22px; height: 22px; border-radius: 6px; background: var(--accent-50); color: var(--accent); display: grid; place-items: center; font-size: 12px; }
+.files { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+.fileslot { border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); padding: 12px; display: flex; gap: 10px; align-items: center; }
+.fileslot.ok { border-style: solid; border-color: color-mix(in srgb, var(--st-idle) 40%, var(--line)); }
+.fileslot .ft { font-weight: 700; font-size: 13px; } .fileslot .fn { font-family: var(--mono); font-size: 11.5px; color: var(--muted); word-break: break-all; }
+.fileslot .ok-ic { color: var(--st-idle); margin-left: auto; }
+.two { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.15fr); gap: 28px; }
+@media (max-width: 1500px) { .two { grid-template-columns: 1fr; } .two .roles { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); } }
+.drills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.drills label { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line-strong); padding: 5px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.drills input { accent-color: var(--accent); }
+.roles { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.genrow { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+.previews { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin: 16px 0; }
+.prev { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; background: var(--card); }
+.prev svg { display: block; width: 100%; height: auto; background: #0f3d2a; }
+[data-theme="dark"] .prev svg { background: #0b2a1d; }
+.prev .cap { font-size: 12px; font-weight: 600; padding: 8px 10px; display: flex; justify-content: space-between; }
+.prev .cap span { color: var(--muted); font-weight: 500; }
+.warn { display: flex; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--st-tool-bg); color: var(--fg); font-size: 13px; margin-bottom: 12px; }
+.warn svg { color: var(--st-tool); }
+.downloads { display: flex; gap: 8px; flex-wrap: wrap; }
+.sendbox { display: grid; grid-template-columns: auto 1fr; gap: 18px; align-items: center; padding: 18px; border-radius: var(--radius); background: var(--accent-50); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.sendbox .hint { color: var(--fg); opacity: .75; }
+details.stderr summary { cursor: pointer; color: var(--muted); font-size: 12.5px; font-weight: 600; margin: 8px 0; }
+details.stderr pre { background: var(--hover); border-radius: var(--radius-sm); padding: 10px; font-size: 12px; overflow: auto; margin: 0; }
+
+/* ---------- library ---------- */
+.lib-layout { display: grid; grid-template-columns: minmax(0,1fr) 360px; gap: 20px; align-items: start; }
+.lib-side { display: flex; flex-direction: column; gap: 20px; }
+.lib-table td { white-space: nowrap; }
+@media (max-width: 1500px) { .lib-layout { grid-template-columns: 1fr; } .lib-side { display: grid; grid-template-columns: minmax(0,1.7fr) minmax(0,1fr); align-items: start; } .lib-side .form-grid { grid-template-columns: repeat(3, minmax(0,1fr)); } .lib-side .roles { grid-template-columns: 1fr; } }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.form-grid .full { grid-column: 1 / -1; }
+.typeic { display: inline-flex; align-items: center; gap: 6px; }
+.typeic i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.rowact { display: flex; gap: 4px; justify-content: flex-end; }
+tr.editing td { background: var(--accent-50) !important; }
+
+/* ---------- dialog ---------- */
+dialog { border: 0; border-radius: 14px; padding: 0; width: min(560px, calc(100vw - 24px)); background: var(--card); color: var(--fg); box-shadow: var(--shadow-lg); }
+dialog::backdrop { background: rgba(15,18,22,.45); backdrop-filter: blur(2px); }
+.dlg-h { display: flex; align-items: center; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--line); }
+.dlg-h h2 { margin: 0; font-size: 17px; }
+.dlg-b { padding: 18px 22px; display: flex; flex-direction: column; gap: 14px; }
+.dlg-f { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; background: var(--hover); border-radius: 0 0 14px 14px; }
+
+/* ---------- mockup state switcher ---------- */
+.mock { position: fixed; right: 18px; bottom: 18px; z-index: 50; background: #1f2329; color: #fff; border-radius: 12px; padding: 10px; box-shadow: var(--shadow-lg); font-size: 12px; width: 190px; }
+.mock .t { font-weight: 700; opacity: .7; text-transform: uppercase; letter-spacing: .06em; font-size: 10.5px; padding: 0 4px 6px; display: flex; justify-content: space-between; }
+.mock .t button { all: unset; cursor: pointer; opacity: .8; }
+.mock .opts { display: flex; flex-direction: column; gap: 2px; }
+.mock .opts button { all: unset; cursor: pointer; padding: 6px 8px; border-radius: 6px; display: flex; gap: 8px; align-items: center; }
+.mock .opts button:hover { background: rgba(255,255,255,.08); }
+.mock .opts button.on { background: rgba(255,255,255,.14); }
+.mock .opts i { width: 8px; height: 8px; border-radius: 50%; }
+.mock.min .opts { display: none; } .mock.min { width: auto; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 1280px) {
+  .app { grid-template-columns: 76px 1fr; }
+  .sidebar { padding: 18px 10px; }
+  .brand span, .nav button span, .nav .count, .nav .dot, .side-label, .side-device, .side-bottom button span, .side-sep { display: none; }
+  .brand { justify-content: center; padding: 4px 0 22px; }
+  .nav button, .side-bottom button { justify-content: center; padding: 12px 0; flex-direction: column; gap: 4px; }
+  .nav button span.short { display: block; font-size: 10.5px; }
+  .nav button.active::before { left: -10px; }
+  .content { padding: 4px 22px 40px; } .topbar { padding: 14px 22px; }
+}
+@media (min-width: 1281px) { .short { display: none; } }
+@media (max-width: 1100px) {
+  .grid-status { grid-template-columns: 1fr 1fr; }
+  .span2 { grid-column: 1 / -1; }
+  .jobs-layout, .lib-layout { grid-template-columns: 1fr; }
+  .previews { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (max-width: 720px) {
+  body { font-size: 14px; }
+  .app { grid-template-columns: 1fr; }
+  .sidebar { position: fixed; top: auto; bottom: 0; left: 0; right: 0; height: auto; z-index: 20; flex-direction: row; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--line); box-shadow: 0 -4px 16px rgba(0,0,0,.06); }
+  .brand, .side-bottom, .side-label, .side-device, .side-sep { display: none; }
+  .nav { flex-direction: row; flex: 1; justify-content: space-around; }
+  .nav button { flex: 1; padding: 6px 0; border-radius: 10px; }
+  .nav button.active::before { display: none; }
+  .nav button span.short { display: block; }
+  .topbar { padding: 12px 14px; flex-wrap: wrap; gap: 8px; }
+  .topbar h1 { font-size: 19px; }
+  .topbar .btn .lbl { display: none; }
+  .topbar .btn { width: 36px; padding: 0; justify-content: center; }
+  .topbar .crumb { display: none; }
+  .content { padding: 4px 12px 150px; }
+  .grid-status, .two, .roles, .form-grid, .files, .lib-side, .lib-side .form-grid { grid-template-columns: 1fr !important; }
+  .span2, .span3 { grid-column: auto; }
+  .device-body { grid-template-columns: 1fr; justify-items: center; text-align: center; gap: 16px; padding: 18px 16px; }
+  .device-body .info { width: 100%; }
+  .file { justify-content: center; }
+  .stats { grid-template-columns: 1fr 1fr; text-align: left; }
+  .remain { font-size: 40px; }
+  .ringbox { width: 176px; height: 176px; }
+  .attn { flex-direction: column; text-align: center; padding: 16px; }
+  .attn .meta { justify-content: center; }
+  .card { padding: 16px; }
+  .previews { grid-template-columns: 1fr 1fr; }
+  .sendbox { grid-template-columns: 1fr; }
+  .steps { display: none; }
+  #conn-chip { display: none; }
+  .topbar { flex-wrap: nowrap; }
+  .device-top { padding: 14px 16px; }
+  .device-top .device-thumb { display: none; }
+  .device-top > div { min-width: 0; flex: 1 1 auto; }
+  .device-top .spacer { display: none; }
+  .detail-head .spacer { flex-basis: 100%; height: 0; }
+  .mock { bottom: 78px; right: 10px; }
+  .lib-table .hide-sm { display: none; }
+}
+</style>
+</head>
+<body>
+
+<!-- ============================ ikony (sprite) ============================ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.3 17a9 9 0 1 1 17.4 0"/><circle cx="12" cy="14" r="1.2"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M10 3h4v5l-1 1v6l-1 6-1-6V9l-1-1z"/><path d="M8 8h8"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="13" rx="5"/><path d="M12 11v9M4 13h3M17 13h3M5 19l2.5-2M19 19l-2.5-2M5 7l2.5 2M19 7l-2.5 2M9 7a3 3 0 0 1 6 0"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 10h4l5-4v12l-5-4H4z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-pcb" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h4v4h6M7 16h3l2-2"/><circle cx="17" cy="12" r="1"/><circle cx="12" cy="14" r="1"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12"/></symbol>
+  <symbol id="i-cnc" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M12 8v6"/><path d="M10 14h4l-2 3z"/><path d="M6 20v-2h12v2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/><path d="M3 3l18 18"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-zip" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M11 5h2M11 8h2M11 11h2M10.5 14h3v3h-3z"/></symbol>
+  <symbol id="i-fan" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 3 2 1 4l-3 3M14 12c4 0 7 1 7 4 0 2-2 3-4 1l-3-3M12 14c0 4-1 7-4 7-2 0-3-2-1-4l3-3M10 12c-4 0-7-1-7-4 0-2 2-3 4-1l3 3"/></symbol>
+  <symbol id="i-spindle" viewBox="0 0 24 24"><path d="M8 3h8v6H8zM10 9h4v4h-4zM11 13h2v5l-1 3-1-3z"/></symbol>
+  <symbol id="i-feed" viewBox="0 0 24 24"><path d="M4 12h12M12 7l5 5-5 5M20 5v14"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <!-- ============================ sidebar ============================ -->
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark"><svg class="i"><use href="#i-cnc"/></svg></div><span>Carvera Hub<small>lokální hub · jen čtení stroje</small></span></div>
+    <nav class="nav">
+      <button class="active" data-view="status"><svg class="i"><use href="#i-gauge"/></svg><span>Stav</span><span class="short">Stav</span><i class="dot" id="nav-dot"></i></button>
+      <button data-view="jobs"><svg class="i"><use href="#i-layers"/></svg><span>Joby</span><span class="short">Joby</span><em class="count">5</em></button>
+      <button data-view="library"><svg class="i"><use href="#i-tool"/></svg><span>Nástroje</span><span class="short">Nástroje</span><em class="count">9</em></button>
+    </nav>
+    <div class="side-sep"></div>
+    <div class="side-label">Stroj</div>
+    <div class="side-device">
+      <div class="device-thumb" style="width:32px;height:32px"><svg class="i sm"><use href="#i-cnc"/></svg></div>
+      <div><div class="n">Carvera AIR</div><div class="s" id="side-state">Připraveno</div></div>
+    </div>
+    <div class="side-bottom">
+      <button id="btn-notify2"><svg class="i"><use href="#i-bell"/></svg><span>Povolit notifikace</span></button>
+      <button><svg class="i"><use href="#i-sound"/></svg><span>Test zvuku</span></button>
+      <button id="btn-theme"><svg class="i"><use href="#i-moon" id="theme-ic"/></svg><span id="theme-lbl">Tmavý režim</span></button>
+    </div>
+  </aside>
+
+  <!-- ============================ main ============================ -->
+  <div class="main">
+    <header class="topbar" id="topbar">
+      <div>
+        <div class="crumb" id="crumb">Carvera AIR · přehled</div>
+        <h1 id="page-title">Stav</h1>
+      </div>
+      <span class="spacer"></span>
+      <span class="chip" id="conn-chip">Připojeno</span>
+      <span class="chip" id="state-chip">Idle</span>
+      <button class="btn ghost icon-btn" id="btn-theme-top" title="Tmavý / světlý režim"><svg class="i"><use href="#i-moon"/></svg></button>
+      <button class="btn" id="btn-bug"><svg class="i sm"><use href="#i-bug"/></svg><span class="lbl">Nahlásit problém</span></button>
+    </header>
+
+    <div class="content">
+      <div class="banner" id="banner"><svg class="i sm"><use href="#i-info"/></svg><span id="banner-text">Soubor pcb-zesilovac_20261216-0912.nc je v Carveře a vybraný v Controlleru — spusť úlohu tam.</span><button class="btn ghost sm icon-btn" onclick="this.parentNode.classList.add('hidden')"><svg class="i sm"><use href="#i-x"/></svg></button></div>
+
+      <!-- ======================= STAV ======================= -->
+      <main id="view-status" class="view">
+        <section class="attn tool hidden" id="attn-tool">
+          <div class="ic"><svg class="i"><use href="#i-swap"/></svg></div>
+          <div>
+            <h3>Je potřeba vyměnit tool <span class="big">T2 — End mill 0.8 mm</span></h3>
+            <p>(Flat End Mill, Ø 0.8 mm) — proveď v Controlleru u stroje. Web stroj neovládá.</p>
+            <div class="meta"><span>Aktuálně ve vřetenu: <b>T1 — V-bit 0.2 mm</b></span><span>Čeká: <b id="tool-wait">0:01:12</b></span><span>Pípnutí každých 30 s</span></div>
+          </div>
+        </section>
+        <section class="attn alarm hidden" id="attn-alarm">
+          <div class="ic"><svg class="i"><use href="#i-alert"/></svg></div>
+          <div>
+            <h3>ALARM — <span class="big">Hard limit triggered</span></h3>
+            <p>Úloha přerušena na řádku 4 512. Řeš v Controlleru u stroje (Unlock / Home).</p>
+            <div class="meta"><span>Soubor: <b class="mono">hlinik-drzak_20261215-1840.nc</b></span><span>Čas: <b>14:22:07</b></span></div>
+          </div>
+        </section>
+
+        <div class="grid-status">
+          <!-- device tile -->
+          <section class="card device span2" id="device" style="--st-c: var(--st-idle)">
+            <div class="device-top">
+              <div class="device-thumb"><svg class="i"><use href="#i-cnc"/></svg></div>
+              <div><div class="n">Carvera AIR</div><div class="s">CA1 · firmware 2.3.1c · Controller 2.3.0 · USB /dev/ttyACM0</div></div>
+              <span class="spacer"></span>
+              <span class="chip" id="dev-pill">Připraveno</span>
+            </div>
+            <div class="device-body">
+              <div class="ringbox">
+                <svg viewBox="0 0 200 200"><circle class="track" cx="100" cy="100" r="88" stroke-width="14" fill="none"/>
+                  <circle class="bar" id="ring" cx="100" cy="100" r="88" stroke-width="14" fill="none" stroke-linecap="round" stroke-dasharray="552.9" stroke-dashoffset="552.9"/></svg>
+                <div class="center" id="ring-center"></div>
+              </div>
+              <div class="info">
+                <div class="remain-lab" id="remain-lab">Zbývá (odhad)</div>
+                <div class="remain" id="remain">–</div>
+                <div class="file"><svg class="i sm"><use href="#i-file"/></svg><span id="file">–</span></div>
+                <div class="stats">
+                  <div class="stat"><div class="k">Uplynulo</div><div class="v" id="elapsed">0:00:00</div></div>
+                  <div class="stat"><div class="k">Řádek</div><div class="v" id="lines">0</div></div>
+                  <div class="stat"><div class="k">Vřeteno</div><div class="v" id="rpm">0 <small>ot/min</small></div></div>
+                  <div class="stat"><div class="k">Posuv</div><div class="v" id="feed">0 <small>mm/min</small></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="device-foot"><svg class="i sm"><use href="#i-info"/></svg>Web stroj neovládá – spuštění, pauzu, stop, výměnu nástroje, alarmy i odsávání řeš v Controlleru.</div>
+          </section>
+
+          <!-- tools -->
+          <section class="card">
+            <div class="card-h"><h2>Nástroj</h2><span class="spacer"></span><span class="chip plain info" id="autoext-chip"><svg class="i sm"><use href="#i-fan"/></svg>Auto Ext. Out</span></div>
+            <div class="toolslot" id="slot-cur">
+              <div class="tn" id="cur-tn">T1</div>
+              <div><div class="lb">Ve vřetenu</div><div class="nm" id="cur-nm">V-bit 0.2 mm</div><div class="ds" id="cur-ds">V-Bit 30°, Ø 0.2 mm</div></div>
+            </div>
+            <div class="toolslot muted" id="slot-target">
+              <div class="tn" id="tgt-tn">–</div>
+              <div><div class="lb">Cílový nástroj</div><div class="nm" id="tgt-nm">–</div><div class="ds" id="tgt-ds">jen při čekání na výměnu</div></div>
+            </div>
+            <div class="kv" style="margin-top:14px">
+              <div class="k">Auto Ext. Out (M331.3)</div><div class="v" id="autoext">zapnuto</div>
+              <div class="k">Stroj / firmware</div><div class="v">CA1 / 2.3.1c</div>
+              <div class="k">Controller</div><div class="v">2.3.0</div>
+            </div>
+          </section>
+
+          <!-- position -->
+          <section class="card">
+            <div class="card-h"><h2>Poloha</h2><span class="sub">mm</span></div>
+            <table class="pos">
+              <thead><tr><th></th><th>X</th><th>Y</th><th>Z</th></tr></thead>
+              <tbody>
+                <tr><td>WPos</td><td id="wx">–</td><td id="wy">–</td><td id="wz">–</td></tr>
+                <tr><td>MPos</td><td id="mx">–</td><td id="my">–</td><td id="mz">–</td></tr>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- upload -->
+          <section class="card">
+            <div class="card-h"><h2>Přenos do Carvery</h2><span class="spacer"></span><span class="chip idle" id="up-chip">volno</span></div>
+            <div class="kv">
+              <div class="k">Stav</div><div class="v" id="upload-state">–</div>
+              <div class="k">Poslední</div><div class="v mono" style="font-size:12px">pcb-zesilovac_20261216-0912.nc</div>
+            </div>
+            <p class="hint" style="margin:12px 0 0">Soubory se posílají ze záložky <b>Joby</b> tlačítkem „Odeslat do Carvery“.</p>
+          </section>
+
+          <!-- notifications quick -->
+          <section class="card">
+            <div class="card-h"><h2>Upozornění</h2></div>
+            <div class="kv">
+              <div class="k">Notifikace prohlížeče</div><div class="v"><span class="chip idle">povoleno</span></div>
+              <div class="k">Zvuk</div><div class="v"><span class="chip idle">odemčen</span></div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:14px"><button class="btn sm"><svg class="i sm"><use href="#i-bell"/></svg>Povolit notifikace</button><button class="btn sm"><svg class="i sm"><use href="#i-sound"/></svg>Test zvuku</button></div>
+          </section>
+
+          <!-- events -->
+          <section class="card span2">
+            <div class="card-h"><h2>Události</h2><span class="sub">posledních 15 min</span></div>
+            <div class="scroll"><ul class="log" id="log"></ul></div>
+          </section>
+
+          <!-- bug reports -->
+          <section class="card">
+            <div class="card-h"><h2>Nahlášené problémy</h2><span class="spacer"></span><span class="chip plain">2</span></div>
+            <div class="bug"><svg class="i sm" style="color:var(--muted)"><use href="#i-bug"/></svg><div><div class="n">20261215-184412-alarm-pri-frezovani</div><div class="d">Alarm ve 30 % bez zjevné příčiny</div></div></div>
+            <div class="bug"><svg class="i sm" style="color:var(--muted)"><use href="#i-bug"/></svg><div><div class="n">20261211-091530-nahled-se-nezobrazi</div><div class="d">Náhled obrysu zůstal prázdný</div></div></div>
+            <p class="hint" style="margin:10px 0 0">Složky v <span class="mono">carvera_web/bugreports/</span>. Oprava: řekni Claudovi „oprav bugreport &lt;název&gt;“.</p>
+          </section>
+        </div>
+      </main>
+
+      <!-- ======================= JOBY ======================= -->
+      <main id="view-jobs" class="view hidden">
+        <div class="jobs-layout">
+          <section class="card joblist">
+            <div class="head">
+              <div class="search"><svg class="i sm"><use href="#i-search"/></svg><input type="text" placeholder="Název jobu" maxlength="80"></div>
+              <div class="row">
+                <button class="btn primary sm"><svg class="i sm"><use href="#i-plus"/></svg>Nový PCB job</button>
+                <button class="btn sm"><svg class="i sm"><use href="#i-plus"/></svg>Nový G-code job</button>
+              </div>
+              <div class="seg"><button class="on">Vše</button><button>PCB</button><button>G-code</button></div>
+            </div>
+            <div id="joblist"></div>
+          </section>
+
+          <section class="card" id="jobdetail"></section>
+        </div>
+      </main>
+
+      <!-- ======================= NÁSTROJE ======================= -->
+      <main id="view-library" class="view hidden">
+        <div class="lib-layout">
+          <section class="card">
+            <div class="card-h"><h2>Knihovna nástrojů</h2><span class="spacer"></span><button class="btn sm primary" id="btn-add-tool"><svg class="i sm"><use href="#i-plus"/></svg>Přidat nástroj</button></div>
+            <p class="hint" style="margin:-6px 0 12px">Soubor <span class="mono">tool_library.json</span> – stejný soubor používá i desktopové GUI (PyQt). Změny se ukládají hned (atomicky).</p>
+            <div class="tbl-wrap"><table class="tbl lib-table">
+              <thead><tr><th>ID</th><th>Název</th><th>Typ</th><th class="num">Ø mm</th><th class="num hide-sm">ot/min</th><th class="num hide-sm">posuv</th><th class="num hide-sm">zanoření</th><th class="num hide-sm">krok</th><th class="num hide-sm">hloubka</th><th></th></tr></thead>
+              <tbody id="lib"></tbody>
+            </table></div>
+          </section>
+          <div class="lib-side">
+            <section class="card">
+              <div class="card-h"><h2 id="form-title">Přidat nástroj</h2></div>
+              <form class="form-grid" id="tool-form" onsubmit="return false">
+                <label class="f">ID <input name="id" placeholder="drill-0.9"></label>
+                <label class="f">Název <input name="name" placeholder="Drill 0.9 mm"></label>
+                <label class="f">Typ <select name="type"><option value="vbit">V-bit</option><option value="endmill">End mill</option><option value="drill">Drill</option></select></label>
+                <label class="f">Průměr [mm] <input name="d" inputmode="decimal"></label>
+                <label class="f">Otáčky [ot/min] <input name="rpm" inputmode="decimal"></label>
+                <label class="f">Posuv [mm/min] <input name="feed" inputmode="decimal"></label>
+                <label class="f">Zanoření [mm/min] <input name="plunge" inputmode="decimal"></label>
+                <label class="f">Krok do hloubky [mm] <input name="step" inputmode="decimal"></label>
+                <label class="f">Hloubka [mm, záporná] <input name="depth" inputmode="decimal"></label>
+                <label class="f">Úhel V-bitu [°] <input name="angle" inputmode="decimal"></label>
+                <label class="f full">Poznámka <input name="notes"></label>
+                <div class="full" style="display:flex;gap:8px;align-items:center"><button class="btn primary" id="tool-save">Uložit</button><button class="btn" type="button" id="tool-cancel">Zrušit úpravu</button><span class="hint" id="tool-msg"></span></div>
+              </form>
+            </section>
+            <section class="card">
+              <div class="card-h"><h2>Výchozí nástroje rolí</h2></div>
+              <div class="roles" id="defaults"></div>
+              <div style="display:flex;gap:8px;align-items:center;margin-top:14px"><button class="btn primary" id="btn-defaults">Uložit výchozí</button><span class="hint" id="def-msg"></span></div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</div>
+
+<!-- ============================ Nahlásit problém ============================ -->
+<dialog id="bug-dialog">
+  <form method="dialog">
+    <div class="dlg-h"><svg class="i" style="color:var(--accent)"><use href="#i-bug"/></svg><h2>Nahlásit problém</h2><span class="spacer"></span><button class="btn ghost icon-btn sm" value="cancel"><svg class="i sm"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-b">
+      <div class="hint">Uloží popis, stav stroje za posledních ~15 min, události, sériovou linku, log a chyby z prohlížeče do složky <span class="mono">carvera_web/bugreports/</span>. Nic se nikam neodesílá.</div>
+      <label class="f">Co se stalo? (povinné)<textarea rows="6" placeholder="Co jsem dělal, co jsem čekal a co se stalo místo toho…"></textarea></label>
+      <label class="f">Související job<select><option>— žádný —</option><option>PCB zesilovač v2</option><option>Hliníkový držák</option></select></label>
+      <label class="check"><input type="checkbox"><span>přiložit vstupy/výstupy jobu<small>soubory &gt; 20 MB se vynechají</small></span></label>
+    </div>
+    <div class="dlg-f"><button class="btn" value="cancel">Zavřít</button><button class="btn primary" value="save">Uložit hlášení</button></div>
+  </form>
+</dialog>
+
+<!-- ============================ mockup přepínač stavu ============================ -->
+<div class="mock" id="mock">
+  <div class="t"><span>Náhled stavu (mockup)</span><button id="mock-min" title="Sbalit">–</button></div>
+  <div class="opts" id="mock-opts"></div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const ic = (n, cls = "i sm") => `<svg class="${cls}"><use href="#i-${n}"/></svg>`;
+
+/* --------------------------- fake data --------------------------- */
+const TOOLS = {
+  1: { name: "V-bit 0.2 mm", desc: "V-Bit 30°, Ø 0.2 mm" },
+  2: { name: "End mill 0.8 mm", desc: "Flat End Mill, Ø 0.8 mm" },
+  3: { name: "Drill 0.8 mm", desc: "Drill, Ø 0.8 mm" },
+  4: { name: "Drill 1.0 mm", desc: "Drill, Ø 1.0 mm" },
+};
+const STATES = {
+  idle:  { key: "idle",  label: "Připraveno", raw: "Idle",  conn: true,  pct: 0,  file: "pcb-zesilovac_20261216-0912.nc", elapsed: "0:00:00", remain: "–", lines: "0 <small>/ 18 734</small>", rpm: 0, feed: 0, tool: 1, target: null, wpos: [0, 0, 5], mpos: [-215.412, -148.300, -32.118] },
+  run:   { key: "run",   label: "Běží", raw: "Run", conn: true, pct: 47, file: "pcb-zesilovac_20261216-0912.nc", elapsed: "0:16:38", remain: "0:18:42", eta: "hotovo ≈ 10:04", lines: "8 805 <small>/ 18 734</small>", rpm: 12000, feed: 300, tool: 1, target: null, wpos: [23.418, 11.902, -0.050], mpos: [-191.994, -136.398, -37.168] },
+  tool:  { key: "tool",  label: "Čeká na výměnu toolu", raw: "Tool", conn: true, pct: 41, file: "pcb-zesilovac_20261216-0912.nc", elapsed: "0:14:51", remain: "0:21:03", eta: "pozastaveno", lines: "7 702 <small>/ 18 734</small>", rpm: 0, feed: 0, tool: 1, target: 2, wpos: [0, 0, 30], mpos: [-215.412, -148.300, -2.000] },
+  alarm: { key: "alarm", label: "Alarm", raw: "Alarm", conn: true, pct: 30, file: "hlinik-drzak_20261215-1840.nc", elapsed: "0:22:10", remain: "–", eta: "přerušeno", lines: "4 512 <small>/ 15 040</small>", rpm: 0, feed: 0, tool: 2, target: null, wpos: [61.200, 4.880, -1.200], mpos: [-154.212, -143.420, -38.318] },
+  off:   { key: "off",   label: "Odpojeno", raw: "N/A", conn: false, pct: 0, file: "–", elapsed: "–", remain: "–", lines: "–", rpm: null, feed: null, tool: null, target: null, wpos: null, mpos: null },
+};
+const LOGS = {
+  base: [
+    ["09:12:44", "info", "Nahráno a vybráno v Controlleru: pcb-zesilovac_20261216-0912.nc"],
+    ["09:12:40", "info", "Odesílám do Carvery: pcb-zesilovac_20261216-0912.nc"],
+    ["09:10:02", "idle", "G-code vygenerován – PCB zesilovač v2"],
+    ["09:05:31", "idle", "Carvera připojena"],
+    ["09:05:30", "", "Spojení s web serverem OK"],
+  ],
+  run: [["09:29:17", "run", "Výměna nástroje hotová – T1 V-bit 0.2 mm"], ["09:29:02", "tool", "Výměna nástroje: T1 V-bit 0.2 mm"], ["09:29:01", "run", "Úloha spuštěna: pcb-zesilovac_20261216-0912.nc"]],
+  tool: [["09:44:08", "tool", "Je potřeba vyměnit tool T2 End mill 0.8 mm (proveď v Controlleru)"], ["09:29:01", "run", "Úloha spuštěna: pcb-zesilovac_20261216-0912.nc"]],
+  alarm: [["14:22:07", "alarm", "Úloha přerušena: hlinik-drzak_20261215-1840.nc"], ["14:22:07", "alarm", "ALARM: Hard limit triggered"], ["14:00:01", "run", "Úloha spuštěna: hlinik-drzak_20261215-1840.nc"]],
+  off: [["09:51:30", "alarm", "Web server: Carvera není připojená v Controlleru."]],
+};
+const LIB = [
+  ["vbit-0.2-30", "V-bit 0.2 mm", "vbit", 0.2, 12000, 300, 100, 0.05, -0.05, 30],
+  ["vbit-0.1-20", "V-bit 0.1 mm", "vbit", 0.1, 12000, 250, 80, 0.05, -0.05, 20],
+  ["endmill-0.8", "End mill 0.8 mm", "endmill", 0.8, 12000, 200, 60, 0.4, -1.8, null],
+  ["endmill-1.0", "End mill 1.0 mm", "endmill", 1.0, 11000, 250, 60, 0.5, -1.8, null],
+  ["endmill-2.0", "End mill 2.0 mm", "endmill", 2.0, 10000, 400, 80, 0.6, -1.8, null],
+  ["drill-0.8", "Drill 0.8 mm", "drill", 0.8, 10000, 100, 60, null, -1.9, null],
+  ["drill-1.0", "Drill 1.0 mm", "drill", 1.0, 10000, 100, 60, null, -1.9, null],
+  ["drill-1.2", "Drill 1.2 mm", "drill", 1.2, 9000, 100, 60, null, -1.9, null],
+  ["drill-3.0", "Drill 3.0 mm", "drill", 3.0, 8000, 80, 50, null, -1.9, null],
+];
+const TYPE = { vbit: ["V-bit", "#8b5cf6"], endmill: ["End mill", "#2f6fdb"], drill: ["Drill", "#1f9d55"] };
+const JOBS = [
+  { id: "20261216-090114-a3f9c2", name: "PCB zesilovač v2", kind: "pcb", status: ["idle", "připraveno"], created: "16. 12. 2026 9:01", uploads: 2 },
+  { id: "20261215-175003-8be210", name: "Hliníkový držák", kind: "gcode", status: ["idle", "připraveno"], created: "15. 12. 2026 17:50", uploads: 1 },
+  { id: "20261216-093522-1c07de", name: "Senzorová deska ESP32", kind: "pcb", status: ["run", "generuje se"], created: "16. 12. 2026 9:35", uploads: 0 },
+  { id: "20261214-201145-f2d811", name: "LED driver", kind: "pcb", status: ["alarm", "chyba"], created: "14. 12. 2026 20:11", uploads: 0 },
+  { id: "20261213-110902-77aa31", name: "Testovací kupón", kind: "pcb", status: ["off", "rozpracováno"], created: "13. 12. 2026 11:09", uploads: 0 },
+];
+
+/* --------------------------- state render --------------------------- */
+let cur = "run";
+function fmtPos(p, i) { return p ? p[i].toFixed(3) : "–"; }
+function setState(k) {
+  cur = k; const s = STATES[k];
+  const color = `var(--st-${s.key})`;
+  $("device").style.setProperty("--st-c", color);
+  $("nav-dot").style.setProperty("--st-c", color);
+  $("dev-pill").className = "chip " + s.key; $("dev-pill").textContent = s.label;
+  $("state-chip").className = "chip " + s.key; $("state-chip").textContent = s.label;
+  $("conn-chip").className = "chip " + (s.conn ? "idle" : "off"); $("conn-chip").textContent = s.conn ? "Připojeno" : "Odpojeno";
+  $("side-state").textContent = s.label;
+  // ring
+  const C = 552.9; $("ring").style.strokeDashoffset = C * (1 - s.pct / 100);
+  let center;
+  if (k === "idle") center = `${ic("check", "i")}<div class="lab">Připraveno</div>`;
+  else if (k === "off") center = `${ic("plug", "i")}<div class="lab">Odpojeno</div>`;
+  else center = `<div class="pct">${s.pct}<small>%</small></div><div class="lab">${k === "alarm" ? "přerušeno" : k === "tool" ? "pozastaveno" : "hotovo"}</div>`;
+  $("ring-center").innerHTML = center;
+  $("remain-lab").textContent = k === "idle" ? "Vybraný soubor" : k === "off" ? "Carvera není připojená" : "Zbývá (odhad)";
+  $("remain").innerHTML = k === "idle" ? "Připraveno ke spuštění" : k === "off" ? "Čekám na připojení…" : k === "alarm" ? "Úloha přerušena" : `${s.remain}<span class="eta">${s.eta || ""}</span>`;
+  $("remain").style.fontSize = (k === "idle" || k === "off" || k === "alarm") ? "28px" : "";
+  if (k === "alarm") $("remain-lab").textContent = "Alarm ve " + s.pct + " %";
+  $("state-chip").classList.toggle("hidden", k === "off");
+  $("file").textContent = s.file;
+  $("elapsed").textContent = s.elapsed; $("lines").innerHTML = s.lines;
+  $("rpm").innerHTML = s.rpm == null ? "–" : `${s.rpm.toLocaleString("cs-CZ")} <small>ot/min</small>`;
+  $("feed").innerHTML = s.feed == null ? "–" : `${s.feed} <small>mm/min</small>`;
+  ["x", "y", "z"].forEach((a, i) => { $("w" + a).textContent = fmtPos(s.wpos, i); $("m" + a).textContent = fmtPos(s.mpos, i); });
+  // tools
+  if (s.tool) { $("cur-tn").textContent = "T" + s.tool; $("cur-nm").textContent = TOOLS[s.tool].name; $("cur-ds").textContent = TOOLS[s.tool].desc; $("slot-cur").classList.remove("muted"); }
+  else { $("cur-tn").textContent = "–"; $("cur-nm").textContent = "–"; $("cur-ds").textContent = "stroj odpojen"; $("slot-cur").classList.add("muted"); }
+  const tg = s.target; $("slot-target").classList.toggle("target", !!tg); $("slot-target").classList.toggle("muted", !tg);
+  $("tgt-tn").textContent = tg ? "T" + tg : "–"; $("tgt-nm").textContent = tg ? TOOLS[tg].name : "–"; $("tgt-ds").textContent = tg ? TOOLS[tg].desc : "jen při čekání na výměnu";
+  $("autoext").innerHTML = s.conn ? "zapnuto<div class='hint' style='font-weight:400'>odsávání jede s vřetenem</div>" : "–";
+  // attention cards
+  $("attn-tool").classList.toggle("hidden", k !== "tool");
+  $("attn-alarm").classList.toggle("hidden", k !== "alarm");
+  // upload
+  $("upload-state").textContent = s.conn ? (k === "idle" ? "připraveno k odeslání" : "blokováno – stroj není v Idle") : "Carvera není připojená v Controlleru.";
+  $("up-chip").className = "chip " + (k === "idle" ? "idle" : s.conn ? "tool" : "off"); $("up-chip").textContent = k === "idle" ? "volno" : "blokováno";
+  // banner
+  const bt = { idle: ["info", "Soubor pcb-zesilovac_20261216-0912.nc je v Carveře a vybraný v Controlleru — spusť úlohu tam."], run: null,
+    tool: null, alarm: ["alarm", "Úloha přerušena: hlinik-drzak_20261215-1840.nc"], off: ["off", "Carvera není připojená v Controlleru."] }[k];
+  $("banner").classList.toggle("hidden", !bt);
+  if (bt) { $("banner-text").textContent = bt[1]; const c = { info: "info", tool: "st-tool", alarm: "st-alarm", off: "st-off" }[bt[0]];
+    $("banner").style.background = `var(--${c}-bg)`; $("banner").style.color = `var(--${c})`; }
+  // log
+  const items = (LOGS[k] || []).concat(LOGS.base);
+  $("log").innerHTML = items.map(([t, c, m]) => `<li><span class="t">${t}</span><span class="d ${c}"></span><span>${m}</span></li>`).join("");
+  // switcher
+  document.querySelectorAll("#mock-opts button").forEach((b) => b.classList.toggle("on", b.dataset.k === k));
+  renderJobDetail();
+}
+$("mock-opts").innerHTML = [["idle", "Idle"], ["run", "Run 47 %"], ["tool", "Tool change waiting"], ["alarm", "Alarm"], ["off", "Disconnected"]]
+  .map(([k, l]) => `<button data-k="${k}"><i style="background:var(--st-${k})"></i>${l}</button>`).join("");
+$("mock-opts").onclick = (e) => { const b = e.target.closest("button"); if (b) setState(b.dataset.k); };
+$("mock-min").onclick = () => { $("mock").classList.toggle("min"); $("mock-min").textContent = $("mock").classList.contains("min") ? "+" : "–"; };
+
+/* --------------------------- tabs --------------------------- */
+const TITLES = { status: ["Stav", "Carvera AIR · přehled"], jobs: ["Joby", "PCB a G-code úlohy"], library: ["Nástroje", "knihovna a výchozí role"] };
+function show(v) {
+  document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
+  document.querySelectorAll(".view").forEach((m) => m.classList.toggle("hidden", m.id !== "view-" + v));
+  $("page-title").textContent = TITLES[v][0]; $("crumb").textContent = TITLES[v][1];
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll(".nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
+window.addEventListener("scroll", () => $("topbar").classList.toggle("scrolled", window.scrollY > 4));
+
+/* --------------------------- theme --------------------------- */
+function toggleTheme() {
+  const d = document.documentElement.dataset.theme === "dark";
+  document.documentElement.dataset.theme = d ? "" : "dark";
+  $("theme-lbl").textContent = d ? "Tmavý režim" : "Světlý režim";
+  document.querySelectorAll("#btn-theme-top use, #theme-ic").forEach((u) => u.setAttribute("href", d ? "#i-moon" : "#i-sun"));
+}
+$("btn-theme").onclick = toggleTheme; $("btn-theme-top").onclick = toggleTheme;
+$("btn-bug").onclick = () => $("bug-dialog").showModal();
+
+/* --------------------------- jobs --------------------------- */
+let selJob = 0;
+function renderJobs() {
+  $("joblist").innerHTML = JOBS.map((j, i) => `
+    <div class="jobitem ${i === selJob ? "sel" : ""}" data-i="${i}">
+      <div class="ji">${ic(j.kind === "pcb" ? "pcb" : "code", "i")}</div>
+      <div style="min-width:0">
+        <div class="jn">${j.name}</div>
+        <div class="jm">${j.kind === "pcb" ? "PCB" : "G-code"} · ${j.created}${j.uploads ? ` · odesláno ${j.uploads}×` : ""}</div>
+        <div class="jc"><span class="chip ${j.status[0]}">${j.status[1]}</span></div>
+      </div>
+    </div>`).join("");
+}
+$("joblist").onclick = (e) => { const it = e.target.closest(".jobitem"); if (!it) return; selJob = +it.dataset.i; renderJobs(); renderJobDetail(); };
+
+function pcbSvg(kind) {
+  // jednoduché zástupné náhledy (stopy, pady, obrys, díry)
+  const pads = [[40, 40], [40, 70], [40, 100], [130, 40], [130, 70], [130, 100], [200, 55], [200, 85]];
+  const traces = "M40 40 H90 V70 H130 M40 70 H70 V100 H130 M40 100 H60 V125 H170 V85 H200 M130 40 H170 V55 H200 M130 70 H160";
+  let g = "";
+  if (kind === "iso") g = `<path d="${traces}" stroke="#f4b183" stroke-width="7" fill="none" stroke-linejoin="round"/><path d="${traces}" stroke="#0f3d2a" stroke-width="3" fill="none"/>` + pads.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="8" fill="#f4b183"/><circle cx="${x}" cy="${y}" r="2.5" fill="#0f3d2a"/>`).join("");
+  if (kind === "copper") g = `<path d="${traces}" stroke="#d4a05a" stroke-width="4" fill="none" stroke-linejoin="round"/>` + pads.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="7" fill="#d4a05a"/>`).join("");
+  if (kind === "drill") g = pads.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="${i > 5 ? 5 : 3.5}" fill="none" stroke="#9fd3ff" stroke-width="2"/>`).join("") + `<circle cx="225" cy="125" r="9" fill="none" stroke="#ffd27f" stroke-width="2" stroke-dasharray="3 2"/>`;
+  if (kind === "outline") g = `<rect x="14" y="16" width="232" height="128" rx="8" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-dasharray="6 4"/>`;
+  return `<svg viewBox="0 0 260 160"><rect x="14" y="16" width="232" height="128" rx="8" fill="none" stroke="rgba(255,255,255,.18)"/>${g}</svg>`;
+}
+function roleSel(sel) {
+  return `<select>${LIB.map((t) => `<option ${t[0] === sel ? "selected" : ""}>${t[1]}</option>`).join("")}</select>`;
+}
+function renderJobDetail() {
+  const j = JOBS[selJob]; const canSend = cur === "idle";
+  const head = `<div class="detail-head"><div class="ji" style="width:44px;height:44px;border-radius:10px;display:grid;place-items:center;background:var(--accent-50);color:var(--accent)">${ic(j.kind === "pcb" ? "pcb" : "code", "i")}</div>
+    <div><h2>${j.name}</h2><div class="hint mono">${j.id} · vytvořeno ${j.created}</div></div>
+    <span class="chip ${j.status[0]}">${j.status[1]}</span><span class="spacer"></span>
+    <button class="btn sm ghost">${ic("edit")}Přejmenovat</button><button class="btn sm ghost danger">${ic("trash")}Smazat</button></div>`;
+  const send = `<div class="section"><div class="sendbox"><button class="btn primary lg" ${canSend ? "" : "disabled"}>${ic("send", "i")}Odeslat do Carvery</button>
+      <div class="hint">Nahraje G-code do <span class="mono">/sd/gcodes</span> pod novým jménem <span class="mono">název_RRRRMMDD-HHMM.nc</span> (nic se nepřepíše) a Controller ho vybere. Úlohu pak spusť v Controlleru (origin, autolevel …).
+      ${canSend ? "" : `<br><b style="color:var(--st-alarm)">${STATES[cur].conn ? `Stroj není v Idle (stav ${STATES[cur].raw}).` : "Carvera není připojená v Controlleru."}</b>`}</div></div>
+      <h3 style="margin:18px 0 8px;font-size:14px">Historie odeslání</h3>
+      <ul class="log">${j.uploads ? `<li><span class="t">16.12. 09:12</span><span class="d idle"></span><span class="mono">pcb-zesilovac_20261216-0912.nc</span></li><li><span class="t">15.12. 21:40</span><span class="d idle"></span><span class="mono">pcb-zesilovac_20261215-2140.nc</span></li>` : `<li><span class="t">–</span><span class="d"></span><span class="hint">Zatím neodesláno.</span></li>`}</ul></div>`;
+  if (j.kind === "gcode") {
+    $("jobdetail").innerHTML = head + `<div class="section" style="margin-top:16px"><h3>G-code soubor (.nc / .gcode / .cnc / .tap)</h3>
+      <div class="fileslot ok" style="max-width:420px">${ic("file", "i")}<div><div class="ft">Soubor</div><div class="fn">drzak-hlinik-fusion.nc · 1,2 MB</div></div><span class="ok-ic">${ic("check")}</span></div></div>
+      <div class="section"><h3>Nástroje z hlavičky</h3><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th class="num">Průměr</th></tr></thead><tbody>
+      <tr><td><span class="tno">T1</span></td><td>6 mm flat end mill</td><td>End mill</td><td class="num">6.00 mm</td></tr>
+      <tr><td><span class="tno">T2</span></td><td>3 mm flat end mill</td><td>End mill</td><td class="num">3.00 mm</td></tr></tbody></table></div></div>` + send;
+    return;
+  }
+  const genState = j.status[1] === "generuje se" ? `<span class="chip run">pcb2gcode běží…</span>` : j.status[1] === "chyba" ? `<span class="chip alarm">Chyba generování</span>` : `<span class="chip idle">G-code vygenerován</span>`;
+  $("jobdetail").innerHTML = head + `
+    <div class="steps"><div class="step done"><span class="n">1</span><span>Vstupy</span></div><div class="step done"><span class="n">2</span><span>Díry</span></div><div class="step done"><span class="n">3</span><span>Nástroje</span></div><div class="step ${j.uploads ? "done" : "cur"}"><span class="n">4</span><span>Výsledek a odeslání</span></div></div>
+    <div class="section" style="border-top:0"><h3><span class="n">1</span>Vstupní soubory (KiCad)</h3><div class="files">
+      <div class="fileslot ok">${ic("layers", "i")}<div><div class="ft">Front Copper</div><div class="fn">zesilovac-F_Cu.gbr</div></div><span class="ok-ic">${ic("check")}</span></div>
+      <div class="fileslot ok">${ic("pcb", "i")}<div><div class="ft">Edge Cuts</div><div class="fn">zesilovac-Edge_Cuts.gbr</div></div><span class="ok-ic">${ic("check")}</span></div>
+      <div class="fileslot ok">${ic("chip", "i")}<div><div class="ft">Vrtání</div><div class="fn">zesilovac.drl</div></div><span class="ok-ic">${ic("check")}</span></div></div></div>
+    <div class="section"><div class="two">
+      <div><h3><span class="n">2</span>Díry a dostupné vrtáky</h3>
+        <table class="tbl"><thead><tr><th>Průměr díry</th><th class="num">Počet</th><th>Zpracování</th></tr></thead><tbody>
+        <tr><td>0.80 mm</td><td class="num">4</td><td><span class="chip plain">vrtání</span></td></tr>
+        <tr><td>1.00 mm</td><td class="num">2</td><td><span class="chip plain">vrtání</span></td></tr>
+        <tr><td>2.00 mm</td><td class="num">1</td><td><span class="chip plain info">frézováno</span></td></tr></tbody></table>
+        <div class="drills"><label><input type="checkbox" checked>Drill 0.8 mm</label><label><input type="checkbox" checked>Drill 1.0 mm</label><label><input type="checkbox">Drill 1.2 mm</label><label><input type="checkbox">Drill 3.0 mm</label></div>
+        <p class="hint">pcb2gcode zaokrouhlí díry na nejbližší dostupný vrták; díry ≥ min. průměr se frézují (milldrill).</p></div>
+      <div><h3><span class="n">3</span>Nástroje a volby</h3>
+        <div class="roles">
+          <label class="f">Izolace ${roleSel("vbit-0.2-30")}</label><label class="f">Obrys ${roleSel("endmill-0.8")}</label>
+          <label class="f">Frézované díry ${roleSel("endmill-0.8")}</label><label class="f">Vrtání (parametry) ${roleSel("drill-0.8")}</label></div>
+        <label class="check" style="margin-top:10px"><input type="checkbox" checked><span>M118 zprávy s názvem nástroje při výměně<small>konzole Controlleru</small></span></label>
+        <label class="check"><input type="checkbox"><span>Auto Ext. Out (M331.3) – odsávání se zapíná s vřetenem<small>vyžaduje Community firmware ≥ 2.2.0c a odsávání na relé Ext Out</small></span></label>
+        <div class="genrow"><button class="btn primary">${ic("play")}Vygenerovat G-code</button>${genState}</div></div>
+    </div></div>
+    ${j.status[1] === "chyba" ? `<div class="section"><div class="warn" style="background:var(--st-alarm-bg)">${ic("alert")}<div><b>Chyba generování:</b> pcb2gcode skončil s kódem 1 – obrys není uzavřený.</div></div></div>` : `
+    <div class="section"><h3><span class="n">4</span>Výsledek</h3>
+      <div class="warn">${ic("alert")}<span>Díra 2.00 mm bude frézována nástrojem End mill 0.8 mm (žádný vrták 2.0 mm není dostupný).</span></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th class="num">Průměr</th><th>Operace</th></tr></thead><tbody>
+        <tr><td><span class="tno">T1</span></td><td><b>V-bit 0.2 mm</b></td><td>V-bit 30°</td><td class="num">0.20 mm</td><td>izolace</td></tr>
+        <tr><td><span class="tno">T2</span></td><td><b>End mill 0.8 mm</b></td><td>End mill</td><td class="num">0.80 mm</td><td>frézované díry, obrys</td></tr>
+        <tr><td><span class="tno">T3</span></td><td><b>Drill 0.8 mm</b></td><td>Drill</td><td class="num">0.80 mm</td><td>vrtání (4×)</td></tr>
+        <tr><td><span class="tno">T4</span></td><td><b>Drill 1.0 mm</b></td><td>Drill</td><td class="num">1.00 mm</td><td>vrtání (2×)</td></tr></tbody></table></div>
+      <h3 style="margin:18px 0 6px;font-size:14px">Sekce programu</h3>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th class="num">Řádky</th></tr></thead><tbody>
+        <tr><td>Izolace (front)</td><td><span class="tno">T1</span></td><td class="num mono">1 – 7 640</td></tr>
+        <tr><td>Vrtání</td><td><span class="tno">T3</span> <span class="tno">T4</span></td><td class="num mono">7 641 – 7 702</td></tr>
+        <tr><td>Frézované díry</td><td><span class="tno">T2</span></td><td class="num mono">7 703 – 8 190</td></tr>
+        <tr><td>Obrys</td><td><span class="tno">T2</span></td><td class="num mono">8 191 – 18 734</td></tr></tbody></table></div>
+      <div class="previews">
+        <div class="prev">${pcbSvg("copper")}<div class="cap">Front Copper <span>vstup</span></div></div>
+        <div class="prev">${pcbSvg("iso")}<div class="cap">Izolace <span>T1</span></div></div>
+        <div class="prev">${pcbSvg("drill")}<div class="cap">Vrtání <span>T3, T4, T2</span></div></div>
+        <div class="prev">${pcbSvg("outline")}<div class="cap">Obrys <span>T2</span></div></div></div>
+      <details class="stderr"><summary>Výstup pcb2gcode (stderr)</summary><pre>Importing front side... DONE
+Processing input files... DONE
+Exporting G-code... DONE (18 734 lines)</pre></details>
+      <div class="downloads"><a class="btn" href="#">${ic("download")}Stáhnout G-code</a><a class="btn" href="#">${ic("file")}tools.json</a><a class="btn" href="#">${ic("zip")}ZIP celého jobu</a></div>
+    </div>` + send}`;
+}
+
+/* --------------------------- library --------------------------- */
+let editing = null;
+function renderLib() {
+  const f = (v, d = 2) => (v == null ? "<span style='color:var(--faint)'>–</span>" : typeof v === "number" ? v.toLocaleString("cs-CZ", { maximumFractionDigits: d }) : v);
+  $("lib").innerHTML = LIB.map((t, i) => `<tr class="${editing === i ? "editing" : ""}">
+    <td class="mono" style="font-size:12.5px">${t[0]}</td><td><b>${t[1]}</b></td>
+    <td><span class="typeic"><i style="background:${TYPE[t[2]][1]}"></i>${TYPE[t[2]][0]}${t[9] ? ` ${t[9]}°` : ""}</span></td>
+    <td class="num">${f(t[3])}</td><td class="num hide-sm">${f(t[4], 0)}</td><td class="num hide-sm">${f(t[5], 0)}</td><td class="num hide-sm">${f(t[6], 0)}</td><td class="num hide-sm">${f(t[7])}</td><td class="num hide-sm">${f(t[8])}</td>
+    <td><div class="rowact"><button class="btn sm ghost icon-btn" title="Upravit" data-edit="${i}">${ic("edit")}</button><button class="btn sm ghost icon-btn danger" title="Smazat">${ic("trash")}</button></div></td></tr>`).join("");
+  const roles = [["Izolace", "vbit-0.2-30"], ["Obrys", "endmill-0.8"], ["Frézované díry", "endmill-0.8"], ["Vrtání", "drill-0.8"]];
+  $("defaults").innerHTML = roles.map(([l, v]) => `<label class="f">${l} ${roleSel(v)}</label>`).join("");
+}
+$("lib").onclick = (e) => {
+  const b = e.target.closest("[data-edit]"); if (!b) return;
+  editing = +b.dataset.edit; const t = LIB[editing]; const F = $("tool-form").elements;
+  [F.id.value, F.name.value, F.type.value, F.d.value, F.rpm.value, F.feed.value, F.plunge.value, F.step.value, F.depth.value, F.angle.value] = t.map((v) => (v == null ? "" : v));
+  $("form-title").textContent = "Upravit nástroj " + t[0]; renderLib();
+};
+$("tool-cancel").onclick = () => { editing = null; $("tool-form").reset(); $("form-title").textContent = "Přidat nástroj"; $("tool-msg").textContent = ""; renderLib(); };
+$("tool-save").onclick = () => { $("tool-msg").textContent = "✓ Uloženo"; };
+$("btn-add-tool").onclick = () => $("tool-cancel").onclick();
+$("btn-defaults").onclick = () => { $("def-msg").textContent = "✓ Uloženo"; };
+
+renderJobs(); renderLib(); setState("run");
+</script>
+</body>
+</html>

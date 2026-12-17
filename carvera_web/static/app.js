@@ -138,6 +138,20 @@ function jobUrl(id, suffix = "") { return `/api/jobs/${encodeURIComponent(id)}${
 const USER_KEY = "cw.user";
 const USER_MAX = 40;
 const IDENT_MISSING_MSG = "Nejdřív vyplň své jméno.";
+// "Později" in the identity dialog: do not ask again on page load for this long (ST-07). Actions that
+// need the identity (job, upload, bug report) still ask via requireUser().
+const USER_LATER_KEY = "cw.user.later";
+const USER_LATER_MS = 7 * 24 * 3600 * 1000;
+function userPostponed() {
+  try {
+    const t = Number(localStorage.getItem(USER_LATER_KEY) || sessionStorage.getItem(USER_LATER_KEY) || 0);
+    return Number.isFinite(t) && t > 0 && Date.now() - t < USER_LATER_MS;
+  } catch (e) { return false; }
+}
+function rememberUserPostponed() {
+  const v = String(Date.now());
+  try { localStorage.setItem(USER_LATER_KEY, v); } catch (e) { try { sessionStorage.setItem(USER_LATER_KEY, v); } catch (e2) { /* this page only */ } }
+}
 function cleanUser(u) {
   if (!u || typeof u !== "object") return null;
   const name = String(u.name || "").trim(), team = String(u.team || "").trim();
@@ -303,6 +317,7 @@ function openUserDialog(forced = false) {
   $("user-name").focus();
 }
 function closeUserDialog(saved) {
+  if (!saved && !currentUser) rememberUserPostponed();
   $("user-dialog").close();
   userDlgForced = false;
   const w = userWaiters; userWaiters = [];
@@ -359,8 +374,11 @@ updateThemeUi();
 // ---------------------------------------------------------------- sound + notifications
 function updateSoundChip() {
   const on = !!(audioCtx && audioCtx.state === "running");
-  $("sound-chip").textContent = on ? "odemčen" : "zamčen";
+  $("sound-chip").textContent = on ? "zapnutý" : "vypnutý";
   $("sound-chip").className = "chip " + (on ? "idle" : "off");
+  $("sound-chip").title = on ? "Stránka smí pípat" : "Prohlížeč pustí zvuk až po klepnutí – klikni na Zapnout upozornění";
+  updateToolCardBeep();
+  if (typeof updateNotifyButton === "function") updateNotifyButton();
 }
 function ensureAudio() {
   if (!audioCtx) {
@@ -424,21 +442,29 @@ function hideBanner(...tags) {
 }
 $("banner-close").onclick = () => hideBanner();
 
+// ST-10: one action "Zapnout upozornění" = unlock the sound + ask for browser notifications (if possible here)
 function updateNotifyButton() {
-  let text, disabled = false, chip, chipCls;
-  if (!("Notification" in window)) { text = "Notifikace nepodporované"; disabled = true; chip = "nepodporováno"; chipCls = "off"; }
-  else if (!window.isSecureContext) { text = "Notifikace jen na localhost/HTTPS (zvuk + banner fungují)"; chip = "jen localhost/HTTPS"; chipCls = "tool"; }
+  let chip, chipCls, notifPossible = false, granted = false;
+  if (!("Notification" in window)) { chip = "tady nejdou"; chipCls = "off"; }
+  else if (!window.isSecureContext) { chip = "tady nejdou (jen localhost/HTTPS)"; chipCls = "off"; }
   else {
     const p = Notification.permission;
-    text = p === "granted" ? "Notifikace povoleny ✓" : "Povolit notifikace";
-    chip = p === "granted" ? "povoleno" : p === "denied" ? "zablokováno" : "nepovoleno";
-    chipCls = p === "granted" ? "idle" : p === "denied" ? "alarm" : "off";
+    notifPossible = true; granted = p === "granted";
+    chip = granted ? "povolené" : p === "denied" ? "zablokované v prohlížeči" : "nepovolené";
+    chipCls = granted ? "idle" : p === "denied" ? "alarm" : "off";
   }
+  const soundOn = !!(audioCtx && audioCtx.state === "running");
+  const allOn = soundOn && (granted || !notifPossible || Notification.permission === "denied");
+  const text = allOn ? "Upozornění zapnutá ✓" : "Zapnout upozornění";
+  const title = allOn
+    ? (granted ? "Zapnuto: zvuk + notifikace prohlížeče" : "Zapnuto: zvuk a banner (notifikace prohlížeče tady nejdou)")
+    : "Pípnutí a notifikace při výměně nástroje, alarmu a konci úlohy";
   document.querySelectorAll(".js-notify").forEach((btn) => {
     btn.querySelector(".lbl").textContent = text;
     btn.setAttribute("aria-label", text);
-    btn.title = text;
-    btn.disabled = disabled;
+    btn.title = title;
+    btn.disabled = false;
+    btn.classList.toggle("primary", !allOn && btn.id === "btn-notify");
   });
   $("notify-chip").textContent = chip;
   $("notify-chip").className = "chip " + chipCls;
@@ -449,7 +475,7 @@ async function onNotifyClick() {
     try { await Notification.requestPermission(); } catch (e) {}
   }
   updateNotifyButton();
-  logLine("Zvuk odemčen" + (("Notification" in window) ? `, notifikace: ${Notification.permission}` : ""), false, "info");
+  logLine("Upozornění: zvuk zapnutý" + (("Notification" in window && window.isSecureContext) ? `, notifikace: ${({ granted: "povolené", denied: "zablokované", default: "nepovolené" })[Notification.permission] || Notification.permission}` : ""), false, "info");
 }
 document.querySelectorAll(".js-notify").forEach((b) => { b.onclick = onNotifyClick; });
 document.querySelectorAll(".js-sound").forEach((b) => { b.onclick = () => { ensureAudio(); beep(SOUNDS.tool); }; });
@@ -516,7 +542,7 @@ function handleEvent(ev, opts = {}) {
   switch (ev.type) {
     case "tool_change":
       log(`Výměna nástroje: ${toolLabel(ev.tool, ev.name)}`, true, "tool");
-      if (!q) notify("Výměna nástroje", `Je potřeba vyměnit tool ${toolLabel(ev.tool, ev.name)} (proveď v Controlleru)`, "tool", { tag: "tool" });
+      if (!q) notify("Výměna nástroje", `Je potřeba vyměnit nástroj ${toolLabel(ev.tool, ev.name)} (proveď v Controlleru)`, "tool", { tag: "tool" });
       break;
     case "tool_change_done":
       hideBanner("tool");
@@ -525,16 +551,19 @@ function handleEvent(ev, opts = {}) {
       hideBanner("tool");
       log(`Výměna nástroje zrušena${ev.tool >= 0 ? ` (T${ev.tool})` : ""}`, true, "tool"); break;
     case "job_started":
+      titleNote = "";
       hideBanner("aborted", "stopped", "conn", "conn-lost", "alarm-cleared", "done", "upload");
       log(`Úloha spuštěna${fc}`, false, "run"); break;
     case "job_finished":
       log(`Úloha dokončena${fc}`, false, "idle");
       if (!q) notify("Úloha dokončena", file || "Úloha doběhla do konce", "done", { tag: "done" });
+      if (!q && document.hidden) titleNote = "✓ Hotovo";
       break;
     case "job_aborted":
       if (isUserStop(ev)) {
         log(`Úloha zastavena${fc}`, false, "off");
         if (!q) showBanner(`Úloha zastavena${fc}`, "info", "stopped");
+        if (!q && document.hidden) titleNote = "■ Zastaveno";
       } else {
         log(`Úloha přerušena${fc}${ev.line ? " (" + ev.line + ")" : ""}`, true);
         if (!q) alarmNotify("job_aborted", ev);
@@ -585,6 +614,7 @@ function handleEvent(ev, opts = {}) {
       refreshJobList();
       break;
     case "history_run_ended": {
+      refreshLastRun();
       // a run record was closed (or its result changed): the Historie page refreshes itself if it is shown
       const hp = window.CW_PAGES && window.CW_PAGES.historie;
       if (hp && typeof hp.onEvent === "function") hp.onEvent(ev);
@@ -626,7 +656,7 @@ function machineState(s) {
   // firmware reports Idle during G04 dwells / spindle spin-down inside a running job
   if (st === "Idle" && s.playing) return { key: "run", label: "Běží (prodleva)", raw: "Run (prodleva)" };
   const M = {
-    Idle: ["idle", "Připraveno"], Run: ["run", "Běží"], Tool: ["tool", "Čeká na výměnu toolu"],
+    Idle: ["idle", "Připraveno"], Run: ["run", "Běží"], Tool: ["tool", "Čeká na výměnu nástroje"],
     Alarm: ["alarm", "Alarm"], Hold: ["tool", "Pozastaveno"], Pause: ["tool", "Pozastaveno"],
     Home: ["run", "Homing"], Homing: ["run", "Homing"], Jog: ["run", "Jog"], Wait: ["tool", "Čeká"],
     Sleep: ["off", "Spánek"],
@@ -646,14 +676,62 @@ function libraryToolDesc(name) {
   if (!t) return "";
   return `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${t.angle_deg}°` : ""}, Ø ${t.diameter_mm} mm`;
 }
+// ---------------------------------------------------------------- last run (device tile while idle, ST-01)
+// The newest finished run from /api/history stays in the tile after the job ends (and after a reload)
+// until another file is selected, a new job starts or LAST_RUN_MAX_AGE_MS passes.
+const LAST_RUN_MAX_AGE_MS = 60 * 60 * 1000;
+const LAST_RUN_VIEW = {
+  completed: { st: "idle", ic: "check", ring: "Hotovo", head: () => "Dokončeno" },
+  aborted: { st: "tool", ic: "info", ring: "Zastaveno", head: (pct) => pct !== null ? `Zastaveno ve ${pct} %` : "Zastaveno" },
+  alarm: { st: "alarm", ic: "alert", ring: "Přerušeno", head: (pct) => pct !== null ? `Přerušeno alarmem ve ${pct} %` : "Přerušeno alarmem" },
+  disconnected: { st: "tool", ic: "plug", ring: "Neznámý", head: () => "Skončilo během výpadku USB – výsledek neznámý" },
+};
+let lastRun = null;      // newest finished run (public_run shape) or null
+let lastRunSeq = 0;
+let titleNote = "";      // "✓ Hotovo" / "■ Zastaveno" in the tab title until the tab is looked at
+document.addEventListener("visibilitychange", () => { if (!document.hidden && titleNote) { titleNote = ""; render(snap); } });
+let prevPlaying = false; // playing in the previous render (falling edge -> reload the last run)
+async function refreshLastRun() {
+  const seq = ++lastRunSeq;
+  let r;
+  try { r = await api("GET", "/api/history?limit=1"); } catch (e) { return; }
+  if (seq !== lastRunSeq) return;
+  const it = r && Array.isArray(r.items) ? r.items[0] : null;
+  lastRun = it && typeof it === "object" && LAST_RUN_VIEW[it.result] ? it : null;
+  render(snap);
+}
+function baseName(f) { return String(f || "").split("/").pop().trim(); }
+// what to show for the last run in this snapshot, or null (running job / other file / too old / unknown)
+function lastRunInfo(s, ms) {
+  const r = lastRun;
+  if (!r || offline || !s.connected || s.playing || ms.key !== "idle") return null;
+  const view = LAST_RUN_VIEW[r.result];
+  if (!view) return null;
+  const endMs = Date.parse(r.ended_at || "");
+  if (Number.isFinite(endMs) && Date.now() - endMs > LAST_RUN_MAX_AGE_MS) return null;
+  if (s.file && r.file && baseName(s.file) !== baseName(r.file)) return null; // the user picked another file
+  let pct = typeof r.progress_pct === "number" && Number.isFinite(r.progress_pct) ? Math.max(0, Math.min(100, Math.round(r.progress_pct))) : null;
+  if (r.result === "completed") pct = 100;
+  const when = r.ended_at ? fmtWhen(r.ended_at) : "";
+  const sub = [
+    typeof r.duration_s === "number" && r.duration_s > 0 ? `trvalo ${fmtTime(r.duration_s)}` : "",
+    personLabel(r.operator),
+    r.job_name || "",
+  ].filter(Boolean).join(" · ");
+  return { view, pct, head: view.head(pct) + (when ? ` ${when}` : ""), sub, run: r };
+}
 function renderRingCenter(s, ms, pct) {
   const c = $("ring-center");
   let kids, aria;
   if (offline) {
     kids = [icon("plug", "i"), el("div", { class: "lab", text: "Stav neznámý" })];
     aria = "Stav neznámý – spojení s webem ztraceno";
+  } else if (s.lastRunInfo) {
+    const lr = s.lastRunInfo;
+    kids = [icon(lr.view.ic, "i"), el("div", { class: "lab", text: lr.view.ring })];
+    aria = `Poslední běh: ${lr.head}`;
   } else if (s.playing) {
-    const lab = ms.key === "alarm" ? "přerušeno" : (ms.key === "tool" || ms.raw === "Hold" || ms.raw === "Pause") ? "pozastaveno" : "hotovo";
+    const lab = ms.key === "alarm" ? "přerušeno" : (ms.key === "tool" || ms.raw === "Hold" || ms.raw === "Pause") ? "pozastaveno" : "dokončeno";
     kids = [el("div", { class: "pct" }, String(pct), el("small", { text: "%" })), el("div", { class: "lab", text: lab })];
     aria = `Průběh ${pct} %, ${lab}`;
   } else {
@@ -664,6 +742,64 @@ function renderRingCenter(s, ms, pct) {
   }
   c.replaceChildren(...kids);
   c.setAttribute("aria-label", aria);
+}
+// ---------------------------------------------------------------- tool change card (ST-04: information only)
+const TYPE_CZ = { vbit: "V-bit", endmill: "fréza", drill: "vrták" };
+// library tool for a machine tool slot: by name (as the G-code header names it), else by T number
+function libraryToolFor(n, name) {
+  const byName = libraryTool(toolName(n, name));
+  if (byName) return byName;
+  if (!library || !Array.isArray(library.tools) || !(n >= 0)) return null;
+  return library.tools.find((t) => t.number === n) || null;
+}
+function toolCzDesc(t) {
+  if (!t) return "";
+  const type = TYPE_CZ[t.type] || t.type || "";
+  const cap = type ? type[0].toUpperCase() + type.slice(1) : "";
+  return [cap + (t.angle_deg ? ` ${t.angle_deg}°` : ""), typeof t.diameter_mm === "number" ? `Ø ${String(t.diameter_mm).replace(".", ",")} mm` : ""]
+    .filter(Boolean).join(", ");
+}
+let toolCardKey = "";
+function toolCardParts() {
+  const card = $("tool-card");
+  if (!card.dataset.init) {
+    card.dataset.init = "1";
+    const h3 = card.querySelector("h3");
+    if (h3 && h3.firstChild && h3.firstChild.nodeType === Node.TEXT_NODE) h3.firstChild.textContent = "Vyměň nástroj ";
+    if (h3) h3.after(el("div", { class: "tc-desc hidden", id: "tool-card-desc" }));
+    const meta = card.querySelector(".meta");
+    const spans = meta ? meta.querySelectorAll(":scope > span") : [];
+    if (spans.length) spans[spans.length - 1].id = "tool-card-beep";
+  }
+  return { steps: card.querySelector(".attn-body > p"), desc: $("tool-card-desc"), beep: $("tool-card-beep") };
+}
+function updateToolCardBeep() {
+  const b = $("tool-card-beep");
+  if (!b) return;
+  const on = !!(audioCtx && audioCtx.state === "running");
+  if (on) b.replaceChildren("Pípnutí každých 30 s");
+  else b.replaceChildren(el("button", { type: "button", class: "btn sm ghost tc-beep-btn", onclick: () => { ensureAudio(); beep(SOUNDS.tool); } },
+    icon("sound"), "Zapnout pípání"));
+}
+function renderToolCard(s) {
+  const parts = toolCardParts();
+  const tgt = libraryToolFor(s.target_tool, s.target_tool_name);
+  const cur = typeof s.tool === "number" && s.tool >= 0 ? `T${s.tool}` : "";
+  const key = JSON.stringify([s.target_tool, s.target_tool_name, s.tool, !!s.has_atc, tgt ? [tgt.type, tgt.diameter_mm, tgt.angle_deg] : null]);
+  if (key !== toolCardKey) {
+    toolCardKey = key;
+    const desc = toolCzDesc(tgt);
+    parts.desc.textContent = desc;
+    parts.desc.classList.toggle("hidden", !desc);
+    const tn = s.target_tool >= 0 ? `T${s.target_tool}` : "nový nástroj";
+    const steps = s.has_atc
+      ? [`Připrav ${tn} podle pokynů v Controlleru.`, "V Controlleru potvrď výměnu nástroje.", "Stroj nástroj změří a pokračuje."]
+      : [cur ? `Vyjmi ${cur} a do kleštiny vlož ${tn}.` : `Do kleštiny vlož ${tn}.`,
+        "V Controlleru u stroje potvrď výměnu nástroje.", "Stroj změří délku nástroje a pokračuje sám."];
+    parts.steps.replaceChildren(el("ol", { class: "tc-steps" }, ...steps.map((t) => el("li", { text: t }))),
+      el("span", { class: "tc-note", text: "Web stroj neovládá – vše potvrzuješ v Controlleru." }));
+  }
+  updateToolCardBeep();
 }
 function stopBeeps() {
   if (toolBeepTimer) { clearInterval(toolBeepTimer); toolBeepTimer = null; }
@@ -717,9 +853,20 @@ function render(s) {
 
   renderOperator(s);
 
-  // progress ring + remaining time
-  $("ring").setAttribute("stroke-dashoffset", String(RING_C * (1 - (s.playing ? pct : 0) / 100)));
-  renderRingCenter(s, ms, pct);
+  // progress ring + remaining time (while idle: the last finished run, ST-01)
+  const lr = lastRunInfo(s, ms);
+  if (prevPlaying && !s.playing && !offline) setTimeout(refreshLastRun, 1500); // job just ended
+  if (s.playing) lastRun = null; // a new job: the old result is history
+  prevPlaying = !!s.playing && !offline;
+  const ringPct = s.playing ? pct : (lr && lr.pct !== null ? lr.pct : 0);
+  $("ring").setAttribute("stroke-dashoffset", String(RING_C * (1 - ringPct / 100)));
+  const ringbox = $("ring").closest(".ringbox");
+  if (ringbox) {
+    ringbox.classList.remove(...ST_KEYS);
+    if (lr) ringbox.classList.add("st-" + lr.view.st);
+  }
+  $("device").classList.toggle("lastrun", !!lr);
+  renderRingCenter(Object.assign({}, s, { lastRunInfo: lr }), ms, pct);
   const rem = $("remaining"), lab = $("remain-lab");
   rem.classList.remove("text");
   if (offline) {
@@ -734,9 +881,14 @@ function render(s) {
   } else if (s.playing) {
     lab.textContent = "Zbývá (odhad)";
     if (p.remaining) {
-      const eta = ms.key === "tool" ? "pozastaveno" : `hotovo ≈ ${fmtEta(p.remaining)}`;
+      const eta = ms.key === "tool" ? "pozastaveno" : `konec ≈ ${fmtEta(p.remaining)}`;
       rem.replaceChildren(fmtTime(p.remaining), el("span", { class: "eta", text: eta }));
     } else rem.textContent = "–";
+  } else if (lr) {
+    lab.textContent = "Poslední běh";
+    rem.replaceChildren(el("span", { class: "lr-head lr-" + lr.view.st, text: lr.head }),
+      ...(lr.sub ? [el("span", { class: "lr-sub", text: lr.sub })] : []));
+    rem.classList.add("text");
   } else if (ms.key === "idle") {
     lab.textContent = s.file ? "Vybraný soubor" : "Úloha";
     rem.textContent = s.file ? "Připraveno ke spuštění" : "Žádný soubor nevybrán"; rem.classList.add("text");
@@ -744,7 +896,7 @@ function render(s) {
     lab.textContent = "Stav";
     rem.textContent = ms.label; rem.classList.add("text");
   }
-  $("file").textContent = s.file || "–";
+  $("file").textContent = s.file || (lr && lr.run.file) || "–";
   $("elapsed").textContent = fmtTime(p.seconds);
   $("lines").textContent = (p.lines === null || p.lines === undefined || p.lines < 0) ? "–" : p.lines;
   $("rpm").textContent = Math.round(s.spindle_rpm || 0).toLocaleString(LOCALE);
@@ -784,6 +936,7 @@ function render(s) {
     else if (toolSince === null) toolSince = Date.now();
     $("tool-card-text").textContent = toolLabel(s.target_tool, s.target_tool_name);
     $("tool-card-current").textContent = toolLabel(s.tool, s.tool_name);
+    renderToolCard(s);
     if (live && !toolBeepTimer) toolBeepTimer = setInterval(() => beep(SOUNDS.tool), 30000);
   } else toolSince = null;
   if ((!inTool || !live) && toolBeepTimer) { clearInterval(toolBeepTimer); toolBeepTimer = null; }
@@ -805,7 +958,7 @@ function render(s) {
   if (offline) document.title = "⚠ Web nedostupný – Carvera";
   else if (inAlarm) document.title = "⚠ ALARM – Carvera";
   else if (inTool) document.title = `⚠ Vyměň T${s.target_tool} – Carvera`;
-  else document.title = s.playing ? `${p.percent || 0} % – Carvera` : "Carvera Hub";
+  else document.title = s.playing ? `${p.percent || 0} % – Carvera` : (titleNote ? `${titleNote} – Carvera` : "Carvera Hub");
 
   // banners that describe a machine state disappear once the state is gone
   // (guard: the event can arrive a moment before the matching state)
@@ -958,6 +1111,9 @@ function pageCtx() {
       return () => stateSubscribers.delete(fn);
     },
     navigate(hash) { location.hash = String(hash || "").replace(/^#?/, "#"); },
+    // open Nástroje with the edit form of tool `id` (or "add" when id is null) pre-filled with `values`
+    // ({diameter_mm, depth_mm, angle_deg, type …}); nothing is saved – "Uložit" stays with the user (LH-08)
+    editLibraryTool(id, values, source) { return openToolEditor(id, values, source); },
   };
 }
 function notifyStateSubscribers(s) {
@@ -1288,6 +1444,7 @@ function renderJob(resetForm = false) {
   renderJobWho(j);
   const corrupt = j.status === "corrupt";
   $("btn-rename").classList.toggle("hidden", corrupt);
+  renderJobNameAuto(j);
   renderCloneInfo(j);
   for (const id of ["btn-repeat", "btn-repeat-edit"]) {
     $(id).classList.toggle("hidden", corrupt);
@@ -1581,13 +1738,26 @@ async function finishNameDialog(save) {
     showBanner("Přejmenování: " + e.message, "alarm", "rename");
   }
 }
-// after an upload into a job with a placeholder name: offer the name derived from the file once
+// after an upload into a job with a placeholder name (JQ-07): no modal any more – the name derived from
+// the files is used as is and the job header says so next to the rename pencil (renderJobNameAuto).
 function maybeSuggestName(id) {
-  const j = currentJob;
-  if (!j || j.id !== id || id !== selectedJobId || !j.name_auto || namePrompted.has(id)) return;
-  if (document.querySelector("dialog[open]")) return;
-  namePrompted.add(id);
-  openNameDialog(j, "suggest");
+  if (currentJob && currentJob.id === id) renderJobNameAuto(currentJob);
+}
+function renderJobNameAuto(j) {
+  const title = $("btn-rename") && $("btn-rename").parentElement;
+  if (!title) return;
+  let hint = $("job-name-auto");
+  if (!hint) {
+    hint = el("div", { class: "hint dh-name-auto hidden", id: "job-name-auto" });
+    title.after(hint);
+  }
+  // name_auto is true from creation ("Deska") – the hint only makes sense once files gave the name
+  const show = !!(j && j.name_auto && j.status !== "corrupt" && jbHasInputs(j));
+  hint.classList.toggle("hidden", !show);
+  if (show) {
+    hint.replaceChildren(j.type === "pcb" ? "Pojmenováno podle souborů z KiCadu · " : "Pojmenováno podle nahraného souboru · ",
+      el("button", { type: "button", class: "linkbtn", onclick: () => openNameDialog(j, "rename") }, "Přejmenovat"));
+  }
 }
 $("name-input").addEventListener("input", () => { updateNamePreview(); setMsg("name-msg", ""); });
 $("name-form").onsubmit = (e) => { e.preventDefault(); finishNameDialog(true); };
@@ -1626,6 +1796,13 @@ let libHasNumber = false; // backend sends tools[].number (T number used in the 
 // Server messages may still be English with internal field names -> Czech.
 function translateLibError(msg) {
   let m = String(msg || "");
+  // "Tool 'vbit-0.2' is the default for ['isolation']; change the defaults first" (pcbcam ToolLibrary.remove)
+  const dm = /^Tool ['"]?([^'"\s]+)['"]? is the default for \[([^\]]*)\]; change the defaults first\.?$/.exec(m.trim());
+  if (dm) {
+    const roles = dm[2].split(",").map((r) => r.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean)
+      .map((r) => ROLE_LABELS[r] || r);
+    return `${toolLibLabel(dm[1])} je výchozí pro ${roles.join(", ") || "některou roli"} – nejdřív v kartě „Výchozí nástroje rolí“ níže vyber jiný výchozí nástroj a ulož ho.`;
+  }
   const RULES = [
     [/^Tool ('[^']*'|"[^"]*"|\?): /, "Nástroj $1: "],
     [/Invalid tool id (\S+) \(use lowercase letters, digits, '\.', '_', '-'\)/, "Neplatné ID $1 (jen malá písmena, číslice, '.', '_', '-')"],
@@ -1656,6 +1833,12 @@ function translateLibError(msg) {
   return m;
 }
 
+// "T1 V-bit 0.2 mm" for a tool id (falls back to the id)
+function toolLibLabel(id) {
+  const t = library && Array.isArray(library.tools) ? library.tools.find((x) => x.id === id) : null;
+  if (!t) return `Nástroj ${id}`;
+  return `${Number.isInteger(t.number) ? `T${t.number} ` : ""}${t.name || id}`;
+}
 async function loadLibrary() {
   try { library = await api("GET", "/api/library"); } catch (e) { showBanner("Knihovna nástrojů: " + e.message, "alarm", "library"); return; }
   hideBanner("library");
@@ -1677,15 +1860,15 @@ function renderLibrary() {
   $("lib-table").replaceChildren(...library.tools.map((t) => {
     const roles = Object.entries(defaults).filter(([, id]) => id === t.id).map(([r]) => r);
     return el("tr", { class: editingTool === t.id ? "editing" : "", "data-id": t.id },
-      ...(libHasNumber ? [el("td", {}, Number.isInteger(t.number) ? el("span", { class: "tno", text: `T${t.number}` }) : el("span", { class: "muted-dash", text: "–" }))] : []),
+      ...(libHasNumber ? [el("td", { class: "c-tno" }, Number.isInteger(t.number) ? el("span", { class: "tno", text: `T${t.number}` }) : el("span", { class: "muted-dash", text: "–" }))] : []),
       el("td", { class: "mono id", text: t.id }),
       el("td", { class: "nm" }, el("b", { text: t.name }),
         ...(roles.length ? [el("div", { class: "rolechips", title: "výchozí pro role" },
           ...roles.map((r) => el("span", { class: "chip plain info", text: ROLE_LABELS[r] || r })))] : [])),
-      el("td", {}, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${t.angle_deg}°` : ""}`)),
-      cell(t.diameter_mm), cell(t.spindle_rpm, "num hide-sm"), cell(t.feed_mm_min, "num hide-sm"),
-      cell(t.plunge_mm_min, "num hide-sm hide-md"), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm"),
-      el("td", {}, el("div", { class: "rowact" },
+      el("td", { class: "c-type" }, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${t.angle_deg}°` : ""}`)),
+      cell(t.diameter_mm, "num c-meta c-dia"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm"), cell(t.feed_mm_min, "num hide-sm c-meta c-feed"),
+      cell(t.plunge_mm_min, "num hide-sm hide-md"), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm c-meta c-depth"),
+      el("td", { class: "c-act" }, el("div", { class: "rowact" },
         el("button", { type: "button", class: "btn sm ghost icon-btn", title: "Upravit", "aria-label": `Upravit nástroj ${t.name}`, onclick: () => editTool(t) }, icon("edit")),
         el("button", { type: "button", class: "btn sm ghost icon-btn danger", title: "Smazat", "aria-label": `Smazat nástroj ${t.name}`, onclick: () => removeTool(t) }, icon("trash")))));
   }));
@@ -1697,6 +1880,7 @@ function markEditingRow() {
 }
 function editTool(t) {
   editingTool = t.id;
+  clearPrefill();
   const f = $("tool-form");
   for (const inp of f.elements) if (inp.name) inp.value = t[inp.name] ?? "";
   f.elements.id.disabled = true;
@@ -1706,8 +1890,47 @@ function editTool(t) {
   f.scrollIntoView({ behavior: "smooth", block: "nearest" });
   f.elements.name.focus({ preventScroll: true });
 }
+function clearPrefill() {
+  document.querySelectorAll("#tool-form .prefill").forEach((n) => n.classList.remove("prefill"));
+}
+// Nástroje -> edit (or add) form filled with values from another page (Kalkulačka V-bitu). Not saved.
+async function openToolEditor(id, values, source = "Kalkulačky V-bitu") {
+  showView("library");
+  await loadLibrary();
+  const f = $("tool-form");
+  const t = id && library && Array.isArray(library.tools) ? library.tools.find((x) => x.id === id) : null;
+  if (t) editTool(t);
+  else {
+    $("btn-add-tool").onclick();
+    if (values && values.type) f.elements.type.value = values.type;
+  }
+  clearPrefill();
+  const changed = [];
+  for (const [k, v] of Object.entries(values || {})) {
+    const inp = f.elements[k];
+    if (!inp || inp.disabled || v === null || v === undefined || k === "id" || k === "number") continue;
+    const nv = String(v);
+    if (String(inp.value).replace(",", ".") !== nv) {
+      inp.value = nv;
+      const lab = inp.closest("label");
+      (lab || inp).classList.add("prefill");
+      changed.push(FIELD_LABELS[k] || k);
+    }
+  }
+  if (!t) {
+    // new tool: suggest an id / name the user can still change
+    if (!f.elements.id.value && values && values.suggest_id && !(library.tools || []).some((x) => x.id === values.suggest_id)) f.elements.id.value = values.suggest_id;
+    if (!f.elements.name.value && values && values.suggest_name) f.elements.name.value = values.suggest_name;
+  }
+  setMsg("tool-form-msg", changed.length
+    ? `Předvyplněno z ${source}: ${changed.join(", ")}. Zkontroluj a klikni na Uložit – zatím nic není uložené.`
+    : `Hodnoty z ${source} už ve formuláři jsou – není co měnit.`);
+  f.scrollIntoView({ behavior: "smooth", block: "start" });
+  (t ? $("tool-save") : f.elements.id).focus({ preventScroll: true });
+}
 function resetToolForm() {
   editingTool = null;
+  clearPrefill();
   const f = $("tool-form");
   f.reset(); f.elements.id.disabled = false;
   $("tool-form-title").textContent = "Přidat nástroj";
@@ -1756,13 +1979,18 @@ $("tool-form").onsubmit = async (e) => {
 };
 async function removeTool(t) {
   if (!confirm(`Smazat nástroj ${t.name} (${t.id}) z knihovny?`)) return;
-  try { library = await api("DELETE", `/api/library/tools/${encodeURIComponent(t.id)}`, {}); hideBanner("library"); renderLibrary(); }
-  catch (e) { showBanner("Smazání nástroje: " + translateLibError(e.message), "alarm", "library"); loadLibrary(); }
+  try { library = await api("DELETE", `/api/library/tools/${encodeURIComponent(t.id)}`, {}); hideBanner("library", "library-del"); renderLibrary(); }
+  catch (e) {
+    // own tag: the reload below hides only "library" (load errors), this message must stay visible
+    showBanner("Nástroj nejde smazat: " + translateLibError(e.message), "alarm", "library-del");
+    $("banner").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    loadLibrary();
+  }
 }
 $("btn-save-defaults").onclick = async () => {
   const d = {};
   document.querySelectorAll("[data-default-role]").forEach((s) => { d[s.dataset.defaultRole] = s.value || null; });
-  try { library = await api("PUT", "/api/library/defaults", d); renderLibrary(); setMsg("defaults-msg", "✓ Uloženo", "ok"); }
+  try { library = await api("PUT", "/api/library/defaults", d); hideBanner("library-del"); renderLibrary(); setMsg("defaults-msg", "✓ Uloženo", "ok"); }
   catch (e) { setMsg("defaults-msg", "✗ " + translateLibError(e.message), "err"); loadLibrary(); }
 };
 
@@ -2191,9 +2419,9 @@ function onFeedbackEvent(ev) {
 
 // ---------------------------------------------------------------- fake scenarios (dev only)
 const SCENARIO_LABELS = {
-  start: "Spustit vybraný soubor (výměna toolu ve 40 %)",
+  start: "Spustit vybraný soubor (výměna nástroje ve 40 %)",
   job: "Spustit úlohu",
-  tool_done: "Potvrdit výměnu toolu",
+  tool_done: "Potvrdit výměnu nástroje",
   alarm: "Úloha s alarmem ve 30 %",
   clear_alarm: "Zrušit alarm",
   stop: "Zastavit úlohu (Stop)",
@@ -2272,6 +2500,7 @@ connect();
 updateUserChip();
 refreshFbMini();
 loadInfo();
+refreshLastRun();
 function route() {
   const h = location.hash.slice(1);
   if (h.startsWith("jobs/")) {
@@ -2297,7 +2526,14 @@ route();
 if (!jobsCache.length) refreshJobList();
 if (!library) loadLibrary();
 // first visit: ask who this is (not a login; can be postponed)
-if (!currentUser) setTimeout(() => { if (!currentUser && !document.querySelector("dialog[open]")) openUserDialog(false); }, 300);
+// – not after "Později" (ST-07) and not over a tool change / alarm the visitor came to look at
+if (!currentUser && !userPostponed()) {
+  setTimeout(() => {
+    if (currentUser || userPostponed() || document.querySelector("dialog[open]")) return;
+    if (snap && (snap.state === "Tool" || snap.state === "Alarm")) return;
+    openUserDialog(false);
+  }, 300);
+}
 setInterval(() => {
   if (document.hidden || offline) return;
   if (!$("view-chyby").classList.contains("hidden")) { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId, { quiet: true }); }
