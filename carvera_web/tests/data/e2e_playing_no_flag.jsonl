@@ -1,0 +1,21 @@
+{"t": 0.0, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 0, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 1.0, "line": "Playing /sd/gcodes/missing.nc"}
+{"t": 20.0, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 0, "tool": 2, "target_tool": 2, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 25.0, "line": "Playing /sd/gcodes/b.nc"}
+{"t": 25.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 0, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 26.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 6, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 27.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 13, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 28.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 20, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 29.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 27, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 30.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 33, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 31.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 40, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 32.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 47, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 33.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 54, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 34.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 60, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 35.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 67, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 36.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 74, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 37.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 81, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 38.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 87, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 39.2, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 94, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 40.0, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 100, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 40.3, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 100, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}

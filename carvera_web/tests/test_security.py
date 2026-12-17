@@ -177,3 +177,63 @@ def test_startup_warning_only_for_non_loopback():
 
     assert startup_warning("127.0.0.1") is None and startup_warning("localhost") is None
     assert "PŘIHLÁŠENÍ" in startup_warning("0.0.0.0")
+
+
+@BOTH
+def test_csrf_endpoint_same_origin_get_only(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            r = await env.client.get("/api/csrf")
+            assert r.status == 200 and (await r.json()) == {"token": env.sec.csrf_token}
+            assert r.headers["Cache-Control"] == "no-store"
+            for h in ({"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Origin": env.origin}):
+                assert (await env.client.get("/api/csrf", headers=h)).status == 200
+            # cross-site fetch metadata / foreign Origin -> 403 (token never leaves for another site)
+            for h in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+                      {"Origin": "http://evil.example"}):
+                r = await env.client.get("/api/csrf", headers=h)
+                assert r.status == 403 and "token" not in (await r.json())
+            # DNS rebinding: foreign Host
+            r = await env.client.get("/api/csrf", headers={"Host": "evil.example:%d" % env.port})
+            assert r.status == 403
+            # not a state-changing endpoint
+            r = await env.client.post("/api/csrf", data="{}", headers=env.headers())
+            assert r.status == 405
+
+    run(main())
+
+
+@BOTH
+def test_unexpected_error_is_json_and_still_behind_security(tmp_path, fake, monkeypatch):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            monkeypatch.setattr(env.store, "create", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+            r = await _post_create(env, env.headers(Origin="http://evil.example"))
+            assert r.status == 403  # middleware runs before the handler
+            r = await _post_create(env, env.headers())
+            assert r.status == 500 and (await r.json())["error"] == "internal"
+
+    run(main())
+
+
+@BOTH
+def test_rename_and_auto_name_create_behind_security(tmp_path, fake):
+    """Job name dialog uses POST /api/jobs (auto_name) and POST /api/jobs/{id}/rename: both JSON + CSRF."""
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            job = await env.call("POST", "/api/jobs", {"name": "Deska", "type": "pcb", "auto_name": True}, expect=201)
+            path = "/api/jobs/%s/rename" % job["id"]
+            body = json.dumps({"name": "evil"})
+            h = env.headers()
+            del h["X-CSRF-Token"]
+            assert (await env.client.post(path, data=body, headers=h)).status == 403
+            assert (await env.client.post(path, data=body, headers=env.headers(Origin="http://evil.example"))).status == 403
+            assert (await env.client.post(path, data=body, headers=env.headers(**{"Content-Type": "text/plain"}))).status == 415
+            h = env.headers()
+            del h["X-CSRF-Token"]
+            r = await env.client.post("/api/jobs", data=json.dumps({"name": "x", "type": "pcb", "auto_name": True}), headers=h)
+            assert r.status == 403
+            assert env.store.get(job["id"])["name"] == "Deska"
+
+    run(main())

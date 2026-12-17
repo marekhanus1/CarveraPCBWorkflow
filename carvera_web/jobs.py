@@ -5,20 +5,21 @@ Layout of one job (`<jobs_root>/<job_id>/`):
     meta.json       name, created, type (pcb|gcode), status, inputs, selection, result, uploads
     input/          uploaded inputs (front.gbr, outline.gbr, drill.drl, or the G-code file)
     out/            pcbcam job directory (merged.nc, tools.json, *.svg, pcb2gcode.cfg, job.json)
-    sd/             copies with the time-stamped SD card names that were sent to the machine (history)
+    sd/             (legacy only) full copies of sent files; new sends keep just name/size/sha256 in meta
 
 The file actually handed to the Controller lives OUTSIDE the job dir, in `<jobs_root>/.staging/`:
 the Controller's upload thread re-reads it by path after the transfer, so it must survive a job
 delete. A staged file is removed when the Controller confirms the upload (or reports it finished
 without confirmation while idle); leftovers older than STAGING_MAX_AGE are swept.
 
-Thread safety: every public JobStore method holds one RLock while touching meta.json;
-PCB generation runs outside the lock in a worker thread (status "generating").
+Thread safety: every public JobStore method holds one RLock while touching meta.json; slow I/O
+(copies, hashing, rmtree, parsing, ZIP) runs outside it, in worker threads (the server uses
+run_in_executor). PCB generation runs outside the lock in a worker thread (status "generating").
 """
 
 from __future__ import annotations
 
-import io
+import hashlib
 import json
 import logging
 import os
@@ -96,9 +97,13 @@ def _atomic_write_json(path: Path, data) -> None:
 
 
 # --------------------------------------------------------------------- G-code header tools
-_FC_RE = re.compile(r"^[;(]\s*@FC\|TOOL\|(.*?)\)?\s*$")
-_MKR_RE = re.compile(r"^;@MKR\|TOOL\|(.*)$")
-_FUSION_RE = re.compile(r"^\(\s*T(\d+)\s+D=([\d.]+)(.*)\)\s*$", re.I)
+# No backtracking-prone regexes here: the header comes from an uploaded file and is parsed on a
+# worker thread, but a pathological line must still never take more than linear time.
+_FC_PREFIX = "@FC|TOOL|"
+_MKR_PREFIX = ";@MKR|TOOL|"
+_FUSION_RE = re.compile(r"^\(\s*T(\d+)\s+D=([\d.]+)(.*)\)$", re.I)  # applied to rstripped, length-capped lines
+MAX_HEADER_LINE = 1000  # chars; longer lines are skipped (a CAM header line is short)
+MAX_HEADER_BYTES = 512 * 1024  # never read more than this from the file start
 
 
 def _kv(payload: str) -> dict:
@@ -110,30 +115,61 @@ def _kv(payload: str) -> dict:
     return out
 
 
+def _fc_payload(s: str) -> str | None:
+    """`(@FC|TOOL|k=v|…)` or `;@FC|TOOL|k=v|…` -> 'k=v|…' (one trailing ')' removed)."""
+    if not s or s[0] not in ";(":
+        return None
+    body = s[1:].lstrip()
+    if not body.startswith(_FC_PREFIX):
+        return None
+    body = body[len(_FC_PREFIX):].rstrip()
+    return body[:-1] if body.endswith(")") else body
+
+
+def _header_lines(path, max_lines: int):
+    """First `max_lines` lines (decoded), skipping over-long lines, reading at most MAX_HEADER_BYTES."""
+    total = 0
+    with open(path, "rb") as f:
+        for _ in range(max_lines):
+            raw = f.readline(MAX_HEADER_LINE + 1)
+            if not raw:
+                return
+            total += len(raw)
+            if len(raw) > MAX_HEADER_LINE and not raw.endswith(b"\n"):
+                while total <= MAX_HEADER_BYTES:  # skip the rest of the over-long line
+                    chunk = f.readline(64 * 1024)
+                    total += len(chunk)
+                    if not chunk or chunk.endswith(b"\n"):
+                        break
+            else:
+                yield raw.decode("utf-8", "replace")
+            if total > MAX_HEADER_BYTES:
+                return
+
+
 def parse_gcode_tools(path, max_lines: int = 400) -> list[dict]:
     """Tool table from a CAM header: FreeCAD Makera `(@FC|TOOL|…)`, Makera Studio `;@MKR|TOOL|…`
     or Fusion 360 style `(T1 D=6. CR=0. - ZMIN=-3. - flat end mill)`. Only the first lines are read."""
     tools: dict[int, dict] = {}
-    with open(path, errors="replace") as f:
-        for i, line in enumerate(f):
-            if i >= max_lines:
-                break
-            s = line.strip()
-            m = _FC_RE.match(s) or _MKR_RE.match(s)
-            if m:
-                kv = _kv(m.group(1))
-                try:
-                    n = int(float(kv.get("number", "")))
-                except ValueError:
-                    continue
-                tools.setdefault(n, {"number": n, "name": kv.get("name", ""), "type": kv.get("type", ""),
-                                     "diameter": _float(kv.get("diameter"))})
+    for line in _header_lines(path, max_lines):
+        s = line.strip()
+        payload = _fc_payload(s)
+        if payload is None and s.startswith(_MKR_PREFIX):
+            payload = s[len(_MKR_PREFIX):]
+        if payload is not None:
+            kv = _kv(payload)
+            try:
+                n = int(float(kv.get("number", "")))
+            except (ValueError, OverflowError):
                 continue
-            m = _FUSION_RE.match(s)
-            if m:
-                n = int(m.group(1))
-                desc = m.group(3).split(" - ")[-1].strip(" -") if " - " in m.group(3) else ""
-                tools.setdefault(n, {"number": n, "name": desc, "type": "", "diameter": _float(m.group(2))})
+            tools.setdefault(n, {"number": n, "name": kv.get("name", ""), "type": kv.get("type", ""),
+                                 "diameter": _float(kv.get("diameter"))})
+            continue
+        m = _FUSION_RE.match(s)
+        if m:
+            n = int(m.group(1))
+            desc = m.group(3).split(" - ")[-1].strip(" -") if " - " in m.group(3) else ""
+            tools.setdefault(n, {"number": n, "name": desc, "type": "", "diameter": _float(m.group(2))})
     return [tools[n] for n in sorted(tools)]
 
 
@@ -175,10 +211,12 @@ class LibraryService:
             try:
                 lib = self._load()
                 fn(lib)
-                lib.save()
+                lib.save()  # ToolLibrary.validate(): ids, numbers, names, roles …
+            except core.ActionError:
+                raise
             except ToolLibraryError as e:
                 raise core.ActionError("invalid_tool", str(e), 400) from None
-            except (TypeError, ValueError) as e:
+            except (TypeError, ValueError, KeyError) as e:
                 raise core.ActionError("invalid_tool", str(e), 400) from None
         return self.as_dict()
 
@@ -187,66 +225,129 @@ class LibraryService:
 
     def update(self, tool_id: str, data: dict) -> dict:
         data = _clean_tool(data)
+        if "id" in data and data["id"] != tool_id:
+            raise core.ActionError("invalid_tool", "ID nástroje nelze změnit (smaž a přidej nový).", 400)
         data.pop("id", None)
         # explicit None / "" clears an optional field
-        return self._mutate(lambda lib: _replace_tool(lib, tool_id, data))
+        return self._mutate(lambda lib: lib.update(tool_id, **data))
 
     def remove(self, tool_id: str) -> dict:
         return self._mutate(lambda lib: lib.remove(tool_id))
 
     def set_defaults(self, defaults: dict) -> dict:
+        if not isinstance(defaults, dict):
+            raise core.ActionError("invalid_defaults", "Výchozí nástroje: {role: id}.", 400)
+
         def apply(lib):
             for role, tool_id in defaults.items():
+                if tool_id is not None and not isinstance(tool_id, str):
+                    raise ToolLibraryError("ID nástroje musí být text.")
                 lib.set_default(role, tool_id or None)
 
         return self._mutate(apply)
 
 
-_TOOL_FIELDS = ("id", "name", "type", "diameter_mm", "spindle_rpm", "feed_mm_min", "plunge_mm_min",
-                "stepdown_mm", "depth_mm", "angle_deg", "notes")
+_NUMERIC_FIELDS = ("diameter_mm", "spindle_rpm", "feed_mm_min", "plunge_mm_min", "stepdown_mm", "depth_mm",
+                   "angle_deg")
+
+
+def _tool_fields() -> tuple:
+    """Fields the pcbcam Tool knows (incl. `number`, the persistent 1–99 tool number)."""
+    import dataclasses
+
+    names = tuple(f.name for f in dataclasses.fields(pcbcam.Tool))
+    return names if "number" in names else names + ("number",)
 
 
 def _clean_tool(data) -> dict:
     if not isinstance(data, dict):
         raise core.ActionError("invalid_tool", "Nástroj musí být JSON objekt.", 400)
-    unknown = set(data) - set(_TOOL_FIELDS)
+    unknown = set(data) - set(_tool_fields())
     if unknown:
         raise core.ActionError("invalid_tool", "Neznámá pole: %s" % ", ".join(sorted(unknown)), 400)
     out = {}
     for k, v in data.items():
         if v == "" and k not in ("name", "id", "type"):
             v = None
-        if k in ("diameter_mm", "spindle_rpm", "feed_mm_min", "plunge_mm_min", "stepdown_mm", "depth_mm",
-                 "angle_deg") and isinstance(v, str):
+        if k in _NUMERIC_FIELDS and isinstance(v, str):
             try:
                 v = float(v.replace(",", "."))
             except ValueError:
                 raise core.ActionError("invalid_tool", "Pole %s musí být číslo." % k, 400) from None
+        if k == "number" and isinstance(v, str):
+            try:
+                v = int(v.strip())
+            except ValueError:
+                raise core.ActionError("invalid_tool", "Číslo nástroje musí být celé číslo 1–99.", 400) from None
+        if k == "number" and isinstance(v, float) and v.is_integer():
+            v = int(v)
+        if k == "number" and v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 99):
+            raise core.ActionError("invalid_tool", "Číslo nástroje musí být celé číslo 1–99.", 400)
         if k == "notes" and v is None:
             v = ""
         out[k] = v
     return out
 
 
-def _replace_tool(lib: ToolLibrary, tool_id: str, changes: dict) -> None:
-    current = lib.get(tool_id)
-    data = current.to_dict()
-    data.update(changes)
-    data = {k: v for k, v in data.items() if v is not None}
-    new = pcbcam.Tool.from_dict(data)
-    for role, rid in lib.defaults.items():
-        if rid == tool_id:
-            lib.check_role(role, new)
-    lib.tools[lib.tools.index(current)] = new
-
-
 # --------------------------------------------------------------------- job store
+class _Corrupt(core.ActionError):
+    def __init__(self, message="meta.json jobu chybí nebo je poškozený."):
+        super().__init__("job_corrupt", message, 500)
+
+
+def _validate_meta(meta, job_id: str) -> dict:
+    """Raise _Corrupt unless `meta` has the shape the store relies on; fill optional keys."""
+    if not isinstance(meta, dict):
+        raise _Corrupt()
+    if meta.get("id") != job_id:
+        raise _Corrupt("meta.json patří jinému jobu (id %r)." % (meta.get("id"),))
+    if not isinstance(meta.get("name"), str) or meta.get("type") not in JOB_TYPES \
+            or not isinstance(meta.get("status"), str):
+        raise _Corrupt("meta.json jobu nemá platné pole name / type / status.")
+    inputs = meta.get("inputs")
+    if not isinstance(inputs, dict) or not all(
+            isinstance(v, dict) and isinstance(v.get("file"), str) and v["file"]
+            and "/" not in v["file"] and not v["file"].startswith(".") for v in inputs.values()):
+        raise _Corrupt("meta.json jobu má neplatné vstupy.")
+    uploads = meta.setdefault("uploads", [])
+    if not isinstance(uploads, list) or not all(isinstance(u, dict) for u in uploads):
+        raise _Corrupt("meta.json jobu má neplatnou historii odeslání.")
+    for k in ("selection", "result", "error"):
+        if meta.get(k) is not None and not isinstance(meta[k], dict):
+            raise _Corrupt("meta.json jobu má neplatné pole %s." % k)
+        meta.setdefault(k, None)
+    meta.setdefault("drill_sizes", None)
+    meta["name_auto"] = meta.get("name_auto") is True
+    meta.setdefault("gcode_tools", None)
+    if isinstance(meta.get("created"), bool) or not isinstance(meta.get("created"), (int, float)):
+        meta["created"] = 0
+    return meta
+
+
 class JobStore:
+    """Jobs on disk. One RLock guards meta.json read-modify-write; slow I/O (file copies, hashing,
+    rmtree, parsing uploaded files, listing many jobs, ZIP) happens outside it, so the hub listener
+    `on_hub_event` (called on the Controller's Kivy thread) never waits long.
+
+    In-memory state (rebuilt at start-up):
+      _generating     job ids with a live pcbcam worker; "generating" without one is stale
+      _live_uploads   SD names whose transfer is still expected to report back {name: ts}
+      _upload_final   final status of uploads whose meta write failed {name: status}
+      _sd_names       every SD name ever used by any job (global uniqueness)
+      _upload_index   SD name -> job id
+    """
+
     def __init__(self, root: str = DEFAULT_JOBS_DIR, library: LibraryService | None = None):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.library = library or LibraryService()
         self._lock = threading.RLock()
+        self._generating: set[str] = set()
+        self._live_uploads: dict[str, float] = {}
+        self._upload_final: dict[str, str] = {}
+        self._sd_names: set[str] = set()
+        self._upload_index: dict[str, str] = {}
+        self._sweep_trash()
         self._recover_interrupted()
         self._sweep_staging()
 
@@ -255,25 +356,71 @@ class JobStore:
             if d.is_dir() and JOB_ID_RE.match(d.name) and (d / "meta.json").is_file():
                 yield d
 
+    def _sweep_trash(self) -> None:
+        """Leftovers of interrupted deletes / ZIP downloads."""
+        for p in self.root.iterdir():
+            try:
+                if p.name.startswith(".deleting-") and p.is_dir() and not p.is_symlink():
+                    shutil.rmtree(p, ignore_errors=True)
+                elif p.name.startswith(".zip-") and p.is_file():
+                    p.unlink()
+            except OSError:
+                pass
+
+    def _index_uploads(self, job_id: str, meta: dict) -> None:
+        for u in meta.get("uploads", []):
+            for n in (u.get("file"), os.path.basename(str(u.get("remote") or ""))):
+                if isinstance(n, str) and n:
+                    self._sd_names.add(n)
+                    self._upload_index[n] = job_id
+
     def _recover_interrupted(self) -> None:
         """A job left in "generating" (or an upload left "uploading") by a killed process would
-        stay locked forever."""
+        stay locked forever. A corrupt job must never stop the start-up (the launcher builds the
+        store before the Controller starts)."""
         for d in self._job_dirs():
             try:
                 meta = self._read(d.name)
-            except core.ActionError:
-                continue
-            changed = False
-            if meta.get("status") == "generating":
-                meta.update(status="error", error={"code": "interrupted", "stderr": "",
-                                                   "message": "Generování bylo přerušeno (restart serveru)."})
-                changed = True
-            for u in meta.get("uploads", []):
-                if u.get("status") == "uploading":
-                    u.update(status="unknown", finished=time.time())
+                self._index_uploads(d.name, meta)
+                changed = False
+                if meta.get("status") == "generating":
+                    meta.update(status="error", error={"code": "interrupted", "stderr": "",
+                                                       "message": "Generování bylo přerušeno (restart serveru)."})
                     changed = True
-            if changed:
-                self._write(meta)
+                for u in meta.get("uploads", []):
+                    if u.get("status") == "uploading":
+                        u.update(status="unknown", finished=time.time())
+                        changed = True
+                if changed:
+                    self._write(meta)
+            except Exception as e:  # noqa: BLE001
+                log.warning("job %s skipped at start-up: %s", d.name, getattr(e, "message", e))
+
+    # ---- live-worker bookkeeping ----------------------------------------------------
+    def _is_generating(self, meta: dict) -> bool:
+        return meta.get("status") == "generating" and meta.get("id") in self._generating
+
+    def _upload_active(self, u: dict) -> bool:
+        if u.get("status") != "uploading":
+            return False
+        ts = self._live_uploads.get(str(u.get("file") or ""))
+        return ts is not None and time.time() - ts < STAGING_MAX_AGE
+
+    def _effective(self, meta: dict) -> dict:
+        """Copy of meta as the API shows it: a "generating" job without a live worker is an error,
+        an "uploading" entry nobody waits for any more is "unknown" (or its final in-memory status)."""
+        m = dict(meta)
+        if m.get("status") == "generating" and not self._is_generating(m):
+            m["status"] = "error"
+            m["error"] = {"code": "interrupted", "stderr": "",
+                          "message": "Generování se nedokončilo (chyba zápisu nebo pád workeru) – spusť ho znovu."}
+        ups = []
+        for u in m.get("uploads", []):
+            if u.get("status") == "uploading" and not self._upload_active(u):
+                u = dict(u, status=self._upload_final.get(str(u.get("file") or ""), "unknown"))
+            ups.append(u)
+        m["uploads"] = ups
+        return m
 
     # ---- staging area for files handed to the Controller ----------------------------
     @property
@@ -313,9 +460,10 @@ class JobStore:
 
     def _read(self, job_id: str) -> dict:
         try:
-            return json.loads(self._meta_path(job_id).read_text(encoding="utf-8"))
+            meta = json.loads(self._meta_path(job_id).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            raise core.ActionError("job_corrupt", "meta.json jobu chybí nebo je poškozený.", 500) from None
+            raise _Corrupt() from None
+        return _validate_meta(meta, job_id)
 
     def _write(self, meta: dict) -> None:
         meta["updated"] = time.time()
@@ -326,26 +474,45 @@ class JobStore:
             return self._public(self._read(job_id))
 
     def list(self) -> list[dict]:
+        """All jobs, newest `created` first. Reads without the store lock (meta.json is replaced
+        atomically); corrupt jobs are listed with status "corrupt" so they can be deleted."""
         out = []
-        with self._lock:
-            for d in sorted(self.root.iterdir(), reverse=True):
-                if d.is_dir() and JOB_ID_RE.match(d.name) and (d / "meta.json").is_file():
-                    try:
-                        m = self._read(d.name)
-                    except core.ActionError:
-                        continue
-                    out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated")}
-                               | {"uploads": len(m.get("uploads", [])),
-                                  "last_upload": (m.get("uploads") or [{}])[-1].get("remote")})
+        for d in self.root.iterdir():
+            if not (d.is_dir() and JOB_ID_RE.match(d.name) and (d / "meta.json").is_file()):
+                continue
+            try:
+                m = self._effective(self._read(d.name))
+            except core.ActionError as e:
+                if e.code == "job_not_found":
+                    continue  # deleted meanwhile
+                try:
+                    mtime = (d / "meta.json").stat().st_mtime
+                except OSError:
+                    continue
+                out.append({"id": d.name, "name": d.name, "type": None, "status": "corrupt", "created": mtime,
+                            "updated": mtime, "uploads": 0, "last_upload": None, "error": e.message})
+                continue
+            out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated")}
+                       | {"uploads": len(m.get("uploads", [])),
+                          "last_upload": (m.get("uploads") or [{}])[-1].get("remote")})
+        out.sort(key=lambda j: (j.get("created") or 0, j["id"]), reverse=True)
         return out
 
     def _public(self, meta: dict) -> dict:
-        m = dict(meta)
-        m["ready"] = bool(self.gcode_path_of(meta))
+        m = self._effective(meta)
+        m["ready"] = bool(self.gcode_path_of(m))
+        m["sd_stem"] = core.sd_stem(m["name"], fallback=m["id"])  # SD file name = <sd_stem>_<time>.nc
         return m
 
+    def find_job_by_sd_name(self, fname: str) -> str | None:
+        """Job id that sent the SD file `fname` (basename), from the upload history index."""
+        return self._upload_index.get(os.path.basename(str(fname or "")))
+
     # ---- create / rename / delete ---------------------------------------------------
-    def create(self, name, job_type: str) -> dict:
+    def create(self, name, job_type: str, auto_name: bool = False) -> dict:
+        """`auto_name`: the name is only a placeholder (the user typed none) – the first uploaded
+        input renames the job to the project name derived from its file name (suggest_job_name)
+        until the user confirms / renames it."""
         name = core.sanitize_job_name(name)
         if job_type not in JOB_TYPES:
             raise core.ActionError("invalid_type", "Typ jobu: pcb | gcode", 400)
@@ -365,7 +532,7 @@ class JobStore:
             meta = {
                 "id": job_id, "name": name, "type": job_type, "status": "draft", "created": now,
                 "inputs": {}, "drill_sizes": None, "selection": None, "result": None, "error": None,
-                "gcode_tools": None, "uploads": [],
+                "gcode_tools": None, "uploads": [], "name_auto": bool(auto_name),
             }
             self._write(meta)
             return self._public(meta)
@@ -375,27 +542,38 @@ class JobStore:
         with self._lock:
             meta = self._read(job_id)
             meta["name"] = name
+            meta["name_auto"] = False
             self._write(meta)
             return self._public(meta)
 
     def delete(self, job_id: str, active_upload_file: str | None = None) -> None:
         """`active_upload_file`: SD name of the file the Controller is uploading right now (adapter
-        snapshot) – a job whose upload is still running cannot be deleted."""
+        snapshot) – a job whose upload is still running cannot be deleted. A corrupt job can be
+        deleted. The directory is renamed under the lock and removed outside it (blocking: call
+        from a worker thread)."""
         with self._lock:
             d = self.job_dir(job_id)  # validates the id format and existence
-            meta = self._read(job_id)
-            if meta.get("status") == "generating":
+            if job_id in self._generating:
                 raise core.ActionError("busy", "Job se právě generuje, počkej na dokončení.")
-            for u in meta.get("uploads", []):
-                if u.get("status") == "uploading" or (active_upload_file and u.get("file") == active_upload_file):
+            try:
+                meta = self._read(job_id)
+            except _Corrupt:
+                meta = None
+            for u in (meta or {}).get("uploads", []):
+                if self._upload_active(u) or (active_upload_file and u.get("file") == active_upload_file):
                     raise core.ActionError(
                         "upload_in_progress",
                         "Soubor %s se právě nahrává do Carvery – job lze smazat až po dokončení přenosu."
                         % u.get("file"))
             # resolved path must be a direct child of the jobs root
-            if d.resolve().parent != self.root.resolve():
+            if d.resolve().parent != self.root.resolve() or d.is_symlink():
                 raise core.ActionError("invalid_job_id", "Neplatné ID jobu.", 400)
-            shutil.rmtree(d)
+            trash = self.root / (".deleting-%s-%s" % (job_id, secrets.token_hex(3)))
+            os.rename(d, trash)
+            for n, jid in list(self._upload_index.items()):
+                if jid == job_id:
+                    del self._upload_index[n]  # names stay in _sd_names (never reused)
+        shutil.rmtree(trash, ignore_errors=True)
 
     # ---- inputs ---------------------------------------------------------------------
     def input_target(self, job_id: str, role: str, filename: str | None) -> tuple[Path, str]:
@@ -408,7 +586,7 @@ class JobStore:
             meta = self._read(job_id)
             if (meta["type"] == "gcode") != (role == "gcode"):
                 raise core.ActionError("invalid_role", "Tento soubor do jobu typu %s nepatří." % meta["type"], 400)
-            if meta.get("status") == "generating":
+            if self._is_generating(meta):
                 raise core.ActionError("busy", "Job se právě generuje.")
         ext = os.path.splitext(safe)[1]
         dest_name = safe if role == "gcode" else role + ext
@@ -419,16 +597,32 @@ class JobStore:
 
     def register_input(self, job_id: str, role: str, dest: Path, original: str, size: int,
                        tmp: str | None = None) -> dict:
-        """Move the streamed temp file `tmp` (if given) to `dest` and record it. Everything happens
-        under the lock and is re-validated: the job may have been deleted or started generating
+        """Move the streamed temp file `tmp` (if given) to `dest` and record it. The file is parsed
+        BEFORE taking the lock (blocking: call from a worker thread); the move + meta update happen
+        under the lock and are re-validated: the job may have been deleted or started generating
         while the file was streaming (pcb2gcode must never see an input swapped under it)."""
+        check_job_id(job_id)
+        src = tmp if tmp is not None else dest
+        drill_sizes = gcode_tools = None
+        try:
+            if role == "drill":
+                sizes = parse_drill_sizes(src)
+                drill_sizes = [{"diameter": d, "label": format_diameter(d), "count": c}
+                               for d, c in sorted(sizes.items())]
+            if role == "gcode":
+                gcode_tools = parse_gcode_tools(src)
+        except FileNotFoundError:
+            raise core.ActionError("job_not_found", "Job mezitím někdo smazal – soubor se neuložil.", 404) from None
+        except (PcbCamError, ValueError, OSError) as e:
+            raise core.ActionError("invalid_file", "Soubor nejde přečíst: %s" % e, 400) from None
         with self._lock:
-            check_job_id(job_id)
             if not (self.root / job_id / "meta.json").is_file():
                 raise core.ActionError("job_not_found", "Job mezitím někdo smazal – soubor se neuložil.", 404)
             meta = self._read(job_id)
-            if meta.get("status") == "generating":
+            if self._is_generating(meta):
                 raise core.ActionError("busy", "Job se právě generuje – soubor se neuložil, nahraj ho znovu po dokončení.")
+            if meta.get("status") == "generating":  # stale (no live worker) -> the job is editable again
+                meta["status"] = "draft"
             if tmp is not None:
                 try:
                     os.replace(tmp, dest)
@@ -442,14 +636,14 @@ class JobStore:
                 except (OSError, KeyError):
                     pass
             meta["inputs"][role] = {"file": dest.name, "original": original, "size": size, "ts": time.time()}
+            if meta.get("name_auto") and (suggested := core.suggest_job_name(original)):
+                meta["name"] = suggested  # still name_auto: the page offers to confirm / edit it
             extra = {}
             if role == "drill":
-                sizes = parse_drill_sizes(dest)
-                meta["drill_sizes"] = [{"diameter": d, "label": format_diameter(d), "count": c}
-                                       for d, c in sorted(sizes.items())]
-                extra["drill_sizes"] = meta["drill_sizes"]
+                meta["drill_sizes"] = drill_sizes
+                extra["drill_sizes"] = drill_sizes
             if role == "gcode":
-                meta["gcode_tools"] = parse_gcode_tools(dest)
+                meta["gcode_tools"] = gcode_tools
                 meta["status"] = "ready"
                 meta["error"] = None
             elif meta["type"] == "pcb":
@@ -501,17 +695,53 @@ class JobStore:
             meta = self._read(job_id)
             if meta["type"] != "pcb":
                 raise core.ActionError("invalid_type", "Generovat lze jen PCB job.", 400)
-            if meta.get("status") == "generating":
+            if self._is_generating(meta):
                 raise core.ActionError("busy", "Job se už generuje.")
             if not any(r in meta["inputs"] for r in PCB_INPUTS):
                 raise core.ActionError("no_inputs", "Nahraj aspoň jeden vstupní soubor (Gerber / vrtání).", 400)
             meta.update(status="generating", selection=selection, error=None, result=None,
                         generate_started=time.time(), generate_input_rev=int(meta.get("input_rev") or 0))
-            self._write(meta)
+            self._generating.add(job_id)
+            try:
+                self._write(meta)
+            except BaseException:
+                self._generating.discard(job_id)
+                raise
             return self._public(meta)
 
     def run_generate(self, job_id: str) -> dict:
-        """Blocking: run pcbcam.generate_job (call in a worker thread after begin_generate)."""
+        """Blocking: run pcbcam.generate_job (call in a worker thread after begin_generate).
+        Whatever happens, the job does not stay "generating": on an unexpected error the status is
+        set to "error" (best effort) and the live-worker mark is always dropped."""
+        try:
+            return self._run_generate(job_id)
+        except core.ActionError as e:
+            if e.code != "job_not_found":
+                self.mark_generate_failed(job_id, e.message)
+            raise
+        except BaseException as e:
+            log.exception("generation of %s failed", job_id)
+            self.mark_generate_failed(job_id, "%s: %s" % (type(e).__name__, e))
+            raise
+        finally:
+            self._generating.discard(job_id)
+
+    def mark_generate_failed(self, job_id: str, message: str) -> None:
+        """Best effort: status "error" for a job whose generation crashed (never raises)."""
+        try:
+            with self._lock:
+                meta = self._read(job_id)
+                if meta.get("status") != "generating":
+                    return
+                meta["status"] = "error"
+                meta["result"] = None
+                meta["error"] = {"code": "internal", "message": str(message)[:MAX_LOG_CHARS], "stderr": ""}
+                meta["generate_finished"] = time.time()
+                self._write(meta)
+        except Exception:  # noqa: BLE001
+            log.warning("could not mark job %s as failed (it shows as interrupted)", job_id, exc_info=True)
+
+    def _run_generate(self, job_id: str) -> dict:
         with self._lock:
             meta = self._read(job_id)
             d = self.job_dir(job_id)
@@ -552,6 +782,7 @@ class JobStore:
                 meta["result"] = result
                 meta["error"] = error
             self._write(meta)
+            self._generating.discard(job_id)
             return self._public(meta)
 
     def _result_summary(self, res) -> dict:
@@ -601,88 +832,154 @@ class JobStore:
             raise core.ActionError("not_found", "SVG neexistuje.", 404)
         return p
 
-    def zip_bytes(self, job_id: str) -> bytes:
+    def _zip_members(self, d: Path):
+        for p in sorted(d.rglob("*")):
+            rel = p.relative_to(d)
+            if rel.parts and rel.parts[0] == "sd":  # legacy history copies of sent files
+                continue
+            if p.is_file() and not p.is_symlink() and not any(x.startswith(".") for x in rel.parts):
+                yield p, os.path.join(d.name, str(rel))
+
+    def zip_to_file(self, job_id: str) -> Path:
+        """Write the job ZIP (meta.json, input/, out/; no sd/) to a temp file in the jobs root and
+        return its path; the caller streams and deletes it (blocking: worker thread)."""
         d = self.job_dir(job_id)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for p in sorted(d.rglob("*")):
-                if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
-                    z.write(p, arcname=os.path.join(d.name, str(p.relative_to(d))))
-        return buf.getvalue()
+        fd, tmp = tempfile.mkstemp(prefix=".zip-", suffix=".zip", dir=self.root)
+        try:
+            with os.fdopen(fd, "wb") as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
+                for p, arc in self._zip_members(d):
+                    z.write(p, arcname=arc)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return Path(tmp)
+
+    def zip_bytes(self, job_id: str) -> bytes:
+        """In-memory ZIP (tests / small jobs only; the server streams zip_to_file())."""
+        p = self.zip_to_file(job_id)
+        try:
+            return p.read_bytes()
+        finally:
+            p.unlink()
 
     # ---- sending to the machine -----------------------------------------------------------
-    def stage_for_sd(self, job_id: str) -> tuple[Path, str]:
-        """Copy the job's G-code to .staging/<name>_<YYYYMMDD-HHMM>.nc (unique across all jobs and
-        the staging dir; this is the file handed to the Controller) plus a history copy in the
-        job's sd/. Returns (staged path, name)."""
+    def stage_for_sd(self, job_id: str) -> tuple[Path, str, dict]:
+        """Copy the job's G-code to .staging/<name>_<YYYYMMDD-HHMMSS>.nc – the file handed to the
+        Controller. The name is unique across ALL jobs (in-memory index of every name ever sent)
+        and the staging dir. No full copy is kept in the job: the history entry gets size + sha256.
+        The name is reserved under the lock; the copy/hash runs outside it (blocking: worker
+        thread). Returns (staged path, name, {"size", "sha256"})."""
         with self._lock:
             meta = self._read(job_id)
             src = self.gcode_path_of(meta)
             if src is None:
                 raise core.ActionError("no_gcode", "Job zatím nemá G-code – nejdřív ho vygeneruj / nahraj.", 409)
-            sd = self.job_dir(job_id) / "sd"
-            sd.mkdir(exist_ok=True)
             staging = self.staging_dir
             staging.mkdir(exist_ok=True)
             self._sweep_staging()
-            taken = (set(os.listdir(sd)) | set(os.listdir(staging))
-                     | {n[:-3] for n in os.listdir(staging) if n.endswith(".lz")}
-                     | {os.path.basename(u.get("remote", "")) for u in meta.get("uploads", [])})
-            name = core.sd_upload_name(meta["name"], taken=taken)
+            listing = os.listdir(staging)
+            taken = self._sd_names | set(listing) | {n[:-3] for n in listing if n.endswith(".lz")}
+            name = core.sd_upload_name(meta["name"], taken=taken, fallback=job_id)
             dest = staging / name
-            shutil.copyfile(src, dest)
-            try:
-                shutil.copyfile(src, sd / name)
-            except OSError:
-                log.warning("could not write history copy sd/%s", name)
-            return dest, name
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # reserve on disk
+            self._sd_names.add(name)
+        h = hashlib.sha256()
+        size = 0
+        try:
+            with open(src, "rb") as fin, os.fdopen(fd, "wb") as fout:
+                while True:
+                    chunk = fin.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    fout.write(chunk)
+                    size += len(chunk)
+        except BaseException:
+            self._remove_staged(name)
+            raise
+        return dest, name, {"size": size, "sha256": h.hexdigest()}
 
     def record_upload(self, job_id: str, entry: dict) -> None:
         with self._lock:
             meta = self._read(job_id)
+            fname = str(entry.get("file") or "")
+            if entry.get("status") == "uploading" and fname:
+                self._live_uploads[fname] = time.time()
+            if fname:
+                self._sd_names.add(fname)
+                self._upload_index[fname] = job_id
             meta.setdefault("uploads", []).append(entry)
-            self._write(meta)
+            try:
+                self._write(meta)
+            except BaseException:
+                self._live_uploads.pop(fname, None)
+                raise
 
     def drop_upload(self, job_id: str, file: str) -> None:
-        """Remove a history entry of an upload the Controller refused (nothing was sent)."""
+        """Remove a history entry of an upload the Controller refused (nothing was sent) and its
+        staged file (never raises on I/O errors)."""
         with self._lock:
+            self._live_uploads.pop(file, None)
             self._remove_staged(file)
             try:
                 meta = self._read(job_id)
-            except core.ActionError:
-                return
-            meta["uploads"] = [u for u in meta.get("uploads", []) if u.get("file") != file]
-            self._write(meta)
+                meta["uploads"] = [u for u in meta.get("uploads", []) if u.get("file") != file]
+                self._write(meta)
+            except (core.ActionError, OSError):
+                log.warning("could not drop upload entry %s of job %s", file, job_id)
             try:
-                (self.root / job_id / "sd" / file).unlink()
+                (self.root / job_id / "sd" / file).unlink()  # legacy history copy
             except OSError:
                 pass
 
     def on_hub_event(self, ev: dict) -> None:
-        """Hub listener: update upload history entries when the Controller confirms a transfer
-        (or the adapter gives up on it) and remove the staged file once the Controller is done
-        with it. A late "done" after "unknown" (watchdog) still upgrades the entry."""
+        """Hub listener (runs on the producer thread, normally the Kivy thread – keep it fast):
+        update the upload history entry when the Controller confirms a transfer (or the adapter
+        gives up on it) and remove the staged file once the Controller is done with it. Only an
+        entry still "uploading" (or "unknown" for a late "done") is touched, newest first; the job
+        is found through the in-memory index (one meta read), a full scan is only the fallback.
+        A late "done" after "unknown" (watchdog) still upgrades the entry."""
         if ev.get("type") not in ("upload_done", "upload_unknown"):
             return
         fname = os.path.basename(str(ev.get("file") or ""))
         if not fname:
             return
         done = ev["type"] == "upload_done"
+        new_status = "done" if done else "unknown"
         with self._lock:
             if done or not ev.get("controller_busy"):
                 self._remove_staged(fname)  # Controller's thread no longer reads it
-            for d in self._job_dirs():
+            self._live_uploads.pop(fname, None)
+            self._upload_final[fname] = new_status
+            if len(self._upload_final) > 1000:
+                for k in list(self._upload_final)[:500]:
+                    del self._upload_final[k]
+            jid = self._upload_index.get(fname)
+            candidates = [jid] if jid else [d.name for d in self._job_dirs()]
+            best = None  # (ts, meta, entry)
+            for job_id in candidates:
                 try:
-                    meta = self._read(d.name)
+                    meta = self._read(job_id)
                 except core.ActionError:
                     continue
-                for u in reversed(meta.get("uploads", [])):
-                    if u.get("file") != fname and os.path.basename(u.get("remote", "")) != fname:
+                for u in meta.get("uploads", []):
+                    if u.get("file") != fname and os.path.basename(str(u.get("remote") or "")) != fname:
                         continue
                     if u.get("status") == "uploading" or (done and u.get("status") == "unknown"):
-                        u["status"] = "done" if done else "unknown"
-                        u["finished"] = time.time()
-                        if not done and ev.get("message"):
-                            u["message"] = str(ev["message"])[:300]
-                        self._write(meta)
-                    return
+                        ts = u.get("ts") if isinstance(u.get("ts"), (int, float)) else 0
+                        if best is None or ts >= best[0]:
+                            best = (ts, meta, u)
+            if best is None:
+                return
+            _, meta, u = best
+            u["status"] = new_status
+            u["finished"] = time.time()
+            if not done and ev.get("message"):
+                u["message"] = str(ev["message"])[:300]
+            try:
+                self._write(meta)
+            except OSError:
+                log.warning("could not record upload result %s for %s (kept in memory)", new_status, fname)

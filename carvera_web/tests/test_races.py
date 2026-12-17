@@ -31,8 +31,12 @@ def test_delete_refused_while_upload_in_progress_and_staging_survives(tmp_path):
             env.set_idle_connected()
             r = await env.call("POST", "/api/jobs/%s/send" % jid, {})
             staged = env.store.root / STAGING_DIR / r["file"]
-            # the file handed to the Controller lives outside the job dir; history copy in sd/
-            assert staged.is_file() and (env.store.root / jid / "sd" / r["file"]).is_file()
+            # the file handed to the Controller lives outside the job dir; NO full history copy in the job
+            # (only name, size and sha256 in meta.json)
+            assert staged.is_file() and not (env.store.root / jid / "sd").exists()
+            entry = (await env.call("GET", "/api/jobs/" + jid))["uploads"][-1]
+            import hashlib
+            assert entry["size"] == len(NC) and entry["sha256"] == hashlib.sha256(NC).hexdigest()
             # fake upload not stepped -> still uploading -> delete refused with a clear message
             j = await env.call("DELETE", "/api/jobs/" + jid, expect=409)
             assert j["error"] == "upload_in_progress" and r["file"] in j["message"]
@@ -75,7 +79,7 @@ def test_watchdog_unknown_with_busy_controller_keeps_staged_file(tmp_path):
     dest, _ = s.input_target(j["id"], "gcode", "a.nc")
     shutil.copyfile(src, dest)
     s.register_input(j["id"], "gcode", dest, "a.nc", len(NC))
-    staged, name = s.stage_for_sd(j["id"])
+    staged, name, _ = s.stage_for_sd(j["id"])
     s.record_upload(j["id"], {"ts": 0, "file": name, "remote": "/sd/gcodes/" + name, "status": "uploading"})
     # watchdog gave up while the Controller is still busy -> entry unknown, staged file kept
     s.on_hub_event({"type": "upload_unknown", "file": name, "controller_busy": True, "message": "stuck"})
@@ -98,7 +102,7 @@ def test_late_done_after_watchdog_upgrades_entry(tmp_path):
     dest, _ = s.input_target(j["id"], "gcode", "a.nc")
     dest.write_bytes(NC)
     s.register_input(j["id"], "gcode", dest, "a.nc", len(NC))
-    staged, name = s.stage_for_sd(j["id"])
+    staged, name, _ = s.stage_for_sd(j["id"])
     s.record_upload(j["id"], {"ts": 0, "file": name, "remote": "/sd/gcodes/" + name, "status": "uploading"})
     s.on_hub_event({"type": "upload_unknown", "file": name, "controller_busy": True})
     s.on_hub_event({"type": "upload_done", "file": name})
@@ -131,7 +135,7 @@ def test_send_names_unique_across_jobs_in_staging(tmp_path):
         dest, _ = s.input_target(j["id"], "gcode", "a.nc")
         dest.write_bytes(NC)
         s.register_input(j["id"], "gcode", dest, "a.nc", len(NC))
-        _, name = s.stage_for_sd(j["id"])
+        _, name, _ = s.stage_for_sd(j["id"])
         names.add(name)
     assert len(names) == 2
 
@@ -176,6 +180,7 @@ def test_register_input_rechecks_generating_and_deleted(tmp_path):
     meta = json.loads((s.root / j["id"] / "meta.json").read_text())
     meta["status"] = "draft"
     (s.root / j["id"] / "meta.json").write_text(json.dumps(meta))
+    s._generating.discard(j["id"])  # the (simulated) worker finished
     s.delete(j["id"])
     try:
         s.register_input(j["id"], "outline", dest2, "o.gbr", 4, tmp=str(tmp2))

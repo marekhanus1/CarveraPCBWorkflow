@@ -11,8 +11,10 @@ stays in the Controller app.
 
 Normalized snapshot (keys used here):
     ready: bool, connected: bool, state: str, playing: bool, file: str,
-    tool: int, target_tool: int, target_tool_name: str,
-    alarm_message: str, busy: bool, popup_open: bool, upload_in_progress: bool, ts: float
+    tool: int, target_tool: int, target_tool_name: str, progress: {percent, ...},
+    alarm_message: str, busy: bool, popup_open: bool, upload_in_progress: bool, ts: float,
+    controller_loading: bool (optional)
+The Hub adds: boot (server boot id), tool_wait_since, alarm_since (epoch s or None).
 """
 
 from __future__ import annotations
@@ -101,23 +103,76 @@ def sanitize_job_name(name) -> str:
     return name[:80]
 
 
-def sd_stem(job_name: str) -> str:
-    """ASCII stem for the SD card file name derived from the job name."""
+# KiCad plot / drill file suffixes: "<project>-F_Cu.gbr", "<project>-Edge_Cuts.gbr", "<project>-PTH.drl" …
+_KICAD_SUFFIX_RE = re.compile(
+    r"[-_.](?:(?:F|B|In\d+)[._](?:Cu|Mask|SilkS|Silkscreen|Paste|Fab|CrtYd|Courtyard|Adhes|Adhesive)"
+    r"|Edge[._]Cuts|Dwgs[._]User|Cmts[._]User|Eco\d[._]User|User[._]\w+|Margin"
+    r"|N?PTH(?:[-_]drl)?|drl|drill|job)$", re.I)
+
+
+def suggest_job_name(filename) -> str:
+    """Job name suggested from an uploaded file name: the KiCad project name for plot / drill files
+    ("deska-F_Cu.gbr" -> "deska"), else the file stem. "" if nothing usable is left."""
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
+    for _ in range(3):
+        new = _KICAD_SUFFIX_RE.sub("", stem)
+        if new == stem:
+            break
+        stem = new
+    try:
+        return sanitize_job_name(stem.strip(" ._-"))
+    except ActionError:
+        return ""
+
+
+# Small transliteration table for scripts that NFKD cannot turn into ASCII (Cyrillic, Greek, a few
+# Latin letters without a decomposition). Diacritics (č, ř, ů …) are stripped by NFKD.
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "ґ": "g", "д": "d", "е": "e", "ё": "e", "є": "ye", "ж": "zh",
+    "з": "z", "и": "i", "і": "i", "ї": "yi", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
+    "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh",
+    "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    "α": "a", "β": "b", "γ": "g", "δ": "d", "ε": "e", "ζ": "z", "η": "i", "θ": "th", "ι": "i", "κ": "k",
+    "λ": "l", "μ": "m", "ν": "n", "ξ": "x", "ο": "o", "π": "p", "ρ": "r", "σ": "s", "ς": "s", "τ": "t",
+    "υ": "y", "φ": "f", "χ": "ch", "ψ": "ps", "ω": "o",
+    "ß": "ss", "æ": "ae", "ø": "o", "đ": "d", "ł": "l", "þ": "th", "ð": "d", "œ": "oe",
+}
+
+
+def transliterate(text: str) -> str:
+    """Best-effort ASCII form of `text`: strip diacritics, transliterate Cyrillic/Greek, drop the rest."""
     import unicodedata
 
-    ascii_name = unicodedata.normalize("NFKD", job_name).encode("ascii", "ignore").decode()
-    stem = _SAFE_NAME_RE.sub("_", ascii_name).strip("._-")
-    return (stem or "job")[:40]
+    out = []
+    for ch in unicodedata.normalize("NFKD", text or ""):
+        if ord(ch) < 128:
+            out.append(ch)
+            continue
+        low = ch.lower()
+        if low in _TRANSLIT:
+            t = _TRANSLIT[low]
+            out.append(t.capitalize() if ch != low and t else t)
+        # combining marks and everything else are dropped
+    return "".join(out)
 
 
-def sd_upload_name(job_name: str, now: datetime | None = None, taken=()) -> str:
-    """`<sanitized-job-name>_<YYYYMMDD-HHMM>.nc`, with `-2`, `-3` … if that name is already taken.
+def sd_stem(job_name: str, fallback: str = "job") -> str:
+    """ASCII stem for the SD card file name derived from the job name (`fallback` if nothing is left)."""
+    stem = _SAFE_NAME_RE.sub("_", transliterate(job_name)).strip("._-")
+    if not stem:
+        stem = _SAFE_NAME_RE.sub("_", fallback or "job").strip("._-") or "job"
+    return stem[:40]
+
+
+def sd_upload_name(job_name: str, now: datetime | None = None, taken=(), fallback: str = "job") -> str:
+    """`<sanitized-job-name>_<YYYYMMDD-HHMMSS>.nc`, with `-2`, `-3` … if that name is already taken.
 
     A fresh time-stamped name per upload means an existing file on the SD card is never
     silently overwritten (the Controller's uploadLocalFile does not ask when called directly).
+    `taken` must contain the names used by ALL jobs (JobStore keeps a global index).
     """
     now = now or datetime.now()
-    base = "%s_%s" % (sd_stem(job_name), now.strftime("%Y%m%d-%H%M"))
+    base = "%s_%s" % (sd_stem(job_name, fallback), now.strftime("%Y%m%d-%H%M%S"))
     taken = set(taken)
     name = base + ".nc"
     i = 2
@@ -198,24 +253,68 @@ def normalize_tool_name(text, number=None) -> str:
     return name + (" (%s)" % ", ".join(extras) if extras else "")
 
 
+def _percent(snap: dict):
+    """Progress percent of the snapshot (None if the adapter does not report it)."""
+    prog = snap.get("progress")
+    if not isinstance(prog, dict):
+        return None
+    p = prog.get("percent")
+    if isinstance(p, bool) or not isinstance(p, (int, float)):
+        return None
+    return float(p)
+
+
+def _same_file(a: str, b: str) -> bool:
+    return os.path.basename(a or "") == os.path.basename(b or "")
+
+
 class EventDetector:
     """Derives user-facing events from consecutive snapshots and serial lines.
 
-    Events are dicts {type, ts, ...}. Types:
-      connected, disconnected, tool_change, tool_change_done, tool_change_cancelled, alarm,
-      job_started, job_finished, job_aborted
-    Job end: the firmware's "Aborted …" lines (or "Done printing file", which `play` never sends)
-    end the job immediately; normally the end comes from the `playing` flag (Controller: is_playing,
-    4th value of the status P field) dropping for `end_grace` seconds (source="status").
+    Events are dicts {type, ts, ...}. Types (payload):
+      connected {}, disconnected {}, alarm {message}, alarm_cleared {},
+      tool_change {tool, name, current_tool}, tool_change_done {tool}, tool_change_cancelled {tool},
+      job_started {file}, job_resumed {file, reason: "reconnect"|"already_playing"},
+      job_finished {file, source: "status"|"firmware", line?},
+      job_aborted {file, source: "firmware"|"stopped"|"status"|"not_started", line?},
+      job_connection_lost {file}, job_ended_unknown {file, source: "reconnect"}
+
+    Job start: the firmware line "Playing <file>" (always a real start) or the `playing` flag rising.
+    If the flag rises in the very first connected snapshot (web/Controller restarted or reconnected
+    while the machine was already running a job) it is `job_resumed`, not a new start.
+
+    Job end:
+      * "Aborted playing or paused file." / "Aborted by halt" -> job_aborted (source firmware), at once;
+      * "Done printing file" (only M-code playback; `play` never sends it) -> job_finished (firmware);
+      * otherwise the `playing` flag (Controller: is_playing, 4th value of the status P field) dropping:
+          - Alarm seen during the job -> job_aborted (source status) after `end_grace`,
+          - progress known and < 99 % -> job_aborted (source "stopped") after `end_grace` (Stop in the
+            Controller; its "Aborted …" line may arrive up to ~2.5 s after the drop),
+          - else job_finished (source status) only after `finish_wait`, so a late "Aborted …" line can
+            still turn it into job_aborted (one job never gets both).
+      * a "Playing <other file>" line (or a rise of `playing` with another file) while the previous job's
+        end is pending finalizes the previous job first (back-to-back jobs);
+      * a "Playing" line not followed by the `playing` flag within `start_timeout` -> job_aborted
+        (source "not_started").
+    Disconnect while a job is active: job_connection_lost (the machine keeps cutting), the job stays
+    tracked and `playing` is ignored while disconnected. After reconnect: playing -> job_resumed
+    (reason reconnect); not playing within `reconnect_grace` -> job_ended_unknown.
+
     Deliberately NOT used as end signals (seen on firmware 2.3.1c in the simulator):
       * state "Idle" while playing (G04 dwells / spindle spin-down mid-job),
       * progress 100 % (reached seconds before the real end, e.g. during the final G28),
       * halt_reason (never reset after unlock), target_tool outside state "Tool" (stays = tool).
     """
 
-    def __init__(self, end_grace: float = 2.0, clock: Callable[[], float] = time.time):
+    FINISHED_PERCENT = 99.0
+
+    def __init__(self, end_grace: float = 2.0, clock: Callable[[], float] = time.time, finish_wait: float = 4.0,
+                 start_timeout: float = 15.0, reconnect_grace: float = 3.0):
         self.prev: dict | None = None
         self.end_grace = end_grace
+        self.finish_wait = max(finish_wait, end_grace)
+        self.start_timeout = start_timeout
+        self.reconnect_grace = reconnect_grace
         self.clock = clock
         self._job_active = False
         self._end_reported = True
@@ -223,22 +322,35 @@ class EventDetector:
         self._saw_alarm_in_job = False
         self._file = ""
         self._abort_line_seen = False  # an "Aborted …" line arrived during the current Tool wait
+        self._flag_seen = False  # `playing` was seen for the current job
+        self._started_at = 0.0
+        self._max_pct: float | None = None
+        self._conn_lost = False  # job tracked through a disconnect
+        self._connected_at = 0.0
+        self._idle_seen = False  # a connected, not-playing snapshot since the last (re)connect
+        self._was_playing = False
+        self._alarm_active = False
 
     def _ev(self, type_: str, **kw) -> dict:
         d = {"type": type_, "ts": self.clock()}
         d.update(kw)
         return d
 
-    def _start_job(self, file: str) -> list[dict]:
-        out = []
-        if not self._job_active:
-            self._job_active = True
-            self._end_reported = False
-            self._pending_end = None
-            self._saw_alarm_in_job = False
-            self._file = file
-            out.append(self._ev("job_started", file=file))
-        return out
+    @property
+    def job_active(self) -> bool:
+        return self._job_active and not self._end_reported
+
+    def _start_job(self, file: str, kind: str = "job_started", **extra) -> list[dict]:
+        self._job_active = True
+        self._end_reported = False
+        self._pending_end = None
+        self._saw_alarm_in_job = False
+        self._conn_lost = False
+        self._file = file
+        self._flag_seen = kind != "job_started"
+        self._started_at = self.clock()
+        self._max_pct = None
+        return [self._ev(kind, file=file, **extra)]
 
     def _end_job(self, type_: str, source: str, line: str = "") -> list[dict]:
         if self._end_reported:
@@ -246,11 +358,25 @@ class EventDetector:
         self._end_reported = True
         self._job_active = False
         self._pending_end = None
+        self._conn_lost = False
         kw = {"file": self._file, "source": source}
         if line:
             kw["line"] = line
         return [self._ev(type_, **kw)]
 
+    def _status_end_kind(self, state: str | None) -> tuple[str, str]:
+        if self._saw_alarm_in_job or state == "Alarm":
+            return "job_aborted", "status"
+        if self._max_pct is not None and self._max_pct < self.FINISHED_PERCENT:
+            return "job_aborted", "stopped"
+        return "job_finished", "status"
+
+    def _finalize_now(self, state: str | None = None) -> list[dict]:
+        """End the current job immediately by the status rules (back-to-back start, disconnect)."""
+        kind, source = self._status_end_kind(state)
+        return self._end_job(kind, source)
+
+    # ---------------------------------------------------------------- serial lines
     def feed_line(self, line: str) -> list[dict]:
         line = (line or "").strip()
         if line.startswith(LINE_JOB_DONE):
@@ -264,18 +390,35 @@ class EventDetector:
             name = line[len(LINE_JOB_STARTED):].strip()
             if name in ("", "/"):  # `play` without a file name: firmware prints "Playing /" and plays nothing
                 return []
-            return self._start_job(name)
+            out: list[dict] = []
+            if self.job_active:
+                recent = self.clock() - self._started_at < 2.0
+                if self._pending_end is None and (_same_file(name, self._file) or not self._file or recent):
+                    # the same job (the flag rose just before the line) - only fill in the name
+                    if not self._file or recent:
+                        self._file = name
+                    return []
+                if self._conn_lost:
+                    out += self._end_job("job_ended_unknown", "reconnect")
+                else:
+                    out += self._finalize_now()  # previous job ended between two status samples
+            return out + self._start_job(name)
         return []
 
+    # ---------------------------------------------------------------- snapshots
     def feed(self, cur: dict) -> list[dict]:
         events: list[dict] = []
+        first = self.prev is None
         prev = self.prev or {}
         self.prev = cur
         now = self.clock()
 
         was_conn, is_conn = bool(prev.get("connected")), bool(cur.get("connected"))
-        if prev and was_conn != is_conn:
+        if not first and was_conn != is_conn:
             events.append(self._ev("connected" if is_conn else "disconnected"))
+        if is_conn and not was_conn:
+            self._connected_at = now
+            self._idle_seen = False
 
         ps, cs = prev.get("state"), cur.get("state")
         if cs != ps:
@@ -302,21 +445,79 @@ class EventDetector:
             if cs == "Alarm":
                 if self._job_active:
                     self._saw_alarm_in_job = True
+                self._alarm_active = True
                 events.append(self._ev("alarm", message=cur.get("alarm_message") or ""))
+        if self._alarm_active and is_conn and cs not in ("Alarm", "N/A", None, ""):
+            self._alarm_active = False
+            events.append(self._ev("alarm_cleared"))
 
-        pp, cp = bool(prev.get("playing")), bool(cur.get("playing"))
-        if cp and not pp:
-            events += self._start_job(cur.get("file") or "")
-        elif pp and not cp and not self._end_reported:
-            self._pending_end = now
-        elif cp:
+        # ---- job tracking ----
+        if not is_conn:
+            # the adapter reports playing=false while disconnected; the machine may still be cutting
+            if self.job_active:
+                if self._pending_end is not None:
+                    events += self._finalize_now(ps)  # it had already stopped before the link dropped
+                elif not self._conn_lost:
+                    self._conn_lost = True
+                    events.append(self._ev("job_connection_lost", file=self._file))
+            self._was_playing = False
+            return events
+
+        playing = bool(cur.get("playing"))
+        pct = _percent(cur)
+        if self.job_active and not self._file and cur.get("file"):
+            # a restarted Controller has no selected file at first (job_resumed with file "");
+            # take it from the snapshot once it appears so the end event names the job
+            self._file = str(cur.get("file"))
+        if self._conn_lost:  # reconnected while a job was tracked
+            if playing:
+                self._conn_lost = False
+                self._flag_seen = True
+                self._was_playing = True
+                self._idle_seen = True
+                if pct is not None:
+                    self._max_pct = max(self._max_pct or 0.0, pct)
+                events.append(self._ev("job_resumed", file=self._file or (cur.get("file") or ""), reason="reconnect"))
+            elif now - self._connected_at >= self.reconnect_grace:
+                events += self._end_job("job_ended_unknown", "reconnect")
+            return events
+
+        if playing:
+            if self.job_active and pct is not None:
+                self._max_pct = max(self._max_pct or 0.0, pct)
+            if not self._was_playing:  # rising edge
+                cfile = cur.get("file") or ""
+                if self.job_active and self._pending_end is not None:
+                    if cfile and self._file and not _same_file(cfile, self._file):
+                        events += self._finalize_now(cs)
+                        events += self._start_job(cfile)
+                        self._flag_seen = True
+                    else:
+                        self._pending_end = None  # flag flickered - the same job goes on
+                elif not self.job_active:
+                    if self._idle_seen:
+                        events += self._start_job(cfile)
+                    else:  # already playing in the first connected snapshot: restart / reconnect
+                        events += self._start_job(cfile, "job_resumed", reason="already_playing")
+                    self._flag_seen = True
+                if self.job_active and pct is not None:
+                    self._max_pct = max(self._max_pct or 0.0, pct)
+            self._flag_seen = self._flag_seen or self.job_active
             self._pending_end = None
+        else:
+            self._idle_seen = True
+            if self._was_playing and self.job_active:
+                self._pending_end = now
+        self._was_playing = playing
 
-        if not is_conn and self._job_active and not self._end_reported:
-            events += self._end_job("job_aborted", "disconnect")
-        elif self._pending_end is not None and now - self._pending_end >= self.end_grace:
-            kind = "job_aborted" if (self._saw_alarm_in_job or cs == "Alarm") else "job_finished"
-            events += self._end_job(kind, "status")
+        if self.job_active:
+            if self._pending_end is not None:
+                dt = now - self._pending_end
+                kind, source = self._status_end_kind(cs)
+                if dt >= (self.finish_wait if kind == "job_finished" else self.end_grace):
+                    events += self._end_job(kind, source)
+            elif not self._flag_seen and now - self._started_at >= self.start_timeout:
+                events += self._end_job("job_aborted", "not_started")
         return events
 
 
@@ -361,6 +562,11 @@ class Hub:
         self._listeners: list[Callable[[dict], None]] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self.detector = detector or EventDetector()
+        self._snap["boot"] = self.boot
+        self._tool_wait_since: float | None = None
+        self._alarm_since: float | None = None
+        self._prev_state: str | None = None
+        self._closed = False
 
     # --- producer side -------------------------------------------------
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -370,6 +576,11 @@ class Hub:
         with self._subs_lock:
             self._listeners.append(fn)
 
+    def remove_listener(self, fn: Callable[[dict], None]) -> None:
+        with self._subs_lock:
+            if fn in self._listeners:
+                self._listeners.remove(fn)
+
     def snapshot(self) -> dict:
         with self._lock:
             return dict(self._snap)
@@ -378,10 +589,27 @@ class Hub:
         with self._lock:
             return list(self._events)
 
+    def _decorate(self, snap: dict) -> dict:
+        """Lock held. Copy of the adapter snapshot plus the hub's own fields:
+        `boot` (server boot id, same as in event ids), `tool_wait_since` / `alarm_since` (epoch seconds
+        when the state entered Tool / Alarm, else None)."""
+        snap = dict(snap)
+        state = snap.get("state")
+        now = self._clock()
+        if state != self._prev_state:
+            self._tool_wait_since = now if state == "Tool" else None
+            self._alarm_since = now if state == "Alarm" else None
+            self._prev_state = state
+        snap["boot"] = self.boot
+        snap["tool_wait_since"] = self._tool_wait_since
+        snap["alarm_since"] = self._alarm_since
+        return snap
+
     def publish(self, snap: dict) -> list[dict]:
         with self._lock:
             events = self.detector.feed(snap)
-            self._snap = dict(snap)
+            snap = self._decorate(snap)
+            self._snap = snap
             stamped = self._stamp(events)
             self._sample_state(self._snap)
         self._broadcast({"kind": "state", "data": snap})
@@ -495,6 +723,13 @@ class Hub:
         with self._subs_lock:
             self._subs.add(q)
         return q
+
+    def close_subscribers(self) -> None:
+        """Shutdown: tell every SSE stream to finish (call on the web loop)."""
+        with self._subs_lock:
+            subs = list(self._subs)
+        for q in subs:
+            _put_drop_oldest(q, {"kind": "close", "data": {}})
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
         with self._subs_lock:

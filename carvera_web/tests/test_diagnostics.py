@@ -48,7 +48,8 @@ def test_state_history_skips_unchanged_snapshots():
     clk.t += 1.0
     hub.publish(_snap(0, "Alarm"))
     h = hub.state_history()
-    assert len(h) == 2 and h[1]["changed"] == {"state": "Alarm"}
+    # the hub adds alarm_since (epoch s when Alarm was entered) to the snapshot
+    assert len(h) == 2 and h[1]["changed"] == {"state": "Alarm", "alarm_since": clk.t}
 
 
 def test_event_history_keeps_window_and_bound():

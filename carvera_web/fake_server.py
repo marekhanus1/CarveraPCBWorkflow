@@ -7,7 +7,8 @@
 Logs to carvera_web/logs/carvera_web.log (or --log-dir / CARVERA_WEB_LOG_DIR) and stderr.
 
 Scenarios (simulate what the user does in the Controller):
-    POST /api/fake/scenario {"name": "start"|"tool_done"|"alarm"|"clear_alarm"|"disconnect"|"connect"}
+    POST /api/fake/scenario {"name": "start"|"tool_done"|"alarm"|"clear_alarm"|"stop"|"disconnect"|"connect"|
+                                     "disconnect_mid_job"|"disconnect_end"}
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ def main(argv=None):
     ap.add_argument("--speed", type=float, default=1.0, help="simulation speed multiplier")
     ap.add_argument("--tool-wait", type=float, default=8.0,
                     help="seconds until the simulated user confirms a tool change in the Controller")
+    ap.add_argument("--reconnect-after", type=float, default=6.0,
+                    help="disconnect_* scenarios: seconds until the simulated USB link comes back")
     ap.add_argument("--pid-file", default=None, help="optional PID file (flock-ed, like the launcher's)")
     args = ap.parse_args(argv)
     logsetup.setup_logging(args.log_dir, stderr=True)
@@ -45,7 +48,7 @@ def main(argv=None):
 
     store, sec = build_services(args)
     hub = core.Hub()
-    adapter = FakeAdapter(hub, speed=args.speed, tool_wait=args.tool_wait)
+    adapter = FakeAdapter(hub, speed=args.speed, tool_wait=args.tool_wait, reconnect_after=args.reconnect_after)
     srv = WebServerThread(create_app(hub, adapter, jobs=store, security_cfg=sec, bugreports=build_bugreports(args)),
                           args.host, args.port).start()
     adapter.attach()

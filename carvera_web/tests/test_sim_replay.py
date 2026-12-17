@@ -82,7 +82,7 @@ def test_full_run_two_pcb_jobs_events():
     # before the next 4 Hz status sample - so job B is seen ending in Alarm (-> job_aborted),
     # exactly what the 4 Hz adapter would see as well. Then the Controller was closed.
     assert types == (["job_started"] + changes + ["job_finished"]
-                     + ["job_started"] + changes + ["alarm", "job_aborted", "disconnected"]), types
+                     + ["job_started"] + changes + ["alarm", "job_aborted", "alarm_cleared", "disconnected"]), types
 
 
 def test_tool_change_numbers_and_done_tool_not_minus_one():
@@ -107,7 +107,7 @@ def test_job_finished_only_after_real_end_not_on_idle_or_100_percent():
     assert len(drops) == 2 and len(finished) == 1  # job B: see test_full_run_two_pcb_jobs_events
     drop, fin = drops[0], finished[0]
     assert fin >= drop  # never before is_playing dropped (not on mid-job Idle, not on 100 %)
-    assert fin - drop < 3.0  # but promptly (end_grace)
+    assert fin - drop < 4.5  # but promptly (finish_wait: a late "Aborted …" line could still come)
     # 100 % arrives several seconds before the job really ends
     assert first_100[0] < drops[0] - 2
     assert all(e.get("source") == "status" for e in events if e["type"] == "job_finished")
@@ -123,7 +123,7 @@ def test_estop_alarm_message_and_no_alarm_from_halt_reason():
 
 def test_unhomed_play_gives_alarm_only():
     events, recs = replay("sim_run_unhomed.jsonl")
-    assert [e["type"] for e in events] == ["alarm", "disconnected"]
+    assert [e["type"] for e in events] == ["alarm", "alarm_cleared", "disconnected"]
     assert "not been homed" in events[0]["message"]
     # halt_reason stays 2 after unlock - Idle again, no further alarm events
     last_idle = [r for r in recs if "vars" in r and r["vars"]["state"] == "Idle"][-1]
@@ -173,7 +173,7 @@ def test_hub_run_finish_then_stop_during_tool_change():
     drop = next(b["t"] for a, b in zip(vars_recs, vars_recs[1:])
                 if a["vars"]["app.playing"] and not b["vars"]["app.playing"])
     (fin,) = [e["ts"] for e in events if e["type"] == "job_finished"]
-    assert drop <= fin < drop + 3
+    assert drop <= fin < drop + 4.5
 
 
 def test_estop_while_waiting_for_tool_cancels_tool_change():

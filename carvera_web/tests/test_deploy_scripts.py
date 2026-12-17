@@ -1,16 +1,26 @@
-"""deploy/carvera-web-{restart,stop,start}.sh against a real fake server (subprocess, free port).
+"""deploy/carvera-web-{restart,stop,start}.sh against fake servers / dummies (subprocesses, free ports).
 
-Only --dry-run is used, so nothing is stopped or started; --no-systemd so the user's systemd
-state does not matter; CARVERA_WEB_CONF points nowhere so a local deploy/carvera-web.conf is ignored.
+Safety of the tests themselves:
+- every script run gets explicit --port/--pid-file (=> implied --no-systemd) or test env values,
+  CARVERA_WEB_CONF=/nonexistent, a scratch CARVERA_WEB_LOG_DIR,
+- `systemctl` is a PATH stub (never the real user manager),
+- CARVERA_WEB_PYTHON is a guard wrapper that maps "-m carvera_web.launcher" to the FAKE server
+  (with scratch dirs) and refuses anything else, so even a buggy start never runs the real Controller.
 """
 
 import json
 import os
 import re
 import shutil
+import signal
+import socket
+import stat
 import subprocess
 import sys
+import textwrap
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import requests
@@ -20,14 +30,162 @@ from carvera_web.jobs import DEFAULT_LIBRARY_PATH
 from .helpers import REPO, free_port
 
 DEPLOY = REPO / "deploy"
-pytestmark = pytest.mark.skipif(not (shutil.which("bash") and shutil.which("curl") and shutil.which("flock")),
-                                reason="bash/curl/flock required")
+pytestmark = pytest.mark.skipif(
+    not all(shutil.which(x) for x in ("bash", "curl", "flock", "timeout", "setsid")),
+    reason="bash/curl/flock/timeout/setsid required")
+
+# ---------------------------------------------------------------------------------------- helpers
+
+SYSTEMCTL_STUB = r"""#!/bin/bash
+echo "$*" >> "$STUB_LOG"
+case "$*" in
+  "--user show-environment")
+    [ "${STUB_SD:-0}" = 1 ] || exit 1
+    echo "DISPLAY=${STUB_DISPLAY:-:0}"; echo "XAUTHORITY=/stub/xauth" ;;
+  "--user is-active --quiet "*) [ "${STUB_ACTIVE:-0}" = 1 ] ;;
+  "--user is-enabled --quiet "*) [ "${STUB_ENABLED:-0}" = 1 ] ;;
+  "--user show -p MainPID --value "*) echo "${STUB_MAINPID:-0}" ;;
+  "--user show -p ActiveState --value "*) echo active ;;
+  *) exit 0 ;;
+esac
+"""
+
+# Dummy "launcher": a package named carvera_web in a scratch dir, run as `-m carvera_web.fake_server`
+# (exact cmdline the scripts accept). Holds the flock-ed PID file, serves /api/state and /api/jobs
+# from files in DUMMY_DIR ("__NOW__" -> time.time(); missing file -> HTTP 500), signal behaviour
+# from DUMMY_SIGNALS: exit (default) | ignore_int | ignore_all.
+DUMMY_MAIN = r'''
+import fcntl, os, signal, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+d = os.environ["DUMMY_DIR"]
+a = sys.argv[1:]
+port, pidf = int(a[a.index("--port") + 1]), a[a.index("--pid-file") + 1]
+mode = os.environ.get("DUMMY_SIGNALS", "exit")
+if mode in ("ignore_int", "ignore_all"):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+else:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+if mode == "ignore_all":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+f = open(pidf, "a+")
+fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+os.ftruncate(f.fileno(), 0)
+os.pwrite(f.fileno(), b"%d\n" % os.getpid(), 0)
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        name = {"/api/state": "state.json", "/api/jobs": "jobs.json"}.get(self.path)
+        try:
+            body = open(os.path.join(d, name), "rb").read().replace(b"__NOW__", str(time.time()).encode())
+        except (TypeError, OSError):
+            self.send_response(500); self.end_headers(); return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+
+srv = HTTPServer(("127.0.0.1", port), H)
+open(os.path.join(d, "dummy_up"), "w").write(str(os.getpid()))
+try:
+    srv.serve_forever()
+except KeyboardInterrupt:
+    pass
+'''
+
+IDLE = {"ready": True, "ts": "__NOW__", "connected": True, "state": "Idle", "playing": False,
+        "busy": False, "upload_in_progress": False, "upload": {"state": "idle", "file": ""}}
+
+
+def _state_body(**kw):
+    d = dict(IDLE)
+    for k, v in kw.items():
+        if v is _DEL:
+            d.pop(k, None)
+        else:
+            d[k] = v
+    return json.dumps(d).replace('"__NOW__"', "__NOW__")
+
+
+_DEL = object()
+
+
+def _wait(pred, timeout=15):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # zombie of our own child counts as dead
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+@pytest.fixture
+def env(tmp_path):
+    """Base environment for the scripts (systemctl stub, guard python wrapper, scratch dirs)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "systemctl"
+    stub.write_text(SYSTEMCTL_STUB)
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    lib = tmp_path / "tool_library.json"
+    shutil.copyfile(DEFAULT_LIBRARY_PATH, lib)
+    wrapper = bin_dir / "launcher-python"
+    wrapper.write_text(textwrap.dedent("""\
+        #!/bin/bash
+        # test guard: never run the real launcher; map it to the fake server with scratch dirs
+        [ "$1" = -m ] && [ "$2" = carvera_web.launcher ] || {{ echo "guard: refusing $*" >&2; exit 99; }}
+        shift 2
+        [ -n "${{WRAPPER_FAIL:-}}" ] && {{ echo "guard: simulated crash" >&2; exit 1; }}
+        exec {py} -m carvera_web.fake_server "$@" --jobs {t}/wjobs --library {lib} --log-dir {t}/wlogs \\
+            --bugreports {t}/wbr --speed 2 --tool-wait 1000
+        """).format(py=sys.executable, t=tmp_path, lib=lib))
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    e = {k: v for k, v in os.environ.items()
+         if not k.startswith("CARVERA_WEB_") and k not in ("SSH_CONNECTION", "WAYLAND_DISPLAY", "PYTHONPATH")}
+    e.update(PATH="%s:%s" % (bin_dir, os.environ.get("PATH", "")), LC_ALL="C.UTF-8",
+             CARVERA_WEB_CONF="/nonexistent", CARVERA_WEB_LOG_DIR=str(tmp_path / "slogs"),
+             CARVERA_WEB_PYTHON=str(wrapper), CARVERA_WEB_PORT=str(free_port()),
+             CARVERA_WEB_PID_FILE=str(tmp_path / "default-test.pid"),
+             STUB_LOG=str(tmp_path / "systemctl.log"), DISPLAY=":99", TMPDIR=str(tmp_path))
+    return e
+
+
+def _run(name, env, *args, timeout=60, **extra_env):
+    e = dict(env)
+    e.update({k: str(v) for k, v in extra_env.items()})
+    r = subprocess.run(["bash", str(DEPLOY / name), *map(str, args)], capture_output=True, text=True,
+                       env=e, timeout=timeout)
+    return r.returncode, r.stdout + r.stderr
+
+
+def _script(name, env, port, pid_file, *extra, **extra_env):
+    return _run(name, env, "--port", port, "--pid-file", pid_file, *extra, **extra_env)
+
+
+def _stub_calls(env):
+    p = env["STUB_LOG"]
+    return open(p).read() if os.path.exists(p) else ""
 
 
 @pytest.fixture
 def fake(tmp_path):
     port = free_port()
-    lib = tmp_path / "tool_library.json"
+    lib = tmp_path / "fake_library.json"
     shutil.copyfile(DEFAULT_LIBRARY_PATH, lib)
     pid_file = tmp_path / "run" / "fake.pid"
     log = open(tmp_path / "fake.out", "w")
@@ -67,83 +225,668 @@ def fake(tmp_path):
     log.close()
 
 
-def _script(name, port, pid_file, *extra):
-    env = dict(os.environ, CARVERA_WEB_CONF="/nonexistent", LC_ALL="C.UTF-8")
-    for k in ("CARVERA_WEB_PORT", "CARVERA_WEB_PID_FILE"):
-        env.pop(k, None)
-    r = subprocess.run(["bash", str(DEPLOY / name), "--port", str(port), "--pid-file", str(pid_file),
-                        "--no-systemd", *extra], capture_output=True, text=True, env=env, timeout=60)
-    return r.returncode, r.stdout + r.stderr
+class Dummy:
+    def __init__(self, tmp_path, signals="exit", name="dummy"):
+        self.dir = tmp_path / name
+        pkg = self.dir / "pkg" / "carvera_web"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "fake_server.py").write_text(DUMMY_MAIN)
+        self.port = free_port()
+        self.pid_file = self.dir / "dummy.pid"
+        self.set_state(_state_body())
+        self.set_jobs("[]")
+        e = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONSAFEPATH")}
+        e.update(DUMMY_DIR=str(self.dir), DUMMY_SIGNALS=signals)
+        self.proc = subprocess.Popen([sys.executable, "-m", "carvera_web.fake_server", "--port", str(self.port),
+                                      "--pid-file", str(self.pid_file)], cwd=str(self.dir / "pkg"), env=e,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # make sure the DUMMY started (not the real fake server from the repo)
+        if not _wait(lambda: (self.dir / "dummy_up").exists(), 10):
+            self.proc.kill()
+            raise AssertionError("dummy did not start")
+        assert (self.dir / "dummy_up").read_text() == str(self.proc.pid)
+
+    @property
+    def pid(self):
+        return self.proc.pid
+
+    def set_state(self, body):
+        (self.dir / "state.json").write_text(body)
+
+    def set_jobs(self, body):
+        if body is None:
+            (self.dir / "jobs.json").unlink(missing_ok=True)
+        else:
+            (self.dir / "jobs.json").write_text(body)
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(10)
 
 
-def _wait(pred, timeout=15):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        if pred():
-            return True
-        time.sleep(0.1)
-    return False
+@pytest.fixture
+def dummies(tmp_path):
+    made = []
+
+    def make(signals="exit"):
+        d = Dummy(tmp_path, signals, name="dummy%d" % len(made))
+        made.append(d)
+        return d
+
+    yield make
+    for d in made:
+        d.close()
 
 
-def test_restart_refuses_during_job_and_tool_change_allows_idle(fake):
+# ------------------------------------------------------------------------- integration with the fake
+
+def test_restart_refuses_during_job_and_tool_change_allows_idle(fake, env):
     port, pid_file = fake["port"], fake["pid_file"]
     assert _wait(lambda: pid_file.exists())
     pid = pid_file.read_text().strip()
     assert pid == str(fake["proc"].pid)
 
+    # a fake server must not be "restarted" into the real Controller
+    rc, out = _script("carvera-web-restart.sh", env, port, pid_file, "--dry-run")
+    assert rc == 1 and "fake server" in out, out
+    rc, out = _script("carvera-web-restart.sh", env, port, pid_file, "--dry-run", "--force")
+    assert rc == 1 and "fake server" in out, out
+
+    allow = {"CARVERA_WEB_ALLOW_FAKE": 1}
     # Idle -> allowed; dry-run names the process and the start command but touches nothing
-    rc, out = _script("carvera-web-restart.sh", port, pid_file, "--dry-run")
+    rc, out = _script("carvera-web-restart.sh", env, port, pid_file, "--dry-run", **allow)
     assert rc == 0, out
     assert "kontrola stavu OK" in out
     assert "[dry-run] zastavil bych proces %s" % pid in out
     assert "[dry-run] potom bych spustil" in out and "carvera_web.launcher" in out
+    assert "grafická relace z prostředí: DISPLAY=:99" in out
     assert fake["proc"].poll() is None
 
     # running job -> refused with exit 2 and a Czech reason
     fake["scenario"]("start")  # speed 2: Run for ~5 s, then Tool (until tool_done)
     assert _wait(lambda: fake["state"]()["playing"])
-    rc, out = _script("carvera-web-restart.sh", port, pid_file, "--dry-run")
+    rc, out = _script("carvera-web-restart.sh", env, port, pid_file, "--dry-run", **allow)
     assert rc == 2, out
     assert "ODMÍTNUTO" in out and "běží úloha" in out
-    rc, out = _script("carvera-web-stop.sh", port, pid_file, "--dry-run")
+    rc, out = _script("carvera-web-stop.sh", env, port, pid_file, "--dry-run")
     assert rc == 2 and "ODMÍTNUTO" in out
 
     # waiting for a tool change -> refused
     assert _wait(lambda: fake["state"]()["state"] == "Tool")
-    rc, out = _script("carvera-web-restart.sh", port, pid_file, "--dry-run")
+    rc, out = _script("carvera-web-restart.sh", env, port, pid_file, "--dry-run", **allow)
     assert rc == 2 and "výměnu nástroje" in out, out
 
     # --force skips the check (still dry-run)
-    rc, out = _script("carvera-web-restart.sh", port, pid_file, "--dry-run", "--force")
+    rc, out = _script("carvera-web-restart.sh", env, port, pid_file, "--dry-run", "--force", **allow)
     assert rc == 0 and "--force" in out, out
 
     # job finishes -> Idle -> allowed again
     fake["scenario"]("tool_done")
     assert _wait(lambda: fake["state"]()["state"] == "Idle" and not fake["state"]()["playing"], timeout=30)
-    rc, out = _script("carvera-web-stop.sh", port, pid_file, "--dry-run")
+    rc, out = _script("carvera-web-stop.sh", env, port, pid_file, "--dry-run")
     assert rc == 0 and "[dry-run] zastavil bych proces %s" % pid in out, out
     assert fake["proc"].poll() is None
+    assert "Traceback" not in out
 
 
-def test_scripts_refuse_when_state_cannot_be_verified(fake):
-    # PID file says "running" but nothing answers on that port -> exit 3
+def test_scripts_refuse_when_state_cannot_be_verified(fake, env):
+    # PID file says "running" but nothing answers on that port -> exit 3, "web ... neodpovídá"
     assert _wait(lambda: fake["pid_file"].exists())
-    rc, out = _script("carvera-web-stop.sh", free_port(), fake["pid_file"], "--dry-run")
-    assert rc == 3 and "nelze ověřit" in out, out
+    rc, out = _script("carvera-web-stop.sh", env, free_port(), fake["pid_file"], "--dry-run")
+    assert rc == 3 and "nelze ověřit" in out and "neodpovídá" in out, out
 
 
-def test_start_detects_running_instance_and_stale_pid_file(fake, tmp_path):
+def test_start_detects_running_instance_and_stale_pid_file(fake, env, tmp_path):
     assert _wait(lambda: fake["pid_file"].exists())
-    rc, out = _script("carvera-web-start.sh", fake["port"], fake["pid_file"], "--dry-run")
+    rc, out = _script("carvera-web-start.sh", env, fake["port"], fake["pid_file"], "--dry-run")
     assert rc == 0 and "už běží (PID %s)" % fake["proc"].pid in out, out
     stale = tmp_path / "stale.pid"
     stale.write_text("%d\n" % os.getpid())  # live pid, but nobody holds the lock -> stale
-    rc, out = _script("carvera-web-start.sh", free_port(), stale, "--dry-run")
+    rc, out = _script("carvera-web-start.sh", env, free_port(), stale, "--dry-run")
     assert rc == 0 and "[dry-run] spustil bych" in out, out
-    rc, out = _script("carvera-web-stop.sh", free_port(), stale, "--dry-run")
+    rc, out = _script("carvera-web-stop.sh", env, free_port(), stale, "--dry-run")
     assert rc == 0 and "neběží" in out, out
 
 
+def test_restart_real_run_with_fake_wrapper(fake, env, tmp_path):
+    """Non-dry-run restart: SIGINT the fake, start a new one through the guard wrapper."""
+    port, pid_file = fake["port"], fake["pid_file"]
+    assert _wait(lambda: pid_file.exists())
+    old = fake["proc"].pid
+    rc, out = _script("carvera-web-restart.sh", env, port, pid_file, CARVERA_WEB_ALLOW_FAKE=1)
+    new_pid = None
+    try:
+        assert rc == 0, out
+        assert "posílám SIGINT procesu %d" % old in out and "kontrola stavu těsně před zastavením OK" in out
+        assert fake["proc"].wait(5) is not None
+        m = re.search(r"běží: PID (\d+)", out)
+        assert m, out
+        new_pid = int(m.group(1))
+        assert new_pid != old and pid_file.read_text().strip() == str(new_pid)
+        assert requests.get("http://127.0.0.1:%d/api/state" % port, timeout=2).json()["fake"] is True
+        assert (tmp_path / "slogs" / "launcher.out").exists()
+    finally:
+        if new_pid is None and pid_file.exists():
+            txt = pid_file.read_text().strip()
+            new_pid = int(txt) if txt.isdigit() and int(txt) != old else None
+        if new_pid:
+            os.kill(new_pid, signal.SIGTERM)
+            _wait(lambda: not _alive(new_pid), 10)
+
+
+# ------------------------------------------------------------------------- fail-safe state check (D1)
+
+STATE_CASES = [
+    # (description, state body, jobs body or None for HTTP 500, expected rc, expected text)
+    ("empty object", "{}", "[]", 3, "ready"),
+    ("JSON list", "[]", "[]", 3, "není JSON objekt"),
+    ("not JSON", "<html>hi</html>", "[]", 3, "není platný JSON"),
+    ("not ready", json.dumps({"ready": False, "connected": False, "state": "N/A"}), "[]", 3, "ready"),
+    ("stale ts", _state_body(ts=1), "[]", 3, "zastaralý"),
+    ("future ts", _state_body(ts=time.time() + 3600), "[]", 3, "zastaralý"),
+    ("missing ts", _state_body(ts=_DEL), "[]", 3, "'ts'"),
+    ("ts as string", _state_body(ts="now"), "[]", 3, "'ts'"),
+    ("missing playing", _state_body(playing=_DEL), "[]", 3, "'playing'"),
+    ("playing as string", _state_body(playing="no"), "[]", 3, "'playing'"),
+    ("missing state", _state_body(state=_DEL), "[]", 3, "'state'"),
+    ("renamed keys", json.dumps({"ready": True, "ts": "__NOW__", "connected": True, "machine_state": "Run",
+                                 "is_playing": True}).replace('"__NOW__"', "__NOW__"), "[]", 3, "chybí klíč"),
+    ("upload as string", _state_body(upload="uploading"), "[]", 3, "'upload'"),
+    ("busy as string", _state_body(busy="yes"), "[]", 3, "'busy'"),
+    ("Door state", _state_body(state="Door"), "[]", 2, "stavu Door"),
+    ("Run state", _state_body(state="Run"), "[]", 2, "stavu Run"),
+    ("Hold state", _state_body(state="Hold"), "[]", 2, "stavu Hold"),
+    ("Home state", _state_body(state="Home"), "[]", 2, "stavu Home"),
+    ("Tool", _state_body(state="Tool"), "[]", 2, "výměnu nástroje"),
+    ("playing while Idle", _state_body(playing=True, file="/sd/gcodes/a.nc", progress={"percent": 40}),
+     "[]", 2, "běží úloha /sd/gcodes/a.nc (40 %)"),
+    ("controller loading", _state_body(controller_loading=True), "[]", 2, "připojuje"),
+    ("upload in progress", _state_body(upload_in_progress=True, upload={"state": "uploading", "file": "x.nc"}),
+     "[]", 2, "přenos souboru do Carvery (x.nc)"),
+    ("busy", _state_body(busy=True), "[]", 2, "přenáší / načítá"),
+    ("generating", _state_body(), json.dumps([{"id": "j1", "name": "Deska", "status": "generating"}]), 2,
+     "generuje se G-code (job Deska)"),
+    ("jobs HTTP 500", _state_body(), None, 3, "/api/jobs"),
+    ("jobs not a list", _state_body(), json.dumps({"jobs": []}), 3, "není JSON seznam"),
+    ("jobs not JSON", _state_body(), "oops", 3, "/api/jobs není platný JSON"),
+    ("Idle", _state_body(), "[]", 0, "kontrola stavu OK"),
+    ("Alarm", _state_body(state="Alarm"), "[]", 0, "kontrola stavu OK"),
+    ("Sleep", _state_body(state="Sleep"), "[]", 0, "kontrola stavu OK"),
+    ("disconnected", _state_body(connected=False, state="N/A"), "[]", 0, "odpojeno"),
+    ("progress null", _state_body(progress=None), "[]", 0, "kontrola stavu OK"),
+    ("big jobs list (no argv limit)", _state_body(),
+     json.dumps([{"id": "j%d" % i, "name": "x" * 200, "status": "ready"} for i in range(15000)]), 0,
+     "kontrola stavu OK"),
+]
+
+
+def test_state_check_fails_safe(dummies, env):
+    d = dummies()
+    for desc, body, jobs, want_rc, want_text in STATE_CASES:
+        d.set_state(body)
+        d.set_jobs(jobs)
+        rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, "--dry-run")
+        assert rc == want_rc, (desc, out)
+        assert want_text in out, (desc, out)
+        assert "Traceback" not in out, (desc, out)
+        if want_rc == 3:
+            assert "nelze ověřit" in out and ("neplatná odpověď" in out or "neodpovídá" in out), (desc, out)
+        if want_rc == 0:
+            assert "[dry-run] zastavil bych proces %d" % d.pid in out, (desc, out)
+    assert d.proc.poll() is None
+
+
+def test_state_http_error_is_not_responding(dummies, env):
+    d = dummies()
+    (d.dir / "state.json").unlink()  # -> HTTP 500
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, "--dry-run")
+    assert rc == 3 and "neodpovídá (/api/state)" in out, out
+
+
+# ------------------------------------------------------------------------- unmanaged port (D2)
+
+class _Plain(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"ready": True, "ts": time.time(), "connected": True, "state": "Idle",
+                           "playing": False, "fake": True}).encode() if self.path == "/api/state" else b"[]"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def plain_http():
+    srv = HTTPServer(("127.0.0.1", 0), _Plain)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_restart_and_start_refuse_unmanaged_port(plain_http, env, tmp_path):
+    no_pid = tmp_path / "none.pid"
+    for script, extra in (("carvera-web-restart.sh", ["--dry-run"]), ("carvera-web-restart.sh", []),
+                          ("carvera-web-start.sh", ["--dry-run"]), ("carvera-web-start.sh", []),
+                          ("carvera-web-restart.sh", ["--force"])):
+        rc, out = _script(script, env, plain_http, no_pid, *extra)
+        assert rc == 1 and "neumím zastavit" in out, (script, extra, out)
+        assert "spouštím launcher" not in out
+    rc, out = _script("carvera-web-stop.sh", env, plain_http, no_pid)
+    assert rc == 1 and "neumím zastavit" in out, out
+    assert not (tmp_path / "slogs" / "launcher.out").exists()
+
+
+def test_start_refuses_non_http_listener(env, tmp_path):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    try:
+        rc, out = _script("carvera-web-start.sh", env, s.getsockname()[1], tmp_path / "none.pid")
+        assert rc == 1 and "neumím zastavit" in out, out
+    finally:
+        s.close()
+
+
+# ------------------------------------------------------------------------- real stop path (signals, D4)
+
+def test_stop_sigint(dummies, env):
+    d = dummies("exit")
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, "--timeout", "5")
+    assert rc == 0 and "posílám SIGINT procesu %d" % d.pid in out and "zastaveno." in out, out
+    assert "kontrola stavu těsně před zastavením OK" in out
+    assert d.proc.wait(5) is not None
+
+
+def test_stop_sigterm_after_timeout(dummies, env):
+    d = dummies("ignore_int")
+    t0 = time.time()
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, "--timeout", "1")
+    assert rc == 0 and "SIGTERM" in out, out
+    assert d.proc.wait(5) == -signal.SIGTERM
+    assert time.time() - t0 < 10
+
+
+def test_stop_unkillable_then_force_sigkill(dummies, env):
+    d = dummies("ignore_all")
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, "--timeout", "1",
+                      CARVERA_WEB_TERM_TIMEOUT=1)
+    assert rc == 4 and "nepodařilo zastavit" in out, out
+    assert d.proc.poll() is None
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, "--timeout", "1", "--force",
+                      CARVERA_WEB_TERM_TIMEOUT=1)
+    assert rc == 0 and "SIGKILL" in out, out
+    assert d.proc.wait(5) == -signal.SIGKILL
+
+
+def test_stop_refused_while_working_sends_no_signal(dummies, env):
+    d = dummies("exit")
+    d.set_state(_state_body(state="Run", playing=True))
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file)
+    assert rc == 2, out
+    assert "SIGINT" not in out and d.proc.poll() is None
+
+
+@pytest.mark.parametrize("args, msg", [
+    (["--timeout", "1.5"], "neplatný --timeout"),
+    (["--timeout=abc"], "neplatný --timeout"),
+    (["--timeout", "0"], "neplatný --timeout"),
+    (["--timeout"], "potřebuje hodnotu"),
+    (["--timeout", "--force"], "potřebuje hodnotu"),
+    (["--port"], "potřebuje hodnotu"),
+    (["--pid-file"], "potřebuje hodnotu"),
+    (["--port", "abc"], "neplatný port"),
+    (["--port", "70000"], "neplatný port"),
+    (["--bogus"], "neznámá volba"),
+])
+def test_option_validation(env, args, msg):
+    rc, out = _run("carvera-web-stop.sh", env, *args)
+    assert rc == 1 and msg in out, out
+    assert "syntax error" not in out and "unbound variable" not in out
+
+
+def test_missing_launcher_python_is_an_error(env, tmp_path):
+    rc, out = _script("carvera-web-start.sh", env, free_port(), tmp_path / "x.pid", "--dry-run",
+                      CARVERA_WEB_PYTHON=tmp_path / "nope" / "python")
+    assert rc == 1 and "neexistuje" in out, out
+
+
+def test_wait_up_stops_when_child_dies(env, tmp_path):
+    t0 = time.time()
+    rc, out = _script("carvera-web-start.sh", env, free_port(), tmp_path / "x.pid", WRAPPER_FAIL=1)
+    assert rc == 1 and "skončil hned po startu" in out and "simulated crash" in out, out
+    assert time.time() - t0 < 15
+
+
+# ------------------------------------------------------------------------- systemd branches (D3, D8a)
+
+def test_explicit_port_ignores_active_unit(dummies, env):
+    d = dummies("exit")
+    sd = dict(STUB_SD=1, STUB_ACTIVE=1, STUB_ENABLED=1, STUB_MAINPID=12345)
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, "--dry-run", **sd)
+    assert rc == 0 and "[dry-run] zastavil bych proces %d" % d.pid in out, out
+    assert "systemctl" not in out
+    rc, out = _script("carvera-web-stop.sh", env, d.port, d.pid_file, **sd)
+    assert rc == 0 and "posílám SIGINT procesu %d" % d.pid in out, out
+    assert d.proc.wait(5) is not None
+    calls = _stub_calls(env)
+    assert "stop" not in calls.replace("show-environment", ""), calls
+
+
+def test_systemd_branch_when_unit_runs_our_process(dummies, env):
+    d = dummies("exit")
+    e = dict(env, CARVERA_WEB_PORT=str(d.port), CARVERA_WEB_PID_FILE=str(d.pid_file))
+    sd = dict(STUB_SD=1, STUB_ACTIVE=1, STUB_ENABLED=1, STUB_MAINPID=d.pid)
+    rc, out = _run("carvera-web-stop.sh", e, "--dry-run", **sd)
+    assert rc == 0 and "[dry-run] zastavil bych: systemctl --user stop carvera-web.service" in out, out
+    rc, out = _run("carvera-web-stop.sh", e, **sd)
+    assert rc == 0 and "systemctl --user stop carvera-web.service" in out, out
+    assert "--user stop carvera-web.service" in _stub_calls(env)
+    assert d.proc.poll() is None  # the (stubbed) unit stop, not our signal
+    # --no-systemd: the PID path even with an active unit
+    rc, out = _run("carvera-web-stop.sh", e, "--dry-run", "--no-systemd", **sd)
+    assert rc == 0 and "[dry-run] zastavil bych proces %d" % d.pid in out, out
+
+
+def test_systemd_unit_with_other_mainpid_is_not_ours(dummies, env):
+    d = dummies("exit")
+    e = dict(env, CARVERA_WEB_PORT=str(d.port), CARVERA_WEB_PID_FILE=str(d.pid_file))
+    rc, out = _run("carvera-web-restart.sh", e, "--dry-run", STUB_SD=1, STUB_ACTIVE=1, STUB_MAINPID=d.pid + 100000)
+    assert rc == 0 and "[dry-run] zastavil bych proces %d" % d.pid in out, out
+    assert "systemctl --user stop" not in out
+
+
+def test_display_from_user_manager_over_ssh(env, tmp_path):
+    args = ("carvera-web-start.sh", env, free_port(), tmp_path / "x.pid", "--dry-run")
+    rc, out = _script(*args, STUB_SD=1, STUB_DISPLAY=":0", SSH_CONNECTION="10.0.0.2 5000 10.0.0.1 22",
+                      DISPLAY="localhost:10.0")
+    assert rc == 0 and "grafická relace ze systemd --user: DISPLAY=:0" in out, out
+    rc, out = _script(*args, STUB_SD=1, STUB_DISPLAY=":0")
+    assert rc == 0 and "grafická relace z prostředí: DISPLAY=:99" in out, out
+    e = {k: v for k, v in env.items() if k != "DISPLAY"}
+    rc, out = _script("carvera-web-start.sh", e, free_port(), tmp_path / "x.pid", "--dry-run")
+    assert rc == 0 and "VAROVÁNÍ: není dostupná grafická relace" in out, out
+
+
+# ------------------------------------------------------------------------- PID file (D6, D7)
+
+def test_old_pid_in_locked_file_is_not_trusted(fake, env, tmp_path):
+    """Lock held by a new owner that has not written its PID yet; the file still names another
+    live carvera_web process (the fake) -> must not be treated as the running launcher."""
+    assert _wait(lambda: fake["pid_file"].exists())
+    pf = tmp_path / "other.pid"
+    pf.write_text("%d\n" % fake["proc"].pid)
+    holder = subprocess.Popen(["flock", "-n", str(pf), "sleep", "30"], start_new_session=True)
+    try:
+        assert _wait(lambda: subprocess.run(["flock", "-n", str(pf), "true"]).returncode != 0, 5)
+        rc, out = _script("carvera-web-stop.sh", env, free_port(), pf, "--dry-run")
+        assert rc == 0 and "neběží" in out and "zastavil bych" not in out, out
+    finally:
+        os.killpg(holder.pid, signal.SIGKILL)  # flock and its sleep child
+        holder.wait()
+
+
+def test_cmdline_match_is_exact(env, tmp_path):
+    """A process that merely mentions carvera_web in its argv is not ours."""
+    pf = tmp_path / "x.pid"
+    code = ("import fcntl,os,sys,time; f=open(sys.argv[1],'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
+            "os.ftruncate(f.fileno(),0); os.pwrite(f.fileno(), b'%d' % os.getpid(), 0); time.sleep(30)")
+    p = subprocess.Popen([sys.executable, "-c", code, str(pf), "carvera_web.launcher"])
+    try:
+        assert _wait(lambda: pf.exists() and pf.read_text().strip() == str(p.pid), 5)
+        rc, out = _script("carvera-web-stop.sh", env, free_port(), pf, "--dry-run")
+        assert rc == 0 and "neběží" in out, out
+    finally:
+        p.kill()
+        p.wait()
+
+
 def test_scripts_syntax():
-    for f in ("common.sh", "carvera-web-start.sh", "carvera-web-stop.sh", "carvera-web-restart.sh"):
+    for f in ("common.sh", "carvera-web-start.sh", "carvera-web-stop.sh", "carvera-web-restart.sh", "install.sh"):
         subprocess.run(["bash", "-n", str(DEPLOY / f)], check=True)
+
+
+def test_shellcheck_clean():
+    sc = os.environ.get("SHELLCHECK") or shutil.which("shellcheck")
+    if not sc:
+        pytest.skip("shellcheck not installed (set SHELLCHECK=/path/to/shellcheck)")
+    files = sorted(str(f) for f in DEPLOY.glob("*.sh"))
+    for extra in ([], ["-x"]):
+        r = subprocess.run([sc, *extra, *files], capture_output=True, text=True, cwd=str(REPO))
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_safety_check_script_never_tracebacks(tmp_path):
+    st = tmp_path / "s.json"
+    jb = tmp_path / "j.json"
+    for body in (b"\xff\xfe", b'{"ready": true, "ts": 1e999}', b"1", b""):
+        st.write_bytes(body)
+        jb.write_text("[]")
+        r = subprocess.run([sys.executable, "-I", str(DEPLOY / "safety_check.py"), "check", str(st), str(jb)],
+                           capture_output=True, text=True)
+        assert r.returncode == 3 and not r.stderr, (body, r.stdout, r.stderr)
+    r = subprocess.run([sys.executable, "-I", str(DEPLOY / "safety_check.py"), "check", str(tmp_path / "no")],
+                       capture_output=True, text=True)
+    assert r.returncode == 3 and not r.stderr
+
+
+# ------------------------------------------------------------------------- host without systemd (MX Linux, sysvinit)
+
+NO_SD = {"CARVERA_WEB_SYSTEMD_RUNDIR": "/nonexistent/run/systemd/system"}
+
+
+def test_no_systemd_host_uses_pid_file_and_keeps_safety_check(dummies, env):
+    """PID 1 is not systemd: even a systemctl that claims an active unit is never asked; stop/restart work
+    with the PID file and the safety check still refuses while the machine works."""
+    d = dummies("exit")
+    e = dict(env, CARVERA_WEB_PORT=str(d.port), CARVERA_WEB_PID_FILE=str(d.pid_file), **NO_SD)
+    sd = dict(STUB_SD=1, STUB_ACTIVE=1, STUB_ENABLED=1, STUB_MAINPID=d.pid)
+    rc, out = _run("carvera-web-stop.sh", e, "--dry-run", **sd)
+    assert rc == 0 and "systemd neběží jako init" in out and "[dry-run] zastavil bych proces %d" % d.pid in out, out
+    rc, out = _run("carvera-web-restart.sh", e, "--dry-run", **sd)
+    assert rc == 0 and "zastavil bych proces %d" % d.pid in out, out
+    assert "potom bych spustil: (cd" in out and "setsid nohup" in out, out
+    # machine waits for a tool change -> refused, no signal
+    d.set_state(_state_body(state="Tool"))
+    for script in ("carvera-web-restart.sh", "carvera-web-stop.sh"):
+        rc, out = _run(script, e, **sd)
+        assert rc == 2 and "ODMÍTNUTO" in out and "Tool" in out, out
+        assert d.proc.poll() is None
+    # web does not answer -> cannot verify (exit 3)
+    d.set_jobs(None)
+    rc, out = _run("carvera-web-restart.sh", e, **sd)
+    assert rc == 3 and "nelze ověřit" in out, out
+    d.set_jobs("[]")
+    d.set_state(_state_body())
+    rc, out = _run("carvera-web-stop.sh", e, **sd)
+    assert rc == 0 and "posílám SIGINT procesu %d" % d.pid in out, out
+    assert d.proc.wait(10) is not None
+    assert _stub_calls(env) == "", _stub_calls(env)  # systemctl never called
+
+
+def test_no_systemd_display_fallback_to_local_x_server(env, tmp_path):
+    x11 = tmp_path / "x11"
+    x11.mkdir()
+    e = {k: v for k, v in env.items() if k != "DISPLAY"}
+    e.update(NO_SD, CARVERA_WEB_X11_DIR=str(x11))
+    args = ("carvera-web-start.sh", e, free_port(), tmp_path / "x.pid", "--dry-run")
+    rc, out = _script(*args, STUB_SD=1)
+    assert rc == 0 and "VAROVÁNÍ: není dostupná grafická relace" in out, out
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.bind(str(x11 / "X0"))
+        rc, out = _script(*args, STUB_SD=1)
+        assert rc == 0 and "lokálního X serveru: DISPLAY=:0" in out, out
+        # SSH with a forwarded DISPLAY -> the local X server, not the remote one
+        rc, out = _script(*args, STUB_SD=1, SSH_CONNECTION="10.0.0.2 5000 10.0.0.1 22", DISPLAY="localhost:10.0")
+        assert rc == 0 and "lokálního X serveru: DISPLAY=:0" in out, out
+        # a normal desktop session keeps its own DISPLAY
+        rc, out = _script(*args, DISPLAY=":1")
+        assert rc == 0 and "z prostředí: DISPLAY=:1" in out, out
+    finally:
+        sock.close()
+    assert "show-environment" not in _stub_calls(env)
+
+
+# ------------------------------------------------------------------------- deploy/install.sh
+
+LIBS = ("libGL.so.1", "libmtdev.so.1", "libhidapi-hidraw.so.0", "libEGL.so.1", "libxcb-cursor.so.0",
+        "libxkbcommon-x11.so.0", "libxcb-icccm.so.4", "libxcb-image.so.0", "libxcb-keysyms.so.1",
+        "libxcb-render-util.so.0", "libxcb-shape.so.0", "libxcb-xkb.so.1")
+
+VENV_PY_STUB = r"""#!/bin/bash
+echo "$0 $*" >> "$STUB_LOG"
+case "$*" in
+  "-m pip install"*) exit 0 ;;
+  *carvera-controller-community*) echo 2.3.0 ;;
+  *PyQt6*) echo ok ;;
+esac
+exit 0
+"""
+
+
+def _exe(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def inst(tmp_path):
+    """A scratch copy of the repo files install.sh needs + fake HOME + PATH stubs (sudo, systemctl, id …)."""
+    repo = tmp_path / "repo"
+    (repo / "deploy").mkdir(parents=True)
+    for f in DEPLOY.iterdir():
+        if f.is_file() and f.name != "carvera-web.conf":
+            shutil.copy2(f, repo / "deploy" / f.name)
+    for f in ("requirements.txt", "requirements-dev.txt", "tool_library.json", "carvera_web/requirements.txt"):
+        (repo / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / f, repo / f)
+    home = tmp_path / "home"
+    home.mkdir()
+    bin_dir = tmp_path / "bin"
+    log = tmp_path / "stub.log"
+    _exe(bin_dir / "pcb2gcode", "#!/bin/bash\necho 3.0.4\necho 'Git commit: stub'\n")
+    _exe(bin_dir / "sudo", '#!/bin/bash\necho "sudo $*" >> "$STUB_LOG"\nexit 1\n')
+    _exe(bin_dir / "systemctl", '#!/bin/bash\necho "systemctl $*" >> "$STUB_LOG"\nexit 0\n')
+    _exe(bin_dir / "id", '#!/bin/bash\ncase "$1" in -u) echo 1000;; -un) echo tester;; -nG) echo "$STUB_GROUPS";;'
+                         ' *) echo "uid=1000(tester)";; esac\n')
+    _exe(bin_dir / "getent", '#!/bin/bash\necho "dialout:x:20:$STUB_GETENT"\n')
+    _exe(bin_dir / "xclip", "#!/bin/bash\nexit 0\n")
+    _exe(bin_dir / "fake-ldconfig", "#!/bin/bash\n" + "".join(
+        "printf '\\t%s (libc6,x86-64) => /usr/lib/%s\\n'\n" % (lib, lib) for lib in LIBS))
+    e = {k: v for k, v in os.environ.items()
+         if not k.startswith(("CARVERA_", "XDG_CONFIG", "KIVY_")) and k not in ("PCB2GCODE",)}
+    e.update(PATH="%s:%s" % (bin_dir, os.environ.get("PATH", "")), HOME=str(home), LC_ALL="C.UTF-8",
+             STUB_LOG=str(log), STUB_GROUPS="tester", STUB_GETENT="", DISPLAY=":99",
+             CARVERA_INSTALL_LDCONFIG=str(bin_dir / "fake-ldconfig"), **NO_SD)
+
+    def run(*args, **extra):
+        env2 = dict(e)
+        env2.update({k: str(v) for k, v in extra.items()})
+        r = subprocess.run(["bash", str(repo / "deploy" / "install.sh"), *args], capture_output=True, text=True,
+                           env=env2, timeout=120, cwd=str(repo))
+        return r.returncode, r.stdout + r.stderr
+
+    def stub_log():
+        return log.read_text() if log.exists() else ""
+
+    def fake_venvs():
+        for v in (repo / "carvera_web" / ".venv", repo / ".venv"):
+            _exe(v / "bin" / "python", VENV_PY_STUB)
+
+    return {"repo": repo, "home": home, "run": run, "log": stub_log, "fake_venvs": fake_venvs}
+
+
+def _tree(*roots):
+    return {str(p): (p.stat().st_mtime_ns, p.stat().st_size) for r in roots for p in sorted(r.rglob("*"))}
+
+
+def test_install_check_reports_missing_and_changes_nothing(inst):
+    auto = inst["home"] / ".config" / "autostart"
+    auto.mkdir(parents=True)
+    (auto / "carvera-controller.desktop").write_text("[Desktop Entry]\nExec=/opt/CarveraController/carveracontroller\n")
+    old = subprocess.Popen(["bash", "-c", "exec -a /opt/CarveraController/carveracontroller sleep 30"])
+    try:
+        assert _wait(lambda: "carveracontroller" in open("/proc/%d/cmdline" % old.pid).read(), 5)
+        before = _tree(inst["repo"], inst["home"])
+        rc, out = inst["run"]("--check")
+        after = _tree(inst["repo"], inst["home"])
+    finally:
+        old.kill()
+        old.wait()
+    assert rc == 1, out
+    assert "jen kontrola, nic neměním" in out
+    assert "[CHYBÍ]  carvera_web/.venv neexistuje" in out and "[CHYBÍ]  .venv neexistuje" in out, out
+    assert "není ve skupině dialout" in out and "sudo usermod -aG dialout tester" in out, out
+    assert "běží jiný (starý?) Carvera Controller: PID %d" % old.pid in out, out
+    assert "autostart starého Controlleru" in out and "carvera-controller.desktop" in out, out
+    assert "init: NENÍ systemd" in out and "pcb2gcode 3.0.4" in out, out
+    assert before == after  # nothing created / modified
+    assert inst["log"]() == ""  # no sudo, no systemctl
+
+
+def test_install_check_relogin_hint_and_missing_pcb2gcode(inst):
+    rc, out = inst["run"]("--check", STUB_GETENT="tester", PCB2GCODE="/nonexistent/pcb2gcode")
+    assert rc == 1
+    assert "odhlas se a znovu přihlas" in out, out
+    assert "pcb2gcode není v PATH" in out, out
+
+
+def test_install_mode_with_stub_venvs(inst):
+    repo, home = inst["repo"], inst["home"]
+    inst["fake_venvs"]()
+    rc, out = inst["run"]("--autostart", STUB_GROUPS="tester dialout")
+    assert rc == 0, out
+    conf = repo / "deploy" / "carvera-web.conf"
+    assert conf.read_text() == (repo / "deploy" / "carvera-web.conf.example").read_text()
+    desktop = home / ".config" / "autostart" / "carvera-web.desktop"
+    text = desktop.read_text()
+    assert "Exec=%s/deploy/carvera-web-start.sh --autostart\n" % repo in text, text
+    assert "/home/marek" not in text
+    calls = inst["log"]()
+    assert "-m pip install --disable-pip-version-check -r %s/carvera_web/requirements.txt -c %s/deploy/constraints-web.txt" \
+        % (repo, repo) in calls, calls
+    assert "constraints-gui.txt" in calls
+    assert "carvera_web.launcher" not in calls and "sudo" not in calls and "systemctl" not in calls, calls
+    assert "NESPUSTIL" in out
+    # idempotent: the user's conf stays
+    conf.write_text("CARVERA_WEB_PORT=8765\nCARVERA_WEB_HOST=0.0.0.0\n")
+    rc, out = inst["run"]("--autostart", "--no-gui", STUB_GROUPS="tester dialout")
+    assert rc == 0, out
+    assert "existuje – neměním" in out and "CARVERA_WEB_HOST=0.0.0.0" in conf.read_text()
+    assert desktop.read_text() == text
+
+
+def test_install_systemd_only_with_systemd_as_init(inst, tmp_path):
+    repo, home = inst["repo"], inst["home"]
+    inst["fake_venvs"]()
+    unit = home / ".config" / "systemd" / "user" / "carvera-web.service"
+    rc, out = inst["run"]("--systemd", STUB_GROUPS="tester dialout")
+    assert rc == 1 and "systemd tu neběží" in out and "--autostart" in out, out
+    assert not unit.exists() and "systemctl" not in inst["log"]()
+    rundir = tmp_path / "run-systemd-system"
+    rundir.mkdir()
+    rc, out = inst["run"]("--systemd", STUB_GROUPS="tester dialout", CARVERA_WEB_SYSTEMD_RUNDIR=rundir)
+    assert rc == 0, out
+    text = unit.read_text()
+    assert "ExecStart=%s/carvera_web/.venv/bin/python -m carvera_web.launcher" % repo in text, text
+    assert "%h/Documents" not in text
+    calls = inst["log"]()
+    assert "systemctl --user daemon-reload" in calls and "systemctl --user enable carvera-web.service" in calls
+    assert "--now" not in calls and " start" not in calls and "restart" not in calls, calls
+    rc, out = inst["run"]("--systemd", "--autostart")
+    assert rc == 1 and "jen jednu variantu" in out
+
+
+def test_install_refuses_root(inst, tmp_path):
+    bin_dir = tmp_path / "rootbin"
+    _exe(bin_dir / "id", "#!/bin/bash\necho 0\n")
+    rc, out = inst["run"]("--check", PATH="%s:%s" % (bin_dir, os.environ["PATH"]))
+    assert rc == 1 and "nespouštěj jako root" in out, out

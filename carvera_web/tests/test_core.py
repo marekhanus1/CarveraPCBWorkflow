@@ -65,6 +65,9 @@ def test_fallback_finish_from_status_after_grace():
     c.t += 1
     assert d.feed(snap()) == []
     c.t += 1.5
+    # without a progress percent the end may still be a late "Aborted …" line -> finish_wait (4 s)
+    assert d.feed(snap()) == []
+    c.t += 1.6
     evs = d.feed(snap())
     assert types(evs) == ["job_finished"] and evs[0]["source"] == "status"
 
@@ -93,7 +96,8 @@ def test_disconnect_during_job():
     d.feed(snap())
     d.feed(snap(state="Run", playing=True))
     evs = d.feed(snap(connected=False, state="N/A", playing=False))
-    assert types(evs) == ["disconnected", "job_aborted"]
+    # the machine keeps cutting without the USB link: not an abort (see test_job_lifecycle.py)
+    assert types(evs) == ["disconnected", "job_connection_lost"]
 
 
 def test_hub_stamps_ids_and_keeps_history():
@@ -201,12 +205,23 @@ def test_sanitize_by_role_extensions():
 
 
 def test_sd_upload_name_is_timestamped_and_unique():
-    now = datetime(2026, 12, 16, 9, 5)
-    assert core.sd_upload_name("Deska č. 1 / test", now) == "Deska_c._1_test_20261216-0905.nc"
-    assert core.sd_upload_name("x", now, taken={"x_20261216-0905.nc"}) == "x_20261216-0905-2.nc"
-    assert core.sd_upload_name("x", now, taken={"x_20261216-0905.nc", "x_20261216-0905-2.nc"}) == "x_20261216-0905-3.nc"
+    now = datetime(2026, 12, 16, 9, 5, 7)
+    assert core.sd_upload_name("Deska č. 1 / test", now) == "Deska_c._1_test_20261216-090507.nc"
+    assert core.sd_upload_name("x", now, taken={"x_20261216-090507.nc"}) == "x_20261216-090507-2.nc"
+    assert core.sd_upload_name("x", now, taken={"x_20261216-090507.nc", "x_20261216-090507-2.nc"}) == "x_20261216-090507-3.nc"
     assert core.sd_upload_name("ščř", now).startswith("scr_")
-    assert core.sd_upload_name("???", now) == "job_20261216-0905.nc"
+
+
+def test_sd_upload_name_transliterates_and_falls_back_to_job_id():
+    now = datetime(2026, 12, 16, 9, 5, 7)
+    assert core.sd_upload_name("Плата", now) == "Plata_20261216-090507.nc"
+    assert core.sd_upload_name("Схема", now) == "Skhema_20261216-090507.nc"
+    assert core.sd_upload_name("Πλακέτα", now).startswith("Plaketa_")
+    # nothing transliterable (CJK, emoji) -> the job id, never a shared "job" name
+    assert core.sd_upload_name("基板", now, fallback="20261216-090000-abc123") == \
+        "20261216-090000-abc123_20261216-090507.nc"
+    assert core.sd_upload_name("🙂", now) == "job_20261216-090507.nc"
+    assert core.sd_upload_name("???", now) == "job_20261216-090507.nc"
 
 
 @pytest.mark.parametrize("bad", ["", "   ", None, 5])

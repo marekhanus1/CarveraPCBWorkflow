@@ -10,6 +10,10 @@
         client.json          browser info + captured JS errors
         job/                 optional: meta.json, input/, out/ of the related job (files > 20 MB skipped)
 
+Without a job chosen by the user, the job that sent the file selected in the Controller is linked
+automatically (upload history). At most MAX_REPORTS reports / MAX_REPORTS_BYTES are kept (oldest
+deleted when a new one is created).
+
 Writing happens in a worker thread (git / pcb2gcode subprocesses). The folder is first built as
 `.tmp-<name>` and renamed at the end, so a half-written report never shows up in the list.
 Nothing secret exists in the hub; the per-process CSRF token is still scrubbed from every text file.
@@ -44,6 +48,8 @@ LOG_TAIL_LINES = 2000
 MAX_JS_ERRORS = 50
 MAX_CLIENT_STR = 4000
 LIST_LIMIT = 50
+MAX_REPORTS = 50  # older reports are deleted when a new one is created
+MAX_REPORTS_BYTES = 500 * 1024 * 1024  # and the oldest ones until all reports together fit
 
 
 def slugify(text: str, max_len: int = 40) -> str:
@@ -226,10 +232,22 @@ class BugReportStore:
             if req["attach_job"] and job_meta is not None:
                 attached, skipped = _copy_job(jobs.job_dir(req["job_id"]), tmp / "job")
                 notes += skipped
+            auto_job_id = None
+            if not req["job_id"]:
+                auto_job_id = _job_of_selected_file(jobs, snap)
+                if auto_job_id:
+                    try:
+                        job_meta = jobs.get(auto_job_id)
+                    except Exception:  # noqa: BLE001 - corrupt / deleted meanwhile
+                        auto_job_id = None
             meta = {"name": name, "created": now.timestamp(), "created_iso": now.isoformat(timespec="seconds"),
-                    "description": req["description"], "job_id": req["job_id"], "attach_job": req["attach_job"],
+                    "description": req["description"], "job_id": req["job_id"] or auto_job_id,
+                    "job_auto_linked": bool(auto_job_id), "attach_job": req["attach_job"],
                     "user_agent": user_agent[:500]}
             (tmp / "bugreport.json").write_text(redact(json.dumps(meta, ensure_ascii=False, indent=2)), encoding="utf-8")
+            if auto_job_id:
+                notes.append("job %s přiřazen automaticky podle souboru vybraného v Controlleru (%s)"
+                             % (auto_job_id, snap.get("file")))
             report = self._report_md(name, now, req, job_meta, snap, events, client, user_agent, adapter,
                                      attached, notes, len(serial))
             (tmp / "report.md").write_text(redact(report), encoding="utf-8")
@@ -238,7 +256,31 @@ class BugReportStore:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         files = sorted(str(p.relative_to(final)) for p in final.rglob("*") if p.is_file())
+        self.prune(keep=name)
         return {"name": name, "path": str(final), "files": files}
+
+    def prune(self, keep: str | None = None, max_reports: int = MAX_REPORTS,
+              max_bytes: int = MAX_REPORTS_BYTES) -> list[str]:
+        """Delete the oldest reports beyond `max_reports` / `max_bytes` (never `keep`). Returns names."""
+        if not self.root.is_dir():
+            return []
+        dirs = sorted((d for d in self.root.iterdir()
+                       if d.is_dir() and not d.is_symlink() and NAME_RE.match(d.name)), reverse=True)  # newest first
+        removed, total = [], 0
+        for i, d in enumerate(dirs):
+            size = _dir_size(d)
+            if d.name != keep and (i >= max_reports or total + size > max_bytes):
+                shutil.rmtree(d, ignore_errors=True)
+                removed.append(d.name)
+                continue
+            total += size
+        for p in self.root.glob(".tmp-*"):  # leftovers of a crash while writing
+            try:
+                if p.is_dir() and time.time() - p.stat().st_mtime > 3600:
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
+        return removed
 
     # ---------------------------------------------------------------- report.md
     def _report_md(self, name, now, req, job_meta, snap, events, client, user_agent, adapter, attached, notes,
@@ -354,6 +396,29 @@ def _process_start() -> str:
         return _fmt_ts(started)
     except Exception:  # noqa: BLE001
         return "?"
+
+
+def _dir_size(d: Path) -> int:
+    total = 0
+    for p in d.rglob("*"):
+        try:
+            if p.is_file() and not p.is_symlink():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def _job_of_selected_file(jobs, snap: dict) -> str | None:
+    """Web job that sent the file currently selected/playing in the Controller (upload history)."""
+    find = getattr(jobs, "find_job_by_sd_name", None)
+    name = os.path.basename(str((snap or {}).get("file") or ""))
+    if not callable(find) or not name:
+        return None
+    try:
+        return find(name)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _write_jsonl(path: Path, items) -> None:

@@ -205,10 +205,15 @@ def test_bugreport_includes_log_tail(tmp_path):
     assert len(lines) == 2000 and lines[0] == "line 1000" and lines[-1] == "line 2999"
 
 
-def test_info_reports_bugreports_dir(tmp_path):
+def test_info_reports_bugreports_dir_without_absolute_paths(tmp_path):
     async def main():
         async with _env(tmp_path) as env:
             info = await env.call("GET", "/api/info")
-            assert info["bugreports_dir"] == str(env.bugreports.root)
+            assert info["bugreports_dir"] == "bugreports"
+            assert info["boot"] == env.hub.boot
+            # no absolute filesystem path anywhere in /api/info
+            for k, v in info.items():
+                assert not (isinstance(v, str) and v.startswith("/")), (k, v)
+            assert str(tmp_path) not in json.dumps(info)
 
     run(main())

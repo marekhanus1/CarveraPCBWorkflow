@@ -4,253 +4,444 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="__CSRF_TOKEN__">
+<meta name="color-scheme" content="light dark">
 <title>Carvera Hub</title>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/theme.js"></script>
 </head>
 <body>
-<header>
-  <h1>Carvera Hub</h1>
-  <span id="conn" class="badge off">Odpojeno</span>
-  <span id="state" class="badge">N/A</span>
-  <span id="fake" class="badge fake hidden">FAKE režim</span>
-  <nav>
-    <button class="tab active" data-view="status">Stav</button>
-    <button class="tab" data-view="jobs">Joby</button>
-    <button class="tab" data-view="library">Nástroje</button>
-  </nav>
-  <span class="spacer"></span>
-  <button id="btn-notify" class="small">Povolit notifikace</button>
-  <button id="btn-sound" class="small">Test zvuku</button>
-  <button id="btn-bug" class="small bug">Nahlásit problém</button>
-</header>
 
-<dialog id="bug-dialog" class="dialog">
-  <form id="bug-form" method="dialog" class="bug-form">
-    <h2>Nahlásit problém</h2>
-    <div class="hint">Uloží popis, stav stroje za posledních ~15 min, události, sériovou linku, log a chyby z prohlížeče
-      do složky <span class="mono">carvera_web/bugreports/</span>. Nic se nikam neodesílá.</div>
-    <label>Co se stalo? (povinné)
-      <textarea id="bug-desc" rows="6" maxlength="20000" required
-        placeholder="Co jsem dělal, co jsem čekal a co se stalo místo toho…"></textarea></label>
-    <label>Související job
-      <select id="bug-job"><option value="">— žádný —</option></select></label>
-    <label class="check"><input type="checkbox" id="bug-attach"> přiložit vstupy/výstupy jobu (soubory &gt; 20 MB se vynechají)</label>
-    <div class="buttons">
-      <button type="submit" id="bug-submit" class="primary" value="save">Uložit hlášení</button>
-      <button type="button" id="bug-cancel">Zavřít</button>
+<!-- ============================ icon sprite ============================ -->
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.3 17a9 9 0 1 1 17.4 0"/><circle cx="12" cy="14" r="1.2"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M10 3h4v5l-1 1v6l-1 6-1-6V9l-1-1z"/><path d="M8 8h8"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="13" rx="5"/><path d="M12 11v9M4 13h3M17 13h3M5 19l2.5-2M19 19l-2.5-2M5 7l2.5 2M19 7l-2.5 2M9 7a3 3 0 0 1 6 0"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 10h4l5-4v12l-5-4H4z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-pcb" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h4v4h6M7 16h3l2-2"/><circle cx="17" cy="12" r="1"/><circle cx="12" cy="14" r="1"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12"/></symbol>
+  <symbol id="i-cnc" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M12 8v6"/><path d="M10 14h4l-2 3z"/><path d="M6 20v-2h12v2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/><path d="M3 3l18 18"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-zip" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M11 5h2M11 8h2M11 11h2M10.5 14h3v3h-3z"/></symbol>
+  <symbol id="i-fan" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 3 2 1 4l-3 3M14 12c4 0 7 1 7 4 0 2-2 3-4 1l-3-3M12 14c0 4-1 7-4 7-2 0-3-2-1-4l3-3M10 12c-4 0-7-1-7-4 0-2 2-3 4-1l3 3"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <!-- ============================ sidebar ============================ -->
+  <aside class="sidebar" aria-label="Navigace">
+    <div class="brand"><div class="brand-mark"><svg class="i" aria-hidden="true"><use href="#i-cnc"/></svg></div><span>Carvera Hub<small>lokální hub · jen čtení stroje</small></span></div>
+    <nav class="nav">
+      <button class="tab active" data-view="status" aria-label="Stav"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg><span class="full">Stav</span><span class="short" aria-hidden="true">Stav</span><i class="dot st-off" id="nav-dot" aria-hidden="true"></i></button>
+      <button class="tab" data-view="jobs" aria-label="Joby"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="full">Joby</span><span class="short" aria-hidden="true">Joby</span><em class="count hidden" id="nav-jobs-count"></em></button>
+      <button class="tab" data-view="library" aria-label="Nástroje"><svg class="i" aria-hidden="true"><use href="#i-tool"/></svg><span class="full">Nástroje</span><span class="short" aria-hidden="true">Nástroje</span><em class="count hidden" id="nav-lib-count"></em></button>
+    </nav>
+    <div class="side-sep"></div>
+    <div class="side-label">Stroj</div>
+    <div class="side-device">
+      <div class="device-thumb sm"><svg class="i sm" aria-hidden="true"><use href="#i-cnc"/></svg></div>
+      <div><div class="n" id="side-name">Carvera</div><div class="s" id="side-state">Odpojeno</div></div>
     </div>
-    <div id="bug-msg" class="val bug-msg"></div>
+    <div class="side-bottom">
+      <button type="button" class="js-notify" aria-label="Povolit notifikace"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="lbl">Povolit notifikace</span></button>
+      <button type="button" class="js-sound" aria-label="Test zvuku"><svg class="i" aria-hidden="true"><use href="#i-sound"/></svg><span class="lbl">Test zvuku</span></button>
+      <button type="button" class="js-theme" aria-label="Přepnout tmavý / světlý režim"><svg class="i" aria-hidden="true"><use class="theme-ic" href="#i-auto"/></svg><span class="lbl theme-lbl">Vzhled: podle systému</span></button>
+    </div>
+  </aside>
+
+  <!-- ============================ main ============================ -->
+  <div class="main">
+    <header class="topbar" id="topbar">
+      <div class="titles">
+        <div class="crumb" id="crumb">Carvera · přehled</div>
+        <h1 id="page-title">Stav</h1>
+      </div>
+      <span class="spacer"></span>
+      <span id="fake" class="chip test hidden" title="Fake server – žádný Controller ani stroj">Testovací režim</span>
+      <span id="conn" class="chip off">Odpojeno</span>
+      <span id="state" class="chip off">Odpojeno</span>
+      <button type="button" class="btn ghost icon-btn js-theme" id="btn-theme-top" aria-label="Vzhled: podle systému" title="Vzhled: podle systému"><svg class="i" aria-hidden="true"><use class="theme-ic" href="#i-auto"/></svg></button>
+      <button type="button" id="btn-bug" class="btn" aria-label="Nahlásit problém"><svg class="i sm" aria-hidden="true"><use href="#i-bug"/></svg><span class="lbl">Nahlásit problém</span></button>
+    </header>
+
+    <div class="content">
+      <div id="offline-banner" class="banner alarm sticky hidden" role="alert"><svg class="i sm" aria-hidden="true"><use href="#i-plug"/></svg><span class="banner-text">Spojení s web serverem ztraceno – stav stroje není známý, zobrazené hodnoty jsou poslední známé. Zkouším se znovu připojit…</span></div>
+      <div id="reload-banner" class="banner alarm hidden" role="alert"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="banner-text">Web server byl restartován a bezpečnostní token nejde obnovit – obnov stránku, jinak nepůjde nic uložit.</span><button type="button" id="reload-btn" class="btn sm">Obnovit stránku</button></div>
+      <div id="banner" class="banner hidden" role="status" aria-live="polite"><svg class="i sm" aria-hidden="true"><use id="banner-ic" href="#i-info"/></svg><span id="banner-text"></span><button type="button" id="banner-close" class="btn ghost sm icon-btn" aria-label="Zavřít oznámení"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+
+      <section id="tool-card" class="attn tool hidden" role="alert">
+        <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-swap"/></svg></div>
+        <div class="attn-body">
+          <h3>Je potřeba vyměnit tool <span class="big" id="tool-card-text">T?</span></h3>
+          <p>Proveď v Controlleru u stroje. Web stroj neovládá.</p>
+          <div class="meta"><span>Aktuálně nasazený: <b id="tool-card-current">–</b></span><span>Čeká: <b id="tool-wait">0:00</b></span><span>Pípnutí každých 30 s</span></div>
+        </div>
+      </section>
+
+      <section id="alarm-card" class="attn alarm hidden" role="alert">
+        <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg></div>
+        <div class="attn-body">
+          <h3>ALARM<span id="alarm-sep" class="hidden"> — </span><span class="big" id="alarm-text"></span></h3>
+          <p>Řeš v Controlleru u stroje (Unlock / Home).</p>
+          <div class="meta"><span>Soubor: <b class="mono" id="alarm-file">–</b></span><span>Od: <b id="alarm-since">–</b></span></div>
+        </div>
+      </section>
+
+      <!-- ======================= STAV ======================= -->
+      <main id="view-status" class="view">
+        <div class="grid-status">
+          <!-- device tile -->
+          <section class="card device span2 st-off" id="device" aria-label="Stroj a úloha">
+            <div class="device-top">
+              <div class="device-thumb"><svg class="i" aria-hidden="true"><use href="#i-cnc"/></svg></div>
+              <div class="device-id"><div class="n" id="dev-name">Carvera</div><div class="s" id="dev-sub">–</div></div>
+              <span class="spacer"></span>
+              <span class="chip off" id="dev-pill">Odpojeno</span>
+            </div>
+            <div class="device-body">
+              <div class="ringbox">
+                <svg viewBox="0 0 200 200" aria-hidden="true"><circle class="track" cx="100" cy="100" r="88" stroke-width="14" fill="none"/>
+                  <circle class="bar" id="ring" cx="100" cy="100" r="88" stroke-width="14" fill="none" stroke-linecap="round" stroke-dasharray="552.92" stroke-dashoffset="552.92"/></svg>
+                <div class="center" id="ring-center" role="img" aria-label="Průběh úlohy"></div>
+              </div>
+              <div class="info">
+                <div class="remain-lab" id="remain-lab">Zbývá (odhad)</div>
+                <div class="remain" id="remaining">–</div>
+                <div class="file"><svg class="i sm" aria-hidden="true"><use href="#i-file"/></svg><span id="file">–</span></div>
+                <div class="stats">
+                  <div class="stat"><div class="k">Uplynulo</div><div class="v" id="elapsed">0:00:00</div></div>
+                  <div class="stat"><div class="k">Řádek</div><div class="v" id="lines">0</div></div>
+                  <div class="stat"><div class="k">Otáčky</div><div class="v"><span id="rpm">0</span> <small>ot/min</small></div></div>
+                  <div class="stat"><div class="k">Posuv</div><div class="v"><span id="feed">0</span> <small>mm/min</small></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="device-foot"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg>Web stroj neovládá – spuštění, pauzu, stop, výměnu nástroje, alarmy i odsávání řeš v Controlleru.</div>
+          </section>
+
+          <!-- tools -->
+          <section class="card">
+            <div class="card-h"><h2>Nástroj</h2><span class="spacer"></span><span class="chip plain off" id="autoext-chip"><svg class="i sm" aria-hidden="true"><use href="#i-fan"/></svg>Auto Ext. Out</span></div>
+            <div class="toolslot muted" id="slot-cur">
+              <div class="tn" id="cur-tn">–</div>
+              <div class="ts-body"><div class="lb">Nasazený nástroj</div><div class="nm" id="tool">–</div><div class="ds" id="cur-ds"></div></div>
+            </div>
+            <div class="toolslot muted" id="slot-target">
+              <div class="tn" id="tgt-tn">–</div>
+              <div class="ts-body"><div class="lb">Cílový nástroj</div><div class="nm" id="target-tool">–</div><div class="ds" id="tgt-ds">jen při čekání na výměnu</div></div>
+            </div>
+            <div class="kv mt">
+              <div class="k">Auto Ext. Out (M331.3)</div><div class="v" id="auto-ext">–</div>
+              <div class="k">Stroj / firmware</div><div class="v" id="fw-version">–</div>
+              <div class="k">Controller</div><div class="v" id="ctl-version">–</div>
+            </div>
+          </section>
+
+          <!-- position -->
+          <section class="card">
+            <div class="card-h"><h2>Poloha</h2><span class="sub">mm</span></div>
+            <table class="pos">
+              <thead><tr><th></th><th>X</th><th>Y</th><th>Z</th></tr></thead>
+              <tbody>
+                <tr><td>WPos</td><td id="wx">–</td><td id="wy">–</td><td id="wz">–</td></tr>
+                <tr><td>MPos</td><td id="mx">–</td><td id="my">–</td><td id="mz">–</td></tr>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- upload -->
+          <section class="card">
+            <div class="card-h"><h2>Přenos do Carvery</h2><span class="spacer"></span><span class="chip off" id="up-chip">–</span></div>
+            <div class="kv">
+              <div class="k">Stav</div><div class="v" id="upload-state">–</div>
+            </div>
+            <p class="hint mt">Soubory se posílají ze záložky <b>Joby</b> tlačítkem „Odeslat do Carvery“.</p>
+          </section>
+
+          <!-- notifications -->
+          <section class="card">
+            <div class="card-h"><h2>Upozornění</h2></div>
+            <div class="kv">
+              <div class="k">Notifikace prohlížeče</div><div class="v"><span class="chip off" id="notify-chip">–</span></div>
+              <div class="k">Zvuk</div><div class="v"><span class="chip off" id="sound-chip">zamčen</span></div>
+            </div>
+            <div class="btnrow mt">
+              <button type="button" id="btn-notify" class="btn sm js-notify"><svg class="i sm" aria-hidden="true"><use href="#i-bell"/></svg><span class="lbl">Povolit notifikace</span></button>
+              <button type="button" id="btn-sound" class="btn sm js-sound"><svg class="i sm" aria-hidden="true"><use href="#i-sound"/></svg><span class="lbl">Test zvuku</span></button>
+            </div>
+            <p class="hint mt">Výměna nástroje, alarm a konec úlohy: banner, zvuk a (po povolení) notifikace prohlížeče.</p>
+          </section>
+
+          <!-- events -->
+          <section class="card span2">
+            <div class="card-h"><h2>Události</h2><span class="sub">tato relace prohlížeče</span></div>
+            <div class="scroll"><ul id="log" class="log" aria-live="off"></ul></div>
+          </section>
+
+          <!-- bug reports -->
+          <section class="card">
+            <div class="card-h"><h2>Nahlášené problémy</h2><span class="spacer"></span><span class="chip plain off hidden" id="bug-count"></span></div>
+            <ul id="bug-list" class="bugs"></ul>
+            <p class="hint mt">Složky v <span class="mono">carvera_web/bugreports/</span>. Oprava: řekni Claudovi „oprav bugreport &lt;název&gt;“.</p>
+          </section>
+
+          <!-- fake mode (dev only) -->
+          <section id="fake-card" class="card testmode span3 hidden" aria-label="Testovací režim">
+            <div class="card-h"><svg class="i sm" aria-hidden="true"><use href="#i-flask"/></svg><h2>Testovací režim</h2><span class="sub">jen fake server – simuluje, co uživatel dělá v Controlleru</span></div>
+            <div class="btnrow" id="fake-btns">
+              <button type="button" class="btn sm" data-scenario="start">Spustit vybraný soubor (výměna toolu ve 40 %)</button>
+              <button type="button" class="btn sm" data-scenario="tool_done">Potvrdit výměnu toolu</button>
+              <button type="button" class="btn sm" data-scenario="alarm">Úloha s alarmem ve 30 %</button>
+              <button type="button" class="btn sm" data-scenario="clear_alarm">Zrušit alarm</button>
+              <button type="button" class="btn sm" data-scenario="stop">Zastavit úlohu (Stop)</button>
+              <button type="button" class="btn sm" data-scenario="disconnect_mid_job">Výpadek USB uprostřed úlohy</button>
+              <button type="button" class="btn sm" data-scenario="disconnect_end">Úloha skončí během výpadku USB</button>
+              <button type="button" class="btn sm" data-scenario="disconnect">Odpojit</button>
+              <button type="button" class="btn sm" data-scenario="connect">Připojit</button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- ======================= JOBY ======================= -->
+      <main id="view-jobs" class="view hidden">
+        <div class="jobs-layout">
+          <section class="card joblist" aria-label="Seznam jobů">
+            <div class="head">
+              <div class="search"><svg class="i sm" aria-hidden="true"><use href="#i-search"/></svg><input id="job-search" type="search" placeholder="Hledat job" aria-label="Hledat job"></div>
+              <div class="seg" role="group" aria-label="Filtr typu jobu">
+                <button type="button" class="on" data-filter="all" aria-pressed="true">Vše</button>
+                <button type="button" data-filter="pcb" aria-pressed="false">PCB</button>
+                <button type="button" data-filter="gcode" aria-pressed="false">G-code</button>
+              </div>
+              <div class="newjob">
+                <input id="new-job-name" type="text" placeholder="Název nového jobu" maxlength="80" aria-label="Název nového jobu">
+                <div class="row">
+                  <button type="button" id="btn-new-pcb" class="btn primary sm"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Nový PCB job</button>
+                  <button type="button" id="btn-new-gcode" class="btn sm"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Nový G-code job</button>
+                </div>
+              </div>
+            </div>
+            <ul id="job-list" class="job-list"></ul>
+          </section>
+
+          <section id="job-detail" class="card job-detail" aria-label="Detail jobu">
+            <div id="job-empty" class="empty"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span id="job-empty-text">Vyber job vlevo nebo vytvoř nový.</span></div>
+            <div id="job-body" class="hidden">
+              <div class="detail-head">
+                <div class="ji big"><svg class="i" aria-hidden="true"><use id="job-type-ic" href="#i-pcb"/></svg></div>
+                <div class="dh-text">
+                  <div class="dh-kicker" id="job-kicker">Deska</div>
+                  <div class="dh-title"><h2 id="job-name">–</h2>
+                    <button type="button" id="btn-rename" class="btn ghost icon-btn sm" aria-label="Přejmenovat" title="Přejmenovat"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></button></div>
+                  <div class="hint dh-sd" id="job-sd">Soubor na SD: <span class="mono" id="job-sd-name">–</span></div>
+                  <div class="hint mono" id="job-id"></div>
+                </div>
+                <span id="job-status" class="chip">–</span>
+                <span class="spacer"></span>
+                <button type="button" id="btn-delete" class="btn sm ghost danger"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg>Smazat</button>
+              </div>
+
+              <!-- PCB inputs -->
+              <div id="pcb-inputs" class="hidden">
+                <ol class="steps" aria-label="Postup">
+                  <li class="step" id="step-1"><span class="n">1</span><span>Vstupy</span></li>
+                  <li class="step" id="step-2"><span class="n">2</span><span>Díry</span></li>
+                  <li class="step" id="step-3"><span class="n">3</span><span>Nástroje</span></li>
+                  <li class="step" id="step-4"><span class="n">4</span><span>Výsledek a odeslání</span></li>
+                </ol>
+                <div class="section first">
+                  <h3><span class="n">1</span>Vstupní soubory (KiCad)</h3>
+                  <div class="files">
+                    <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="fs-body"><span class="ft">Front Copper (F_Cu .gbr)</span><span class="fn in-state" data-state="front">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="front" accept=".gbr,.ger,.gtl,.gbl,.pho,.art"></label>
+                    <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-pcb"/></svg><span class="fs-body"><span class="ft">Edge Cuts (.gbr)</span><span class="fn in-state" data-state="outline">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="outline" accept=".gbr,.ger,.gko,.gm1,.gml,.gm"></label>
+                    <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-chip"/></svg><span class="fs-body"><span class="ft">Vrtání (.drl / .xln / .exc)</span><span class="fn in-state" data-state="drill">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="drill" accept=".drl,.xln,.exc"></label>
+                  </div>
+                </div>
+
+                <div class="section"><div class="two">
+                  <div>
+                    <h3><span class="n">2</span>Díry a dostupné vrtáky</h3>
+                    <div id="drill-none" class="hint">Po nahrání souboru vrtání se zde ukážou průměry děr.</div>
+                    <div id="drill-box" class="hidden">
+                      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Průměr díry</th><th class="num">Počet</th></tr></thead><tbody id="drill-sizes"></tbody></table></div>
+                      <div id="drill-avail" class="drills" role="group" aria-label="Dostupné vrtáky"></div>
+                      <p class="hint">Zaškrtni vrtáky, které máš. pcb2gcode zaokrouhlí díry na nejbližší dostupný vrták; díry ≥ min. průměr se frézují (milldrill).
+                        Otáčky, posuv a hloubku vrtání bere každý vrták ze své karty v knihovně nástrojů.</p>
+                    </div>
+                  </div>
+                  <div>
+                    <h3><span class="n">3</span>Nástroje a volby</h3>
+                    <div class="roles">
+                      <label class="f">Izolace <select data-tool-role="isolation"></select></label>
+                      <label class="f">Obrys <select data-tool-role="outline"></select></label>
+                      <label class="f">Frézované díry <select data-tool-role="milldrill"></select></label>
+                    </div>
+                    <label class="check mt"><input type="checkbox" id="opt-m118" checked><span>M118 zprávy s názvem nástroje při výměně<small>konzole Controlleru</small></span></label>
+                    <label class="check"><input type="checkbox" id="opt-autoext"><span>Auto Ext. Out (M331.3) – odsávání se zapíná a vypíná automaticky s frézou<small>Vyžaduje Community firmware ≥ 2.2.0c a odsávání připojené na relé Ext Out. Starší firmware řádek ignoruje, proto je výchozí vypnuto.</small></span></label>
+                    <div class="genrow"><button type="button" id="btn-generate" class="btn primary"><svg class="i sm" aria-hidden="true"><use href="#i-play"/></svg>Vygenerovat G-code</button>
+                      <span id="gen-state"></span></div>
+                  </div>
+                </div></div>
+              </div>
+
+              <!-- G-code input -->
+              <div id="gcode-inputs" class="hidden">
+                <div class="section first">
+                  <h3>G-code soubor (.nc / .gcode / .cnc / .tap)</h3>
+                  <div class="files one">
+                    <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span class="fs-body"><span class="ft">Soubor</span><span class="fn in-state" data-state="gcode">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="gcode" accept=".nc,.gcode,.cnc,.tap"></label>
+                  </div>
+                </div>
+              </div>
+
+              <div id="job-error" class="warn err hidden"></div>
+
+              <div id="job-result" class="section hidden">
+                <h3><span class="n" id="result-n">4</span>Výsledek</h3>
+                <ul id="warnings" class="warnings"></ul>
+                <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th class="num">Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table></div>
+                <div id="sections-box" class="hidden">
+                  <h4>Sekce programu</h4>
+                  <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th class="num">Řádky</th></tr></thead><tbody id="sections-table"></tbody></table></div>
+                </div>
+                <div id="svgs" class="previews"></div>
+                <details id="stderr-box" class="stderr hidden"><summary>Výstup pcb2gcode (stderr)</summary><pre id="stderr"></pre></details>
+                <div class="downloads">
+                  <a id="dl-gcode" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg>Stáhnout G-code</a>
+                  <a id="dl-tools" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-file"/></svg>tools.json</a>
+                  <a id="dl-zip" class="btn" href="#"><svg class="i sm" aria-hidden="true"><use href="#i-zip"/></svg>ZIP celého jobu</a>
+                </div>
+              </div>
+
+              <div id="send-box" class="section hidden">
+                <div class="sendbox" id="sendbox">
+                  <button type="button" id="btn-send" class="btn primary lg"><svg class="i" aria-hidden="true"><use href="#i-send"/></svg>Odeslat do Carvery</button>
+                  <div class="hint">Nahraje G-code do <span class="mono">/sd/gcodes</span> pod novým jménem
+                    <span class="mono" id="send-sd-name">název_RRRRMMDD-HHMMSS.nc</span> (nic se nepřepíše) a Controller ho vybere.
+                    Úlohu pak spusť v Controlleru (origin, autolevel …). Lze jen když je stroj připojený a v Idle.
+                    <b id="send-reason" class="send-reason hidden"></b></div>
+                </div>
+                <div id="send-msg" class="msg"></div>
+                <h4>Historie odeslání</h4>
+                <ul id="upload-history" class="log"></ul>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- ======================= NÁSTROJE ======================= -->
+      <main id="view-library" class="view hidden">
+        <div class="lib-layout">
+          <section class="card">
+            <div class="card-h"><h2>Knihovna nástrojů</h2><span class="spacer"></span><button type="button" class="btn sm primary" id="btn-add-tool"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Přidat nástroj</button></div>
+            <p class="hint lib-hint">Soubor <span id="lib-path" class="mono"></span> – stejný soubor používá i desktopové GUI (PyQt). Změny se ukládají hned (atomicky).</p>
+            <div class="tbl-wrap"><table class="tbl lib-table">
+              <thead><tr><th id="th-tnum" class="hidden" title="Číslo nástroje v G-code (T1, T2 …)">T</th><th>ID</th><th>Název</th><th>Typ</th><th class="num">Ø mm</th><th class="num hide-sm">ot/min</th><th class="num hide-sm">posuv</th><th class="num hide-sm hide-md">zanoření</th><th class="num hide-sm hide-md">krok</th><th class="num hide-sm">hloubka</th><th><span class="vh">Akce</span></th></tr></thead>
+              <tbody id="lib-table"></tbody>
+            </table></div>
+          </section>
+          <div class="lib-side">
+            <section class="card">
+              <div class="card-h"><h2 id="tool-form-title">Přidat nástroj</h2></div>
+              <form id="tool-form" class="form-grid">
+                <label class="f">ID <input name="id" required pattern="[a-z0-9][a-z0-9._\-]*" placeholder="drill-0.9"></label>
+                <label class="f">Název <input name="name" required placeholder="Drill 0.9 mm"></label>
+                <label class="f hidden" id="f-number">Číslo T (1–99) <input name="number" inputmode="numeric" pattern="[0-9]{1,2}" maxlength="2" placeholder="1" disabled></label>
+                <label class="f">Typ <select name="type"><option value="vbit">V-bit</option><option value="endmill">End mill</option><option value="drill">Drill</option></select></label>
+                <label class="f">Průměr [mm] <input name="diameter_mm" inputmode="decimal" required></label>
+                <label class="f">Otáčky [ot/min] <input name="spindle_rpm" inputmode="decimal" required></label>
+                <label class="f">Posuv [mm/min] <input name="feed_mm_min" inputmode="decimal" required></label>
+                <label class="f">Zanoření [mm/min] <input name="plunge_mm_min" inputmode="decimal"></label>
+                <label class="f">Krok do hloubky [mm] <input name="stepdown_mm" inputmode="decimal"></label>
+                <label class="f">Hloubka [mm, záporná] <input name="depth_mm" inputmode="decimal"></label>
+                <label class="f">Úhel V-bitu [°] <input name="angle_deg" inputmode="decimal"></label>
+                <label class="f full">Poznámka <input name="notes"></label>
+                <div class="full btnrow">
+                  <button type="submit" class="btn primary" id="tool-save">Uložit</button>
+                  <button type="button" class="btn" id="tool-cancel">Zrušit úpravu</button>
+                </div>
+                <div id="tool-form-msg" class="full msg" role="status"></div>
+              </form>
+            </section>
+            <section class="card">
+              <div class="card-h"><h2>Výchozí nástroje rolí</h2></div>
+              <div class="roles" id="lib-defaults">
+                <label class="f">Izolace <select data-default-role="isolation"></select></label>
+                <label class="f">Obrys <select data-default-role="outline"></select></label>
+                <label class="f">Frézované díry <select data-default-role="milldrill"></select></label>
+                <label class="f">Vrtání <select data-default-role="drill"></select></label>
+              </div>
+              <div class="btnrow mt"><button type="button" id="btn-save-defaults" class="btn primary">Uložit výchozí</button></div>
+              <div id="defaults-msg" class="msg" role="status"></div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</div>
+
+<!-- ============================ Nahlásit problém ============================ -->
+<dialog id="bug-dialog" class="dialog" aria-labelledby="bug-title">
+  <form id="bug-form" method="dialog" class="bug-form">
+    <div class="dlg-h"><svg class="i accent" aria-hidden="true"><use href="#i-bug"/></svg><h2 id="bug-title">Nahlásit problém</h2><span class="spacer"></span><button type="button" id="bug-close" class="btn ghost icon-btn sm" aria-label="Zavřít"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-b">
+      <div class="hint">Uloží popis, stav stroje za posledních ~15 min, události, sériovou linku, log a chyby z prohlížeče
+        do složky <span class="mono">carvera_web/bugreports/</span>. Nic se nikam neodesílá.</div>
+      <label class="f">Co se stalo? (povinné)
+        <textarea id="bug-desc" rows="6" maxlength="20000" required
+          placeholder="Co jsem dělal, co jsem čekal a co se stalo místo toho…"></textarea></label>
+      <label class="f">Související job
+        <select id="bug-job"><option value="">— žádný —</option></select></label>
+      <label class="check"><input type="checkbox" id="bug-attach"><span>přiložit vstupy/výstupy jobu<small>soubory &gt; 20 MB se vynechají</small></span></label>
+      <div id="bug-msg" class="msg bug-msg" role="status"></div>
+    </div>
+    <div class="dlg-f">
+      <button type="button" id="bug-cancel" class="btn">Zavřít</button>
+      <button type="submit" id="bug-submit" class="btn primary" value="save">Uložit hlášení</button>
+    </div>
   </form>
 </dialog>
 
-<div id="banner" class="banner hidden"><span id="banner-text"></span><button id="banner-close" class="small">×</button></div>
-
-<section id="tool-card" class="card tool-card hidden">
-  <div class="tool-title">Je potřeba vyměnit tool <span id="tool-card-text">T?</span></div>
-  <div class="tool-sub">(proveď v Controlleru u stroje) · aktuálně ve vřetenu: <span id="tool-card-current">–</span></div>
-</section>
-
-<section id="alarm-card" class="card alarm-card hidden">
-  <div class="tool-title">ALARM</div>
-  <div id="alarm-text" class="tool-sub"></div>
-  <div class="tool-sub">Řeš v Controlleru u stroje (Unlock / Home).</div>
-</section>
-
-<!-- ======================================================== STATUS -->
-<main id="view-status" class="view grid">
-  <section class="card">
-    <h2>Úloha</h2>
-    <div class="row"><span class="lbl">Soubor</span><span id="file" class="val mono">–</span></div>
-    <div class="progress"><div id="progress-bar"></div><span id="progress-text">0 %</span></div>
-    <div class="row"><span class="lbl">Uplynulo</span><span id="elapsed" class="val">0:00:00</span></div>
-    <div class="row"><span class="lbl">Zbývá (odhad)</span><span id="remaining" class="val">–</span></div>
-    <div class="row"><span class="lbl">Řádek</span><span id="lines" class="val">0</span></div>
-    <div class="hint">Web stroj neovládá – spuštění, pauzu, stop, výměnu nástroje, alarmy i odsávání řeš v Controlleru.</div>
-  </section>
-
-  <section class="card">
-    <h2>Stroj</h2>
-    <table class="pos">
-      <tr><th></th><th>X</th><th>Y</th><th>Z</th></tr>
-      <tr><th>WPos</th><td id="wx">–</td><td id="wy">–</td><td id="wz">–</td></tr>
-      <tr><th>MPos</th><td id="mx">–</td><td id="my">–</td><td id="mz">–</td></tr>
-    </table>
-    <div class="row"><span class="lbl">Vřeteno</span><span id="rpm" class="val">0 ot/min</span></div>
-    <div class="row"><span class="lbl">Posuv</span><span id="feed" class="val">0 mm/min</span></div>
-    <div class="row"><span class="lbl">Nástroj</span><span id="tool" class="val">–</span></div>
-    <div class="row"><span class="lbl">Cílový nástroj</span><span id="target-tool" class="val">–</span></div>
-    <div class="row"><span class="lbl">Auto Ext. Out (M331.3)</span><span id="auto-ext" class="val">–</span></div>
-    <div class="row"><span class="lbl">Stroj / firmware</span><span id="fw-version" class="val">–</span></div>
-    <div class="row"><span class="lbl">Controller</span><span id="ctl-version" class="val">–</span></div>
-  </section>
-
-  <section class="card">
-    <h2>Přenos do Carvery</h2>
-    <div class="row"><span class="lbl">Stav</span><span id="upload-state" class="val">–</span></div>
-    <div class="hint">Soubory se posílají ze záložky <b>Joby</b> tlačítkem „Odeslat do Carvery“.</div>
-  </section>
-
-  <section class="card wide">
-    <h2>Události</h2>
-    <ul id="log" class="log"></ul>
-  </section>
-
-  <section class="card wide">
-    <h2>Nahlášené problémy</h2>
-    <div class="hint">Složky v <span class="mono">carvera_web/bugreports/</span>. Oprava: řekni Claudovi „oprav bugreport &lt;název&gt;“.</div>
-    <ul id="bug-list" class="log"></ul>
-  </section>
-
-  <section id="fake-card" class="card wide hidden">
-    <h2>Fake scénáře (jen dev režim – simulují, co uživatel dělá v Controlleru)</h2>
-    <div class="buttons">
-      <button data-scenario="start">Spustit vybraný soubor (výměna toolu ve 40 %)</button>
-      <button data-scenario="tool_done">Potvrdit výměnu toolu</button>
-      <button data-scenario="alarm">Úloha s alarmem ve 30 %</button>
-      <button data-scenario="clear_alarm">Zrušit alarm</button>
-      <button data-scenario="disconnect">Odpojit</button>
-      <button data-scenario="connect">Připojit</button>
+<!-- ============================ Název desky / jobu ============================ -->
+<dialog id="name-dialog" class="dialog dialog-sm" aria-labelledby="name-title" aria-describedby="name-desc">
+  <form id="name-form" method="dialog" novalidate>
+    <div class="dlg-h"><svg class="i accent" aria-hidden="true"><use id="name-ic" href="#i-pcb"/></svg><h2 id="name-title">Název desky</h2><span class="spacer"></span><button type="button" id="name-close" class="btn ghost icon-btn sm" aria-label="Zavřít"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-b">
+      <p class="hint" id="name-desc"></p>
+      <label class="f">Název
+        <input id="name-input" type="text" maxlength="80" required autocomplete="off" spellcheck="false" enterkeyhint="done"></label>
+      <div class="sd-preview"><span class="hint">Soubor na SD kartě</span><span class="mono" id="name-sd">–</span></div>
+      <div id="name-msg" class="msg" role="status"></div>
     </div>
-  </section>
-</main>
-
-<!-- ======================================================== JOBS -->
-<main id="view-jobs" class="view jobs-layout hidden">
-  <section class="card job-list-card">
-    <h2>Joby</h2>
-    <div class="buttons">
-      <input id="new-job-name" type="text" placeholder="Název jobu" maxlength="80">
+    <div class="dlg-f">
+      <button type="button" id="name-keep" class="btn">Ponechat</button>
+      <button type="submit" id="name-save" class="btn primary">Uložit</button>
     </div>
-    <div class="buttons">
-      <button id="btn-new-pcb" class="primary">Nový PCB job</button>
-      <button id="btn-new-gcode">Nový G-code job</button>
-    </div>
-    <ul id="job-list" class="job-list"></ul>
-  </section>
-
-  <section id="job-detail" class="card job-detail">
-    <div id="job-empty" class="hint">Vyber job vlevo nebo vytvoř nový.</div>
-    <div id="job-body" class="hidden">
-      <div class="job-head">
-        <h2 id="job-name">–</h2>
-        <span id="job-status" class="badge">–</span>
-        <span class="spacer"></span>
-        <button id="btn-rename" class="small">Přejmenovat</button>
-        <button id="btn-delete" class="small danger">Smazat</button>
-      </div>
-      <div class="hint mono" id="job-id"></div>
-
-      <!-- PCB inputs -->
-      <div id="pcb-inputs" class="hidden">
-        <h3>1. Vstupní soubory (KiCad)</h3>
-        <div class="inputs">
-          <label>Front Copper (F_Cu .gbr)<input type="file" data-role="front" accept=".gbr,.ger,.gtl,.gbl,.pho,.art"><span class="in-state" data-state="front">–</span></label>
-          <label>Edge Cuts (.gbr)<input type="file" data-role="outline" accept=".gbr,.ger,.gko,.gm1,.gml,.gm"><span class="in-state" data-state="outline">–</span></label>
-          <label>Vrtání (.drl / .xln / .exc)<input type="file" data-role="drill" accept=".drl,.xln,.exc"><span class="in-state" data-state="drill">–</span></label>
-        </div>
-
-        <div id="drill-box" class="hidden">
-          <h3>2. Díry a dostupné vrtáky</h3>
-          <table class="tbl"><thead><tr><th>Průměr díry</th><th>Počet</th></tr></thead><tbody id="drill-sizes"></tbody></table>
-          <div class="hint">Zaškrtni vrtáky, které máš. pcb2gcode zaokrouhlí díry na nejbližší dostupný vrták; díry ≥ min. průměr se frézují (milldrill).</div>
-          <div id="drill-avail" class="checks"></div>
-        </div>
-
-        <h3>3. Nástroje a volby</h3>
-        <div class="roles">
-          <label>Izolace <select data-tool-role="isolation"></select></label>
-          <label>Obrys <select data-tool-role="outline"></select></label>
-          <label>Frézované díry <select data-tool-role="milldrill"></select></label>
-          <label>Vrtání (parametry) <select data-tool-role="drill"></select></label>
-        </div>
-        <label class="check"><input type="checkbox" id="opt-m118" checked> M118 zprávy s názvem nástroje při výměně (konzole Controlleru)</label>
-        <label class="check"><input type="checkbox" id="opt-autoext"> Auto Ext. Out (M331.3) – odsávání se zapíná s vřetenem</label>
-        <div class="hint">Auto Ext. Out (M331.3) vyžaduje Community firmware ≥ 2.2.0c a odsávání připojené na relé Ext Out. Starší firmware řádek ignoruje, proto je výchozí vypnuto.</div>
-        <div class="buttons"><button id="btn-generate" class="primary">Vygenerovat G-code</button>
-          <span id="gen-state" class="val"></span></div>
-      </div>
-
-      <!-- G-code input -->
-      <div id="gcode-inputs" class="hidden">
-        <h3>G-code soubor (.nc / .gcode / .cnc / .tap)</h3>
-        <label>Soubor <input type="file" data-role="gcode" accept=".nc,.gcode,.cnc,.tap"><span class="in-state" data-state="gcode">–</span></label>
-      </div>
-
-      <div id="job-error" class="errbox hidden"></div>
-
-      <div id="job-result" class="hidden">
-        <h3>Výsledek</h3>
-        <ul id="warnings" class="warnings"></ul>
-        <table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th>Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table>
-        <div id="sections-box" class="hidden">
-          <h4>Sekce programu</h4>
-          <table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th>Řádky</th></tr></thead><tbody id="sections-table"></tbody></table>
-        </div>
-        <div id="svgs" class="svgs"></div>
-        <details id="stderr-box" class="hidden"><summary>Výstup pcb2gcode (stderr)</summary><pre id="stderr"></pre></details>
-        <div class="buttons">
-          <a id="dl-gcode" class="btn" href="#">Stáhnout G-code</a>
-          <a id="dl-tools" class="btn" href="#">tools.json</a>
-          <a id="dl-zip" class="btn" href="#">ZIP celého jobu</a>
-        </div>
-      </div>
-
-      <div id="send-box" class="hidden">
-        <h3>Odeslat do Carvery</h3>
-        <div class="buttons"><button id="btn-send" class="primary big">Odeslat do Carvery</button></div>
-        <div class="hint">Nahraje G-code do <span class="mono">/sd/gcodes</span> pod novým jménem
-          <span class="mono">název_RRRRMMDD-HHMM.nc</span> (nic se nepřepíše) a Controller ho vybere.
-          Úlohu pak spusť v Controlleru (origin, autolevel …). Lze jen když je stroj připojený a v Idle.</div>
-        <div id="send-msg" class="val"></div>
-        <h4>Historie odeslání</h4>
-        <ul id="upload-history" class="log"></ul>
-      </div>
-    </div>
-  </section>
-</main>
-
-<!-- ======================================================== LIBRARY -->
-<main id="view-library" class="view hidden">
-  <section class="card wide">
-    <h2>Knihovna nástrojů</h2>
-    <div class="hint">Soubor <span id="lib-path" class="mono"></span> – stejný soubor používá i desktopové GUI (PyQt).
-      Změny se ukládají hned (atomicky).</div>
-    <table class="tbl"><thead><tr><th>ID</th><th>Název</th><th>Typ</th><th>Ø mm</th><th>ot/min</th><th>posuv</th><th>zanoření</th><th>krok</th><th>hloubka</th><th></th></tr></thead>
-      <tbody id="lib-table"></tbody></table>
-  </section>
-  <section class="card">
-    <h2 id="tool-form-title">Přidat nástroj</h2>
-    <form id="tool-form" class="form">
-      <label>ID <input name="id" required pattern="[a-z0-9][a-z0-9._\-]*" placeholder="drill-0.9"></label>
-      <label>Název <input name="name" required placeholder="Drill 0.9 mm"></label>
-      <label>Typ <select name="type"><option value="vbit">V-bit</option><option value="endmill">End mill</option><option value="drill">Drill</option></select></label>
-      <label>Průměr [mm] <input name="diameter_mm" inputmode="decimal" required></label>
-      <label>Otáčky [ot/min] <input name="spindle_rpm" inputmode="decimal" required></label>
-      <label>Posuv [mm/min] <input name="feed_mm_min" inputmode="decimal" required></label>
-      <label>Zanoření [mm/min] <input name="plunge_mm_min" inputmode="decimal"></label>
-      <label>Krok do hloubky [mm] <input name="stepdown_mm" inputmode="decimal"></label>
-      <label>Hloubka [mm, záporná] <input name="depth_mm" inputmode="decimal"></label>
-      <label>Úhel V-bitu [°] <input name="angle_deg" inputmode="decimal"></label>
-      <label>Poznámka <input name="notes"></label>
-      <div class="buttons">
-        <button type="submit" class="primary" id="tool-save">Uložit</button>
-        <button type="button" id="tool-cancel">Zrušit úpravu</button>
-      </div>
-      <div id="tool-form-msg" class="val"></div>
-    </form>
-  </section>
-  <section class="card">
-    <h2>Výchozí nástroje rolí</h2>
-    <div class="roles" id="lib-defaults">
-      <label>Izolace <select data-default-role="isolation"></select></label>
-      <label>Obrys <select data-default-role="outline"></select></label>
-      <label>Frézované díry <select data-default-role="milldrill"></select></label>
-      <label>Vrtání <select data-default-role="drill"></select></label>
-    </div>
-    <div class="buttons"><button id="btn-save-defaults" class="primary">Uložit výchozí</button></div>
-    <div id="defaults-msg" class="val"></div>
-  </section>
-</main>
+  </form>
+</dialog>
 
 <script src="/static/app.js"></script>
 </body>

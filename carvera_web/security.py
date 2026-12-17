@@ -13,7 +13,9 @@ Rules (enforced by `security_middleware`):
      - `X-CSRF-Token` must equal the per-process random token embedded in index.html. 403.
      - Content-Type must match the endpoint: application/json for JSON endpoints,
        multipart/form-data for file uploads. Otherwise 415.
-  3. Hardening headers on every response (nosniff, no framing, CSP).
+  3. GET endpoints marked `@same_origin_get` (the CSRF token endpoint) refuse cross-site
+     fetch metadata (`Sec-Fetch-Site` other than same-origin/none, or a foreign `Origin`).
+  4. Hardening headers on every response (nosniff, no framing, CSP).
 """
 
 from __future__ import annotations
@@ -48,6 +50,13 @@ def body_kind(kind: str):
         return fn
 
     return deco
+
+
+def same_origin_get(fn):
+    """Decorator: a GET endpoint that must only be read by our own page (e.g. /api/csrf). If the
+    browser sends `Sec-Fetch-Site` it must be same-origin / none, and an `Origin` must be our own."""
+    fn.same_origin_get = True
+    return fn
 
 
 def is_loopback(host: str) -> bool:
@@ -173,6 +182,15 @@ async def security_middleware(request: web.Request, handler):
         log.warning("rejected Host %r from %s", host, request.remote)
         return _forbidden("bad_host", "Nepovolený Host '%s'. Použij --allow-host." % host)
 
+    info = request.match_info
+    if request.method not in UNSAFE_METHODS and getattr(info.handler, "same_origin_get", False):
+        site = request.headers.get("Sec-Fetch-Site")
+        origin = request.headers.get("Origin")
+        if (site is not None and site not in ("same-origin", "none")) or (
+                origin is not None and origin.lower() not in ("http://" + host, "https://" + host)):
+            log.warning("rejected cross-site GET %s (Sec-Fetch-Site=%r, Origin=%r)", request.path, site, origin)
+            return _forbidden("bad_origin", "Požadavek z cizího webu byl odmítnut.")
+
     if request.method in UNSAFE_METHODS:
         origin = request.headers.get("Origin")
         if origin is not None:
@@ -186,7 +204,6 @@ async def security_middleware(request: web.Request, handler):
         if not hmac.compare_digest(token.encode(), cfg.csrf_token.encode()):
             return _forbidden("bad_csrf", "Chybí nebo nesedí CSRF token – obnov stránku.")
 
-        info = request.match_info
         if not isinstance(info.http_exception, Exception):  # matched a route
             kind = getattr(info.handler, "body_kind", "json")
             ctype = request.content_type  # aiohttp: lowercased mime type without params

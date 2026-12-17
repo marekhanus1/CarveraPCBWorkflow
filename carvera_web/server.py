@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
 import json
 import logging
 import os
@@ -22,7 +23,7 @@ from aiohttp import web
 from . import core, logsetup, security
 from .bugreport import BugReportStore
 from .jobs import DEFAULT_JOBS_DIR, JobStore, LibraryService  # noqa: F401  (re-exported)
-from .security import body_kind
+from .security import body_kind, same_origin_get
 
 log = logging.getLogger("carvera_web.server")
 
@@ -48,16 +49,32 @@ def _err(e: core.ActionError):
 
 
 def handle_errors(fn):
+    """ActionError -> its JSON error; a client that went away -> INFO log only; anything else ->
+    logged with traceback + JSON 500 {"ok": false, "error": "internal"} (never aiohttp's text page)."""
+
+    @functools.wraps(fn)  # keeps body_kind / same_origin_get markers (copied via __dict__)
     async def wrapper(request):
         try:
             return await fn(request)
         except core.ActionError as e:
             return _err(e)
+        except web.HTTPException:
+            raise
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as e:
+            log.info("%s %s: client disconnected (%s)", request.method, request.path, e or type(e).__name__)
+            return _json({"ok": False, "error": "client_disconnected", "message": "Spojení s prohlížečem se přerušilo."},
+                         status=400)
+        except Exception:  # noqa: BLE001
+            log.exception("unhandled error in %s %s", request.method, request.path)
+            return _json({"ok": False, "error": "internal", "message": "Interní chyba serveru (podrobnosti v logu)."},
+                         status=500)
 
-    wrapper.__name__ = fn.__name__
-    if hasattr(fn, "body_kind"):
-        wrapper.body_kind = fn.body_kind
     return wrapper
+
+
+async def _io(request, fn, *args):
+    """Run blocking disk work (copies, hashing, parsing, rmtree, listing) off the event loop."""
+    return await asyncio.get_running_loop().run_in_executor(request.app[STATE_KEY]["io_executor"], fn, *args)
 
 
 async def _body(request) -> dict:
@@ -87,10 +104,23 @@ async def get_state(request):
 
 
 async def get_recent_events(request):
+    """Last 100 events with their ids and boot id (the page calls it after an SSE reconnect)."""
     return _json(request.app[HUB_KEY].recent_events())
 
 
+@same_origin_get
+async def get_csrf(request):
+    """Current CSRF token (a page that survived a server restart refreshes its token here)."""
+    return web.json_response({"token": request.app[security.SECURITY_KEY].csrf_token},
+                             headers={"Cache-Control": "no-store"})
+
+
+def _basename(path) -> str | None:
+    return os.path.basename(str(path)) if path else None
+
+
 async def get_info(request):
+    """Versions, mode and limits. No absolute filesystem paths (only base names)."""
     import shutil as _sh
 
     from .jobs import pcbcam
@@ -98,12 +128,16 @@ async def get_info(request):
     adapter = request.app[ADAPTER_KEY]
     return _json({
         "fake": hasattr(adapter, "set_scenario"),
+        "scenarios": list(getattr(adapter, "scenarios", ())) if hasattr(adapter, "set_scenario") else [],
         "controller_version": getattr(adapter, "controller_version", "fake"),
-        "pcb2gcode": _sh.which(pcbcam.job.PCB2GCODE_BIN) or None,
-        "library_path": str(request.app[JOBS_KEY].library.path),
+        "boot": request.app[HUB_KEY].boot,
+        "pcb2gcode": _basename(_sh.which(pcbcam.job.PCB2GCODE_BIN)),
+        "library_path": _basename(request.app[JOBS_KEY].library.path),
         "limits": {"gcode_mb": core.MAX_GCODE_BYTES // 2**20, "gerber_mb": core.MAX_GERBER_BYTES // 2**20},
-        "log_file": logsetup.current_log_file(),
-        "bugreports_dir": str(request.app[BUGREPORTS_KEY].root),
+        # lets the page preview core.sd_stem() while the user types a job name
+        "sd_translit": core._TRANSLIT,
+        "log_file": _basename(logsetup.current_log_file()),
+        "bugreports_dir": _basename(request.app[BUGREPORTS_KEY].root),
     })
 
 
@@ -122,6 +156,8 @@ async def sse(request):
             except asyncio.TimeoutError:
                 await resp.write(b": keepalive\n\n")
                 continue
+            if msg["kind"] == "close":  # server shutdown
+                break
             data = msg["data"]
             await resp.write(_sse_msg(msg["kind"], data, data.get("id") if msg["kind"] == "event" else None))
     except (ConnectionResetError, asyncio.CancelledError):
@@ -142,14 +178,15 @@ def _sse_msg(kind: str, data: dict, ev_id=None) -> bytes:
 # ------------------------------------------------------------------ jobs
 @handle_errors
 async def list_jobs(request):
-    return _json(request.app[JOBS_KEY].list())
+    return _json(await _io(request, request.app[JOBS_KEY].list))
 
 
 @body_kind("json")
 @handle_errors
 async def create_job(request):
     body = await _body(request)
-    job = request.app[JOBS_KEY].create(body.get("name"), body.get("type", "pcb"))
+    auto = core.validate_bool(body.get("auto_name", False), "auto_name")
+    job = request.app[JOBS_KEY].create(body.get("name"), body.get("type", "pcb"), auto_name=auto)
     return _json(job, status=201)
 
 
@@ -171,7 +208,8 @@ async def delete_job(request):
     snap = request.app[HUB_KEY].snapshot() or {}
     up = snap.get("upload") or {}
     active = up.get("file") if (snap.get("upload_in_progress") or up.get("state") == "uploading") else None
-    request.app[JOBS_KEY].delete(request.match_info["job_id"], active_upload_file=active or None)
+    await _io(request, functools.partial(request.app[JOBS_KEY].delete, request.match_info["job_id"],
+                                         active_upload_file=active or None))
     return _json({"ok": True})
 
 
@@ -208,13 +246,16 @@ async def upload_input(request):
                 f.write(chunk)
         if size == 0:
             raise core.ActionError("empty_file", "Soubor je prázdný.", 400)
-        # move into place + record under the store lock (re-checks deleted / generating job)
-        res = store.register_input(job_id, role, dest, original, size, tmp=tmp)
+        # parse (worker thread) + move into place + record under the store lock (re-checks deleted /
+        # generating job)
+        res = await _io(request, functools.partial(store.register_input, job_id, role, dest, original, size, tmp=tmp))
     finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        try:
+            os.remove(tmp)  # partial upload / refused file
+        except OSError:
+            pass
     if role == "drill":
-        res["drill_suggestion"] = store.drill_suggestion(job_id)
+        res["drill_suggestion"] = await _io(request, store.drill_suggestion, job_id)
     return _json(res)
 
 
@@ -238,8 +279,11 @@ async def generate(request):
         try:
             res = await loop.run_in_executor(st["gen_executor"], store.run_generate, job_id)
             hub.publish_event("job_generated", job_id=job_id, name=res.get("name"), status=res.get("status"))
-        except Exception:  # noqa: BLE001
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - run_generate already set status "error" (best effort)
             log.exception("generation task failed")
+            hub.publish_event("job_generated", job_id=job_id, name=job.get("name"), status="error")
 
     task = loop.create_task(_bg())
     st["tasks"].add(task)
@@ -280,11 +324,28 @@ async def download_zip(request):
     store = request.app[JOBS_KEY]
     job_id = request.match_info["job_id"]
     job = store.get(job_id)
-    data = await asyncio.get_running_loop().run_in_executor(None, store.zip_bytes, job_id)
-    return web.Response(body=data, content_type="application/zip", headers={
-        "Content-Disposition": 'attachment; filename="%s"' % _download_name(job, ".zip"),
-        "Cache-Control": "no-store",
-    })
+    path = await _io(request, store.zip_to_file, job_id)  # temp file, streamed, never fully in RAM
+    try:
+        resp = web.StreamResponse(headers={
+            "Content-Type": "application/zip",
+            "Content-Disposition": 'attachment; filename="%s"' % _download_name(job, ".zip"),
+            "Content-Length": str(os.path.getsize(path)),
+            "Cache-Control": "no-store",
+        })
+        await resp.prepare(request)
+        with open(path, "rb") as f:
+            while True:
+                chunk = await _io(request, f.read, 256 * 1024)
+                if not chunk:
+                    break
+                await resp.write(chunk)
+        await resp.write_eof()
+        return resp
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 @handle_errors
@@ -313,9 +374,14 @@ async def send_to_carvera(request):
     if lock.locked():
         raise core.ActionError("upload_in_progress", "Už probíhá jiné odesílání, počkej.")
     async with lock:
-        dest, name = store.stage_for_sd(job_id)
-        entry = {"ts": time.time(), "file": name, "remote": "/sd/gcodes/" + name, "status": "uploading"}
-        store.record_upload(job_id, entry)
+        dest, name, info = await _io(request, store.stage_for_sd, job_id)
+        entry = {"ts": time.time(), "file": name, "remote": "/sd/gcodes/" + name, "status": "uploading",
+                 "size": info["size"], "sha256": info["sha256"]}
+        try:
+            store.record_upload(job_id, entry)
+        except BaseException:
+            store.drop_upload(job_id, name)  # removes the staged file
+            raise
         try:
             res = await asyncio.get_running_loop().run_in_executor(None, adapter.upload_to_sd, str(dest))
         except BaseException as e:
@@ -413,6 +479,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     app[STATE_KEY] = {
         "bugreport_lock": asyncio.Lock(),
         "gen_executor": concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="pcbcam"),
+        "io_executor": concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="web-io"),
         "tasks": set(),
         "send_lock": asyncio.Lock(),
     }
@@ -422,6 +489,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_get("/api/state", get_state)
     r.add_get("/api/events", sse)
     r.add_get("/api/events/recent", get_recent_events)
+    r.add_get("/api/csrf", get_csrf)
     r.add_get("/api/jobs", list_jobs)
     r.add_post("/api/jobs", create_job)
     r.add_get("/api/jobs/{job_id}", get_job)
@@ -446,13 +514,28 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
         r.add_post("/api/fake/scenario", post_fake_scenario)
     r.add_static("/static/", STATIC_DIR)
 
+    async def _static_no_cache(request, response):
+        # browsers must revalidate app.js / style.css after a deploy or restart (no stale frontend)
+        if request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+
+    app.on_response_prepare.append(_static_no_cache)
+
     async def _on_startup(app):
         hub.attach_loop(asyncio.get_running_loop())
 
+    async def _on_shutdown(app):
+        hub.close_subscribers()  # SSE streams end -> no wait for open connections
+        for t in list(app[STATE_KEY]["tasks"]):
+            t.cancel()
+
     async def _on_cleanup(app):
+        hub.remove_listener(jobs.on_hub_event)
         app[STATE_KEY]["gen_executor"].shutdown(wait=False, cancel_futures=True)
+        app[STATE_KEY]["io_executor"].shutdown(wait=False, cancel_futures=True)
 
     app.on_startup.append(_on_startup)
+    app.on_shutdown.append(_on_shutdown)
     app.on_cleanup.append(_on_cleanup)
     return app
 
@@ -484,7 +567,8 @@ class WebServerThread:
         asyncio.set_event_loop(self.loop)
         logsetup.install_asyncio_handler(self.loop)
         try:
-            self._runner = web.AppRunner(self.app, handle_signals=False)
+            # short shutdown_timeout: SSE streams are closed in on_shutdown, nothing else is long-lived
+            self._runner = web.AppRunner(self.app, handle_signals=False, shutdown_timeout=1.0)
             self.loop.run_until_complete(self._runner.setup())
             site = web.TCPSite(self._runner, self.host, self.port)
             self.loop.run_until_complete(site.start())

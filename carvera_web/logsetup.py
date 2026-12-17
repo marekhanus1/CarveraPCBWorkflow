@@ -148,25 +148,39 @@ def acquire_pid_file(path: str | None = None):
     """Write our PID into `path` and hold an exclusive flock on it until exit.
 
     Raises PidFileBusy if another live process holds it. Returns the open file object
-    (keep a reference!) – pass it to `release_pid_file` at shutdown."""
+    (keep a reference!) – pass it to `release_pid_file` at shutdown.
+
+    Race-safe against a concurrent `release_pid_file` (which unlinks the file while still
+    holding the lock): after locking we check that `path` still names the inode we locked,
+    otherwise we locked an orphaned file and retry. The PID is truncated + written with a single
+    pwrite right after the lock; for the short window before that, deploy/common.sh does not trust
+    the PID in a locked file unless that process holds the file open itself."""
     path = path or os.environ.get("CARVERA_WEB_PID_FILE") or DEFAULT_PID_FILE
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    f = open(path, "a+")
-    try:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        f.seek(0)
-        other = f.read().strip()
-        f.close()
-        raise PidFileBusy("carvera_web už běží (PID %s, %s)" % (other or "?", path)) from None
-    f.seek(0)
-    f.truncate()
-    f.write("%d\n" % os.getpid())
-    f.flush()
-    os.fsync(f.fileno())
-    f.pid_path = path  # type: ignore[attr-defined]
-    log.info("PID file %s (pid %d)", path, os.getpid())
-    return f
+    for _attempt in range(20):
+        f = open(path, "a+")
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.seek(0)
+            other = f.read().strip()
+            f.close()
+            raise PidFileBusy("carvera_web už běží (PID %s, %s)" % (other or "?", path)) from None
+        try:
+            st, fst = os.stat(path), os.fstat(f.fileno())
+            same = (st.st_dev, st.st_ino) == (fst.st_dev, fst.st_ino)
+        except FileNotFoundError:
+            same = False
+        if not same:  # unlinked / replaced between open() and flock() -> lock the current file
+            f.close()
+            continue
+        os.ftruncate(f.fileno(), 0)
+        os.pwrite(f.fileno(), b"%d\n" % os.getpid(), 0)
+        os.fsync(f.fileno())
+        f.pid_path = path  # type: ignore[attr-defined]
+        log.info("PID file %s (pid %d)", path, os.getpid())
+        return f
+    raise PidFileBusy("PID soubor %s se pořád mění pod rukama – jiná instance startuje?" % path)
 
 
 def release_pid_file(f) -> None:
@@ -174,10 +188,12 @@ def release_pid_file(f) -> None:
         return
     path = getattr(f, "pid_path", None)
     try:
-        if path and os.path.isfile(path):
-            with open(path) as cur:
-                if cur.read().strip() == str(os.getpid()):
-                    os.remove(path)
+        # Unlink only the file we hold locked (same inode). A starting process that opened it
+        # before the unlink notices the inode change after its flock and retries.
+        if path:
+            st, fst = os.stat(path), os.fstat(f.fileno())
+            if (st.st_dev, st.st_ino) == (fst.st_dev, fst.st_ino):
+                os.remove(path)
     except OSError:
         pass
     try:

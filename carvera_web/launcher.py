@@ -17,10 +17,12 @@ used by deploy/carvera-web-{start,stop,restart}.sh).
 from __future__ import annotations
 
 import argparse
+import atexit
 import logging
 import os
 import signal
 import sys
+import threading
 
 if __package__ in (None, ""):  # executed as a script: make the package importable
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -71,6 +73,27 @@ def _sigterm_to_keyboard_interrupt(*_):
     raise KeyboardInterrupt
 
 
+def install_known_bug_filter(adapter_mod) -> None:
+    """Downgrade the known upstream doUpload UnboundLocalError (Controller 2.3.0, see
+    adapter.is_known_upload_thread_bug) from a crash traceback to one WARNING line."""
+    prev = threading.excepthook
+
+    def _hook(args):
+        try:
+            known = adapter_mod.is_known_upload_thread_bug(args.exc_type, args.exc_value, args.exc_traceback)
+        except Exception:
+            known = False
+        if known:
+            log.warning("known Controller 2.3.0 bug in upload thread %s ignored (%s: %s) – the upload itself "
+                        "finished, but the Controller did not select the file; check the SD card in the Controller",
+                        getattr(args.thread, "name", "?"), args.exc_type.__name__, args.exc_value)
+            log.debug("traceback of the known Controller bug", exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+            return
+        prev(args)
+
+    threading.excepthook = _hook
+
+
 def main():
     args = parse_args(sys.argv[1:])
     sys.argv = sys.argv[:1]  # Kivy / Controller must not see our options
@@ -113,6 +136,7 @@ def _run(args):
 
     hub = core.Hub()
     adapter = adapter_mod.KivyControllerAdapter(hub)
+    install_known_bug_filter(adapter_mod)
 
     srv = None
     try:
@@ -137,6 +161,13 @@ def _run(args):
         log.info("stop requested (SIGINT/SIGTERM)")
         print("carvera_web: Ctrl+C", flush=True)
     finally:
+        try:
+            uploading = adapter.active_upload()
+        except Exception:
+            uploading = ""
+        if uploading:
+            log.warning("stopping during upload of %s; SD file state unknown – check /sd/gcodes in the Controller "
+                        "after the next start (the file may be missing or incomplete)", uploading)
         adapter.detach()
         # On Ctrl+C Kivy skips MakeraApp.on_stop (main.py:9667), so the Controller's worker
         # threads would keep the process alive. stop_run() (main.py:9605) is what on_stop calls.
@@ -148,8 +179,23 @@ def _run(args):
                 pass
         if srv is not None:
             srv.stop()
+        # The Controller removes its temp dir only in on_request_close (window closed), never on
+        # SIGTERM/Ctrl+C. Remove it now and once more at exit (after non-daemon threads such as a
+        # running doUpload have finished and might have written into it again).
+        try:
+            adapter.cleanup_controller_temp_dir()
+        except Exception:
+            log.exception("Controller temp dir cleanup failed")
+        atexit.register(_cleanup_at_exit, adapter)
         log.info("launcher stopped")
         print("carvera_web: stopped", flush=True)
+
+
+def _cleanup_at_exit(adapter) -> None:
+    try:
+        adapter.cleanup_controller_temp_dir()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

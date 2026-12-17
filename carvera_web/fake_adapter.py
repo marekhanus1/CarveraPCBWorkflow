@@ -9,7 +9,13 @@ dev-only scenarios (POST /api/fake/scenario, fake mode only):
              `tool_wait` seconds (or immediately with scenario tool_done); then finished -> Idle
   tool_done  confirm the pending tool change now
   alarm      start a job that goes to Alarm at 30 %;  clear_alarm -> Idle
+  stop       the user pressed Stop in the Controller before 100 %: playing drops at once, the firmware
+             line "Aborted playing or paused file." follows ~1 s later (like the real machine)
+  disconnect_mid_job  USB link lost during a job (starts one if none runs); the machine keeps
+             cutting; the link comes back after `reconnect_after` s with the job still playing
+  disconnect_end      like disconnect_mid_job, but the job ends while disconnected (reconnect: idle)
   disconnect / connect
+While disconnected the snapshot reports playing=false (same as the real adapter).
 Uploading to the "SD card" just records the file and selects it after ~2 s.
 """
 
@@ -26,7 +32,9 @@ DEFAULT_TOOLS = {
     2: "End mill 0.8 mm",
     3: "Drill 0.8 mm",
 }
-SCENARIOS = ("start", "job", "tool_done", "alarm", "clear_alarm", "disconnect", "connect")
+SCENARIOS = ("start", "job", "tool_done", "alarm", "clear_alarm", "disconnect", "connect", "stop",
+             "disconnect_mid_job", "disconnect_end")
+STOP_LINE_DELAY = 1.0  # s after the playing flag drops (real firmware: 0–2.5 s)
 
 
 def _header_tools(path: str) -> dict:
@@ -39,13 +47,16 @@ def _header_tools(path: str) -> dict:
 
 
 class FakeAdapter:
+    scenarios = SCENARIOS  # /api/info lists them (frontend builds its test buttons from it)
     def __init__(self, hub: core.Hub, speed: float = 1.0, tick: float = 0.25, tool_wait: float = 8.0,
-                 upload_delay: float = 2.0):
+                 upload_delay: float = 2.0, reconnect_after: float = 6.0):
         self.hub = hub
         self.speed = speed
         self.tick = tick
         self.tool_wait = tool_wait
         self.upload_delay = upload_delay
+        self.reconnect_after = reconnect_after
+        self._pending_lines: list[tuple[float, str]] = []  # (due time, serial line)
         self._lock = threading.RLock()
         self._upload_lock = threading.Lock()
         self._stop = threading.Event()
@@ -69,6 +80,8 @@ class FakeAdapter:
             "tool_wait_since": None,
             "tool_change_done": False,
             "x": 0.0,
+            "reconnect_at": None,  # disconnect_* scenarios: when the link comes back
+            "end_while_disconnected": False,
         }
 
     # ------------------------------------------------------------ lifecycle
@@ -94,11 +107,21 @@ class FakeAdapter:
 
     # ------------------------------------------------------------ simulation
     def _line(self, text: str) -> None:
-        self.hub.publish_line(text)
+        if self.s["connected"]:  # nothing arrives over a dead link
+            self.hub.publish_line(text)
 
     def _step(self, dt: float) -> None:
         s = self.s
         now = time.time()
+        due = [ln for t, ln in self._pending_lines if t <= now]
+        self._pending_lines = [(t, ln) for t, ln in self._pending_lines if t > now]
+        for ln in due:
+            self._line(ln)
+        if not s["connected"] and s["reconnect_at"] is not None:
+            if s["end_while_disconnected"] and s["playing"]:  # job finishes while nobody listens
+                s.update(state="Idle", playing=False, percent=100.0, target_tool=-1, tool_wait_since=None)
+            if now >= s["reconnect_at"]:
+                s.update(connected=True, reconnect_at=None, end_while_disconnected=False)
         up = s["upload"]
         if s["upload_active"] and now >= s["upload_until"]:
             up.update(state="done", remote="/sd/gcodes/" + up["file"], message="Nahráno a vybráno v Controlleru.")
@@ -138,11 +161,12 @@ class FakeAdapter:
             "ready": True,
             "ts": time.time(),
             "controller_version": "fake",
+            "controller_loading": False,
             "fake": True,
             "scenario": self.scenario,
             "connected": s["connected"],
             "state": state,
-            "playing": s["playing"],
+            "playing": bool(s["playing"] and s["connected"]),
             "file": s["file"],
             "wpos": {"x": round(s["x"], 3), "y": 12.5, "z": -0.1 if run else 5.0, "a": 0.0},
             "mpos": {"x": round(s["x"] - 200, 3), "y": -120.0, "z": -20.1 if run else -15.0, "a": 0.0},
@@ -188,15 +212,28 @@ class FakeAdapter:
         with self._lock:
             s = self.s
             if name == "disconnect":
-                s.update(connected=False, playing=False)
+                s.update(connected=False, playing=False, reconnect_at=None)
             elif name == "connect":
-                s.update(connected=True, state="Idle", playing=False, target_tool=-1)
+                s.update(connected=True, state="Idle", playing=False, target_tool=-1, reconnect_at=None)
             elif name == "tool_done":
                 if s["state"] != "Tool":
                     raise core.ActionError("not_in_tool_state", "FAKE: stroj nečeká na výměnu nástroje.")
                 self._confirm_tool()
             elif name == "clear_alarm":
                 s.update(state="Idle", alarm_message="", playing=False)
+            elif name == "stop":
+                if not s["playing"] or not s["connected"]:
+                    raise core.ActionError("not_running", "FAKE: neběží žádná úloha.")
+                s.update(state="Idle", playing=False, target_tool=-1, tool_wait_since=None)
+                self._pending_lines.append((time.time() + STOP_LINE_DELAY, "Aborted playing or paused file."))
+            elif name in ("disconnect_mid_job", "disconnect_end"):
+                if not s["connected"]:
+                    raise core.ActionError("not_connected", "FAKE: stroj už je odpojený.")
+                if not s["playing"]:
+                    self.scenario = "start"
+                    self._start_job()
+                s.update(connected=False, reconnect_at=time.time() + self.reconnect_after / max(self.speed, 1e-6),
+                         end_while_disconnected=name == "disconnect_end")
             else:  # start / job / alarm
                 self.scenario = "alarm" if name == "alarm" else "start"
                 self._start_job()

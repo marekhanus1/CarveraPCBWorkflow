@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import tempfile
 import threading
 import time
 
@@ -34,6 +36,37 @@ CONNECTED_STATE = "Wait"
 NOT_CONNECTED_STATE = "N/A"
 # ui/file_browser/sources.py:16
 MACHINE_BASE_DIR = "/sd/gcodes"
+# MakeraApp.playing uses the status flag is_playing only on community firmware >= 2.1.0 (main.py:7607)
+CF_PLAYING_FLAG_MIN_FW = "2.1.0"
+# Upload status (done / unknown / error) is reset to idle after this long (or once another file is selected)
+UPLOAD_STATUS_TTL = 600.0
+# After a successful upload the Controller selects the file and starts loading it ~0.1-0.3 s later
+# (select_file main.py:4830 -> load_file_delayed -> load_gcode_file thread -> load_start main.py:9066).
+# Count that gap as "loading" so a second file cannot be sent in between.
+LOAD_START_GRACE = 3.0
+# Controller.py:1709 sets state "Wait" as a placeholder on connect; the first status (<...>) replaces it
+# (Controller.py:1410). Until then CNC.vars (is_playing, tool ...) are stale/defaults, so the snapshot
+# says connected=false. Fallback for a firmware that really reports "Wait": give up waiting after this.
+CONNECT_STATUS_TIMEOUT = 5.0
+
+
+def _digitize_v(version: str) -> int:
+    from carveracontroller import Utils  # Utils.py:848
+
+    return Utils.digitize_v(version)
+
+
+def is_known_upload_thread_bug(exc_type, exc, tb) -> bool:
+    """Known upstream Controller 2.3.0 bug: Makera.doUpload (main.py:6712) raises
+    UnboundLocalError('origin_path') when the compressed upload lives in the Controller's temp_dir and
+    file_popup.machine_dir changed during the transfer (e.g. on shutdown). Harmless for the web hub."""
+    if exc_type is not UnboundLocalError or "origin_path" not in str(exc):
+        return False
+    last = None
+    while tb is not None:
+        last = tb
+        tb = tb.tb_next
+    return last is not None and last.tb_frame.f_code.co_name == "doUpload"
 
 
 def installed_controller_version() -> str:
@@ -71,12 +104,12 @@ class KivyControllerAdapter:
     SNAPSHOT_HZ = 4.0
     CALLBACK_GRACE = 5.0  # s after doUpload finished without the success callback -> "unknown"
     LZ_GRACE = 120.0  # .lz uploads call back only after on-machine decompression
-    # Watchdog: an upload with no visible progress for longer than size/WATCHDOG_RATE + WATCHDOG_BASE
-    # (at least WATCHDOG_MIN) is given up by the web (doUpload can return early without resetting
-    # sendNUM, e.g. os.path.getsize failure at main.py:6583-6596). The watchdog never talks to the machine.
-    WATCHDOG_RATE = 5000.0  # B/s, pessimistic USB transfer rate
-    WATCHDOG_BASE = 120.0
-    WATCHDOG_MIN = 180.0
+    # Watchdog: an upload whose transfer progress (progress_popup.progress_value) has not moved for
+    # WATCHDOG_NO_PROGRESS seconds is given up by the web (doUpload can return early without resetting
+    # sendNUM, e.g. os.path.getsize failure at main.py:6583-6596). Independent of the file size: a slow
+    # but moving transfer is never given up. The watchdog never talks to the machine.
+    WATCHDOG_NO_PROGRESS = 240.0
+    TICK_ERROR_LOG_INTERVAL = 60.0  # s between repeated "snapshot failed" tracebacks
 
     def __init__(self, hub: core.Hub):
         self.hub = hub
@@ -89,6 +122,14 @@ class KivyControllerAdapter:
         self._upload_thread_done_at = None
         self._saved_machine_dir = None
         self._watch = None  # {"limit": s, "last_change": ts, "progress": value}
+        self._upload_finished_at = None  # when the upload status became done / unknown / error
+        self._await_load_until = 0.0  # LOAD_START_GRACE window after our upload selected a file
+        self._precreated_lz = None
+        self._tick_errors = 0
+        self._tick_error_logged_at = None
+        self._conn_stream = None  # stream object of the current connection (identity)
+        self._conn_since = 0.0
+        self._conn_status_seen = False
         self._listener_handle = None
         self._snapshot_event = None
 
@@ -125,11 +166,61 @@ class KivyControllerAdapter:
     def detach(self) -> None:
         if self._snapshot_event is not None:
             self._snapshot_event.cancel()
+            self._snapshot_event = None
         if self._listener_handle is not None:
             from carveracontroller.serial_listeners import unregister_serial_listener
 
             unregister_serial_listener(self._listener_handle)
+            self._listener_handle = None
+        if self._root is not None and (self._upload_active or self._controller_upload_busy()):
+            # doUpload re-reads file_popup.machine_dir AFTER the transfer (main.py:6659) - changing it
+            # now would store the file under a wrong cache path (and triggers the upstream
+            # UnboundLocalError in doUpload). The process is ending anyway; leave the dir alone.
+            log.info("detach: upload still running - file_popup.machine_dir left as is")
+            return
         self._restore_machine_dir()
+
+    # --------------------------------------------------------------- shutdown
+    def active_upload(self) -> str:
+        """Name of the file being transferred to the SD card right now ("" if none). Any thread."""
+        if self._upload_active and self._upload.get("state") == "uploading":
+            return str(self._upload.get("file") or "")
+        root = self._root
+        if root is not None and (getattr(root, "uploading", False)
+                                 or getattr(getattr(root, "controller", None), "sendNUM", 0) != 0):
+            # the Controller's own upload (main.py:6569 uploading_file, may be the temp .lz)
+            name = os.path.basename(str(getattr(root, "uploading_file", "") or ""))
+            return name[:-3] if name.endswith(".lz") else (name or "?")
+        return ""
+
+    def controller_temp_dir(self):
+        """The Controller's private temp dir (Makera.temp_dir = tempfile.mkdtemp(), main.py:2749), only
+        if it really is a mkdtemp() dir directly under the system temp dir; else None."""
+        root = self._root
+        path = getattr(root, "temp_dir", None) if root is not None else None
+        if not path or not isinstance(path, str):
+            return None
+        try:
+            real = os.path.realpath(path)
+            tmp = os.path.realpath(tempfile.gettempdir())
+        except Exception:
+            return None
+        if os.path.dirname(real) != tmp or not os.path.basename(real).startswith(tempfile.gettempprefix()):
+            return None
+        if os.path.islink(path) or not os.path.isdir(real):
+            return None
+        return real
+
+    def cleanup_controller_temp_dir(self) -> bool:
+        """Remove the Controller's temp dir (copies of uploaded/downloaded G-code). The Controller does
+        that only in on_request_close (main.py:3061), i.e. never on SIGTERM / Ctrl+C. Errors ignored."""
+        path = self.controller_temp_dir()
+        if path is None:
+            return False
+        shutil.rmtree(path, ignore_errors=True)
+        removed = not os.path.exists(path)
+        log.info("Controller temp dir %s %s", path, "removed" if removed else "NOT removed")
+        return removed
 
     # ------------------------------------------------------------- snapshot
     def _on_serial_line(self, msg_kind: int, line: str) -> None:
@@ -142,7 +233,17 @@ class KivyControllerAdapter:
             self._update_upload_state()
             self.hub.publish(self._make_snapshot())
         except Exception:
-            log.exception("snapshot failed")
+            self._tick_errors += 1
+            now = time.time()
+            if self._tick_error_logged_at is None or now - self._tick_error_logged_at >= self.TICK_ERROR_LOG_INTERVAL:
+                log.exception("snapshot failed (%d failures since last report)", self._tick_errors)
+                self._tick_error_logged_at = now
+                self._tick_errors = 0
+        else:
+            if self._tick_error_logged_at is not None:
+                log.info("snapshot OK again (%d more failures before recovery)", self._tick_errors)
+                self._tick_error_logged_at = None
+                self._tick_errors = 0
 
     def _tool_name(self, n) -> str:
         """Name for arbitrary tool number from the CAM header tool table (if the selected file has one)."""
@@ -188,18 +289,63 @@ class KivyControllerAdapter:
         return r if r and r > 0 else None
 
     @staticmethod
-    def _playing(app, root, v) -> bool:
-        """MakeraApp.playing, except in the first seconds after (re)connecting.
+    def _playing(app, root, v, connected: bool = True) -> bool:
+        """Is a job playing - computed fresh from CNC.vars with the Controller's own rule.
 
-        Until the Controller knows the firmware version (Makera.fw_version, asked after connect),
-        main.py:7607-7615 decides "playing" from playedlines > 0 instead of is_playing - and the status
-        P field keeps the line count of the LAST job since machine boot. Seen in the simulator:
-        reconnect after an aborted job -> app.playing True for ~7 s -> bogus job_started/job_finished
-        ("Úloha dokončena") on every reconnect. In that window use the raw is_playing flag (4th value
-        of P, sent by Community firmware >= 2.1.0; absent -> not playing)."""
-        if getattr(root, "fw_version", ""):
-            return bool(app.playing)
+        Not MakeraApp.playing: that is recomputed only in Makera.updateStatus (main.py:7607-7650) and
+        while the firmware is unknown it is derived from playedlines > 0 - but the status P field keeps
+        the line count of the LAST job since machine boot. After every (re)connect root.fw_version is
+        set at once (main.py:4283) while app.is_community_firmware / fw_version_digitized follow a frame
+        later (_apply_detected_firmware, main.py:5544) -> app.playing was True for a moment -> bogus
+        job_started + "Úloha dokončena" on reconnect while idle.
+
+        - not connected -> False (contract: playing is never true while disconnected)
+        - firmware known as community >= 2.1.0 -> is_playing == 1 (Controller's use_cf_playing_flag)
+        - firmware known otherwise (stock) -> playedlines > 0 (Controller's fallback)
+        - firmware not known yet -> is_playing == 1 (community sends it; stock shows the job a few
+          seconds later, once the version is known)"""
+        if not connected or v.get("state", NOT_CONNECTED_STATE) == NOT_CONNECTED_STATE:
+            return False
+        fw = getattr(app, "fw_version_digitized", 0) or 0  # main.py:9649, 0 until known / after disconnect
+        if fw:
+            if getattr(app, "is_community_firmware", False) and fw >= _digitize_v(CF_PLAYING_FLAG_MIN_FW):
+                return v.get("is_playing") == 1
+            lines = v.get("playedlines", 0)
+            return isinstance(lines, int) and lines > 0
         return v.get("is_playing") == 1
+
+    def _controller_loading(self) -> bool:
+        """The Controller is loading / parsing the selected G-code or still computing its time estimate."""
+        root = self._root
+        if getattr(root, "loading_file", False):  # set in load_start main.py:9066, cleared 9173/9241/9361
+            self._await_load_until = 0.0
+            return True
+        viewer = getattr(root, "gcode_viewer", None)
+        # GcodeViewer.py:1543 - async time estimate of a freshly loaded file (progress popup still open)
+        if viewer is not None and getattr(viewer, "line_times_job_show_progress", False) is True:
+            return True
+        return time.time() < self._await_load_until
+
+    def _connected(self, stream, state: str) -> bool:
+        """Connected AND the first machine status of this connection has arrived.
+
+        Right after (re)connect the Controller shows the placeholder state "Wait" while CNC.vars still
+        hold defaults (fresh process: is_playing None) or values from the previous connection. Reporting
+        connected=true then would e.g. announce a running job as a new job_started (launcher restart
+        mid-job) - so the snapshot stays disconnected until a real status replaced the placeholder."""
+        if stream is not self._conn_stream:
+            self._conn_stream = stream
+            self._conn_since = time.time()
+            self._conn_status_seen = False
+        if stream is None or state == NOT_CONNECTED_STATE:
+            return False
+        if not self._conn_status_seen:
+            if state != CONNECTED_STATE or time.time() - self._conn_since > CONNECT_STATUS_TIMEOUT:
+                self._conn_status_seen = True
+        return self._conn_status_seen
+
+    def _firmware_known(self) -> bool:
+        return bool(getattr(self._app, "fw_version_digitized", 0) or getattr(self._root, "fw_version", ""))
 
     def _make_snapshot(self) -> dict:
         v = self._CNC.vars
@@ -207,18 +353,21 @@ class KivyControllerAdapter:
         ctl = root.controller  # Controller instance (Controller.py)
         state = str(v.get("state", NOT_CONNECTED_STATE))  # written by Controller.py:1410 / 1709 / 1756 / 1784
         # stream is set on connect (Controller.py:1723) and cleared on close (Controller.py:1754/1780)
-        connected = ctl.stream is not None and state != NOT_CONNECTED_STATE
+        connected = self._connected(ctl.stream, state)
+        loading = self._controller_loading()
         busy = bool(
             getattr(root, "uploading", False)  # main.py:2638
             or getattr(ctl, "sendNUM", 0) != 0  # Controller.py:147
             or getattr(ctl, "loadNUM", 0) != 0  # Controller.py:141
+            or loading
         )
         tool = v.get("tool", -1)
         tt = v.get("target_tool", -1)
-        # MakeraApp.playing main.py:9618, set at main.py:7627/7645 from CNC.vars["is_playing"] (status P
-        # field, 4th value) on community firmware >= 2.1.0. NOTE: state can be "Idle" while playing
-        # (G04 dwell / spindle spin-down mid-job) and percent reaches 100 before the real end.
-        playing = self._playing(app, root, v)
+        # NOTE: state can be "Idle" while playing (G04 dwell / spindle spin-down mid-job) and percent
+        # reaches 100 before the real end.
+        playing = self._playing(app, root, v, connected)
+        # During "Wait" right after connect the firmware reports tool 0 (= probe) before the real tool.
+        tool_known = connected and state not in (CONNECTED_STATE, NOT_CONNECTED_STATE) and self._firmware_known()
         lines = v.get("playedlines", 0)
         if not isinstance(lines, int) or lines < 0:  # -1 = no P field yet (no job since boot)
             lines = None
@@ -244,7 +393,7 @@ class KivyControllerAdapter:
                 "remaining": self._remaining_seconds(playing),
             },
             "tool": tool,
-            "tool_name": self._tool_name(tool) if connected else "",
+            "tool_name": self._tool_name(tool) if tool_known else "",
             # target_tool is only meaningful in state "Tool"; afterwards the firmware keeps it = tool
             "target_tool": tt if state == "Tool" else -1,
             "target_tool_name": self._target_tool_name() if state == "Tool" else "",
@@ -257,6 +406,7 @@ class KivyControllerAdapter:
             # halt_reason is NOT an alarm indicator: the firmware never resets it after unlock
             "halt_reason": v.get("halt_reason", 0),
             "busy": busy,
+            "controller_loading": loading,
             "popup_open": bool(self._safe(lambda: root._is_popup_open(), False)),  # main.py:8496
             "upload": dict(self._upload),
             "upload_in_progress": self._upload_active,
@@ -296,11 +446,28 @@ class KivyControllerAdapter:
 
     def _controller_upload_busy(self) -> bool:
         root = self._root
-        return bool(getattr(root, "uploading", False) or getattr(root.controller, "sendNUM", 0) != 0)
+        return bool(getattr(root, "uploading", False) or getattr(root.controller, "sendNUM", 0) != 0
+                    or getattr(root, "loading_file", False))
 
     @classmethod
-    def watchdog_limit(cls, size: int) -> float:
-        return max(cls.WATCHDOG_MIN, (size or 0) / cls.WATCHDOG_RATE + cls.WATCHDOG_BASE)
+    def watchdog_limit(cls, size: int = 0) -> float:
+        """Seconds WITHOUT PROGRESS before the web gives up an upload (size no longer matters)."""
+        return cls.WATCHDOG_NO_PROGRESS
+
+    def _set_upload_finished(self, **fields) -> None:
+        self._upload.update(**fields)
+        self._upload_finished_at = time.time()
+
+    def _maybe_reset_upload_status(self, now: float, selected: str) -> None:
+        """done/unknown/error -> idle once another file is selected or UPLOAD_STATUS_TTL passed."""
+        st = self._upload.get("state")
+        if st not in ("done", "unknown", "error") or self._upload_active:
+            return
+        expired = self._upload_finished_at is not None and now - self._upload_finished_at > UPLOAD_STATUS_TTL
+        other_file = st == "done" and selected != self._upload.get("remote", "")
+        if expired or other_file:
+            self._upload = {"state": "idle", "file": "", "remote": "", "message": "", "ts": now}
+            self._upload_finished_at = None
 
     def _upload_progress_value(self):
         # main.py:6853 progressUpdate -> progress_popup.progress_value (driven by uploadCallback main.py:6738)
@@ -329,20 +496,24 @@ class KivyControllerAdapter:
         log.warning("upload watchdog: %s (controller busy=%s)", self._upload["file"], busy)
         self._upload_active = False
         self._watch = None
-        self._upload.update(state="unknown", message=msg, controller_busy=busy)
+        self._set_upload_finished(state="unknown", message=msg, controller_busy=busy)
         self.hub.publish_event("upload_unknown", file=self._upload["file"], reason="watchdog",
                                controller_busy=busy, message=msg)
         return True
 
     def _update_upload_state(self) -> None:
         """Kivy thread: detect the end of Makera.doUpload (main.py:6578) and finish our bookkeeping."""
+        now = time.time()
         if not self._upload_active:
             # machine_dir kept forced by the watchdog while the Controller was still busy
             if self._saved_machine_dir is not None and self._root is not None and not self._controller_upload_busy():
                 self._restore_machine_dir()
+            if self._app is not None:
+                self._maybe_reset_upload_status(now, str(getattr(self._app, "selected_remote_filename", "") or ""))
+            else:
+                self._maybe_reset_upload_status(now, self._upload.get("remote", ""))
             return
         root, ctl = self._root, self._root.controller
-        now = time.time()
         if self._watchdog(now):
             return
         thread_done = not getattr(root, "uploading", False) and getattr(ctl, "sendNUM", 0) == 0
@@ -358,21 +529,35 @@ class KivyControllerAdapter:
         lz_pending = bool(getattr(root, "pending_decompress_callback", None) or getattr(root, "decompstatus", False))
         grace = self.LZ_GRACE if lz_pending else self.CALLBACK_GRACE
         if now - self._upload_thread_done_at > grace:
-            self._upload.update(state="unknown", message="Přenos skončil bez potvrzení (zrušen / chyba?) – zkontroluj Controller.")
+            self._set_upload_finished(state="unknown",
+                                      message="Přenos skončil bez potvrzení (zrušen / chyba?) – zkontroluj Controller.")
             self._upload_active = False
             self._watch = None
             self.hub.publish_event("upload_unknown", file=self._upload["file"], controller_busy=False)
 
     def _upload_done(self, remote_path, local_path) -> None:
+        """uploadLocalFile success callback (Kivy thread; main.py:6713 for .lz after decompression,
+        main.py:6715 otherwise). Attributed by the REMOTE name, not by "the current upload": a late
+        callback of an older upload must not mark the current one done or select the old file."""
+        name = os.path.basename(str(remote_path or ""))
+        if name.endswith(".lz"):
+            name = name[:-3]
+        current = self._upload.get("file", "")
+        if not name or name != current or self._upload.get("state") not in ("uploading", "unknown"):
+            log.warning("upload callback for %r ignored (current upload %r, state %s)",
+                        str(remote_path), current, self._upload.get("state"))
+            return
         # Same as the Controller's own file dialog: select the uploaded file (main.py:4830)
         try:
             self._root.select_file(remote_path, local_path)
+            self._await_load_until = time.time() + LOAD_START_GRACE
         finally:
-            self._restore_machine_dir()
+            if not self._controller_upload_busy():
+                self._restore_machine_dir()
             self._upload_active = False
             self._watch = None
-            self._upload.update(state="done", remote=str(remote_path), message="Nahráno a vybráno v Controlleru.",
-                                controller_busy=False)
+            self._set_upload_finished(state="done", remote=str(remote_path),
+                                      message="Nahráno a vybráno v Controlleru.", controller_busy=False)
             self.hub.publish_event("upload_done", file=self._upload["file"], remote=str(remote_path))
 
     def upload_to_sd(self, path: str, timeout: float = 5.0) -> dict:
@@ -398,26 +583,53 @@ class KivyControllerAdapter:
             self._saved_machine_dir = root.file_popup.machine_dir
         root.file_popup.machine_dir = MACHINE_BASE_DIR
         name = os.path.basename(path)
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            size = 0
         self._upload_active = True
         self._upload_thread_done_at = None
-        self._watch = {"limit": self.watchdog_limit(size), "last_change": time.time(),
+        self._upload_finished_at = None
+        self._watch = {"limit": self.watchdog_limit(), "last_change": time.time(),
                        "progress": self._upload_progress_value()}
         self._upload = {"state": "uploading", "file": name, "remote": MACHINE_BASE_DIR + "/" + name,
                         "message": "", "ts": time.time()}
+        self._precreate_lz(path)
         try:
-            # main.py:6564; firmware=False explicitly so it can never be treated as a firmware image
+            # main.py:6564; firmware=False explicitly so it can never be treated as a firmware image.
+            # Compression (compress_file) runs synchronously in here, the transfer in a thread.
             root.uploadLocalFile(path, callback=self._upload_done, firmware=False)
         except Exception:
             self._upload_active = False
             self._watch = None
-            self._upload.update(state="error", message="uploadLocalFile selhal")
+            self._set_upload_finished(state="error", message="uploadLocalFile selhal")
             self._restore_machine_dir()
             raise
+        finally:
+            self._drop_unused_lz()
         return {"ok": True, "remote_dir": MACHINE_BASE_DIR, "remote": MACHINE_BASE_DIR + "/" + name, "file": name}
+
+    def _precreate_lz(self, path: str) -> None:
+        """compress_file (main.py:6138) writes <file>.lz next to the file only if os.access(<file>.lz,
+        W_OK) - always False for a file that does not exist yet -> it logs "Compression failed: Cannot
+        write to ..." and compresses into its temp_dir instead (a copy of every upload, plus the
+        UnboundLocalError path in doUpload). An empty placeholder makes it compress in place, next to
+        our staged file; doUpload deletes the .lz after the transfer (main.py:6643/6699/6704)."""
+        self._precreated_lz = None
+        lz = path + ".lz"
+        try:
+            with open(lz, "x"):
+                pass
+            self._precreated_lz = lz
+        except OSError:
+            pass  # exists already / dir not writable: the Controller falls back to its temp dir
+
+    def _drop_unused_lz(self) -> None:
+        """Remove our placeholder if the Controller did not compress into it (no lz support, error)."""
+        lz, self._precreated_lz = self._precreated_lz, None
+        if lz is None:
+            return
+        try:
+            if str(getattr(self._root, "uploading_file", "") or "") != lz and os.path.getsize(lz) == 0:
+                os.remove(lz)
+        except OSError:
+            pass
 
     def _call_on_kivy(self, fn, timeout: float):
         """Run fn on the Kivy thread and wait. On timeout the event is cancelled and a flag makes

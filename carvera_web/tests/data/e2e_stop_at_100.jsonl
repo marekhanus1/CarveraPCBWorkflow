@@ -1,0 +1,25 @@
+{"t": 0.0, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 0, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 0.5, "line": "Playing /sd/gcodes/a.nc"}
+{"t": 0.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 0, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 1.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 5, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 2.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 10, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 3.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 15, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 4.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 20, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 5.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 25, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 6.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 30, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 7.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 35, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 8.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 39, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 9.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 45, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 10.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 50, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 11.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 55, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 12.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 60, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 13.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 65, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 14.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 70, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 15.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 75, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 16.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 80, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 17.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 85, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 18.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 90, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 19.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 95, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 20.7, "vars": {"state": "Run", "is_playing": 1, "playedpercent": 100, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": true}}
+{"t": 21.0, "vars": {"state": "Idle", "is_playing": 0, "playedpercent": 100, "tool": 1, "target_tool": 1, "alarm_message": "", "halt_reason": 1, "extoutmode": 0, "app.playing": false}}
+{"t": 23.5, "line": "Aborted playing or paused file."}
