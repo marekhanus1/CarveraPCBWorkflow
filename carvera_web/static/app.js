@@ -455,9 +455,12 @@ function updateNotifyButton() {
   }
   const soundOn = !!(audioCtx && audioCtx.state === "running");
   const allOn = soundOn && (granted || !notifPossible || Notification.permission === "denied");
-  const text = allOn ? "Upozornění zapnutá ✓" : "Zapnout upozornění";
+  // ST-10: the notification prompt was dismissed (permission still "default") but the sound works
+  const soundOnly = !allOn && soundOn && notifPossible && Notification.permission === "default";
+  const text = allOn ? "Upozornění zapnutá ✓" : soundOnly ? "Zvuk zapnutý · povolit i notifikace" : "Zapnout upozornění";
   const title = allOn
     ? (granted ? "Zapnuto: zvuk + notifikace prohlížeče" : "Zapnuto: zvuk a banner (notifikace prohlížeče tady nejdou)")
+    : soundOnly ? "Pípnutí už funguje. Klikni znovu a v prohlížeči povol i notifikace (uvidíš je i v jiné záložce)."
     : "Pípnutí a notifikace při výměně nástroje, alarmu a konci úlohy";
   document.querySelectorAll(".js-notify").forEach((btn) => {
     btn.querySelector(".lbl").textContent = text;
@@ -1075,6 +1078,8 @@ function setOffline(on) {
   offline = on;
   $("offline-banner").classList.toggle("hidden", !on);
   if (on) { logLine("Spojení s web serverem ztraceno – zkouším znovu…", true, "off"); stopBeeps(); }
+  // ER-05: a layout save that failed while the server was away is repeated once it is back
+  else if (typeof JB !== "undefined" && JB.layout && typeof JB.layout.retry === "function") JB.layout.retry();
   render(snap);
 }
 
@@ -1154,7 +1159,15 @@ function hidePages(except) {
   }
 }
 
-function showView(name) {
+// FT-03: user navigation (tab, job, feedback item) adds a history entry so Back stays in the hub;
+// replace=true only normalises the address (invalid id, deleted job, unknown hash). pushState /
+// replaceState fire no hashchange -> no second render; Back / Forward fire hashchange -> route().
+function setHash(hash, replace) {
+  if (location.hash === hash) return;
+  if (replace) history.replaceState(null, "", hash); else history.pushState(null, "", hash);
+}
+// opts.push: user navigation (new history entry); default = normalise the address in place
+function showView(name, opts = {}) {
   const changed = $("view-" + name).classList.contains("hidden");
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
   document.querySelectorAll(".tab").forEach((t) => {
@@ -1172,9 +1185,15 @@ function showView(name) {
   if (name === "status") refreshFbMini();
   hidePages(name);
   if (PAGE_ROUTES.includes(name)) showPage(name);
-  if (location.hash !== "#" + name && !location.hash.startsWith("#" + name + "/")) history.replaceState(null, "", "#" + name);
+  if (name !== "library") hideBanner("library-del"); // LH-02: a delete error belongs to Nástroje only
+  if (location.hash !== "#" + name && !location.hash.startsWith("#" + name + "/")) {
+    // returning to Joby / Chyby keeps the open detail in the address (Back / Forward restore it)
+    const sub = name === "jobs" && isJobId(selectedJobId) ? "/" + selectedJobId
+      : name === "chyby" && isFbId(fbSelectedId) ? "/" + encodeURIComponent(fbSelectedId) : "";
+    setHash("#" + name + sub, !opts.push);
+  }
 }
-document.querySelectorAll(".tab").forEach((t) => { t.onclick = () => showView(t.dataset.view); });
+document.querySelectorAll(".tab").forEach((t) => { t.onclick = () => showView(t.dataset.view, { push: true }); });
 window.addEventListener("scroll", () => $("topbar").classList.toggle("scrolled", window.scrollY > 4), { passive: true });
 
 // ---------------------------------------------------------------- jobs list
@@ -1300,25 +1319,33 @@ function renderCloneInfo(j) {
   box.classList.remove("hidden");
 }
 
-function scrollToDetail() {
-  // single-column layout (phone / narrow window): the detail is below the list
-  if (window.matchMedia && window.matchMedia("(max-width: 1100px)").matches) {
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    $("job-detail").scrollIntoView({ behavior: reduce || document.hidden ? "auto" : "smooth", block: "start" });
-  }
+// N2: single-column layout (phone / tablet / narrow window, the grid has one column up to 1100 px):
+// the detail is below the list -> scroll its top just under the sticky top bar
+function scrollToDetail(smooth = true) {
+  if (!(window.matchMedia && window.matchMedia("(max-width: 1100px)").matches)) return;
+  const d = $("job-detail");
+  if (!d) return;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const bar = $("topbar");
+  const top = d.getBoundingClientRect().top + window.scrollY - ((bar && bar.offsetHeight) || 0) - 8;
+  window.scrollTo({ top: Math.max(0, top), behavior: smooth && !reduce && !document.hidden ? "smooth" : "auto" });
 }
+// opts.replace: only normalise the address (no new history entry); opts.scroll: bring the detail into view
 function openJob(id, opts = {}) {
-  if (!isJobId(id)) { selectedJobId = null; currentJob = null; renderJob(); history.replaceState(null, "", "#jobs"); return; }
+  if (!isJobId(id)) { selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true); return; }
   clearTimeout(pollTimer); pollTimer = null;
   if (selectedJobId !== id) {
     selectedJobId = id;
     sendPending = false;
     setMsg("send-msg", "");
+    genMsg("");
     if (currentJob && currentJob.id !== id) { currentJob = null; renderJob(); }
   }
-  history.replaceState(null, "", "#jobs/" + id);
+  setHash("#jobs/" + id, !!opts.replace);
   markActiveJob();
-  // scroll once the detail is rendered (a layout change would cancel a smooth scroll in progress)
+  // right away (the user sees the click did something), then again once the detail is rendered –
+  // its height changed and a layout change cancels a smooth scroll in progress
+  if (opts.scroll) scrollToDetail(false);
   loadJob(id).then(() => { if (opts.scroll && selectedJobId === id) scrollToDetail(); });
 }
 
@@ -1337,7 +1364,7 @@ async function loadJob(id) {
       renderJob(true); markActiveJob(); return;
     }
     if (e.status === 404 || e.status === 400) {
-      selectedJobId = null; currentJob = null; renderJob(); history.replaceState(null, "", "#jobs");
+      selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true);
       showBanner(e.status === 404 ? "Job neexistuje (mezitím smazán?)." : "Neplatný job.", "info", "job");
     }
     logLine("Job: " + e.message, true); return;
@@ -1394,6 +1421,41 @@ function messageItems(items) {
     icon(m.level === "info" ? "info" : "alert"), el("span", {}, el("span", { class: "vh", text: MSG_LABELS[m.level] }), m.message)));
 }
 
+// ER-06: where a generation finding is fixed: JB step key + text. Unknown codes = the KiCad export.
+const FIX_LAYOUT_CODES = new Set(["board_outside_stock", "boards_overlap", "board_overlap", "boards_too_close", "board_too_large",
+  "board_outside_machine", "board_needs_rotation", "board_negative", "layout_invalid", "stock_invalid", "stock_required",
+  "stock_large", "gcode_outside_stock", "gcode_out_of_area", "pins_no_room"]);
+const FIX_TOOL_CODES = new Set(["pins_tool", "tool_not_in_library", "drill_snap", "drill_no_tool", "no_drill_tool"]);
+const FIX_OPTS_CODES = new Set(["flip_axis", "pins_invalid", "double_sided"]);
+const FIX_PLACES = {
+  src: { order: 1, text: "Oprav v KiCadu a nahraj opravený export", btn: "Otevřít krok 1" },
+  tools: { order: 2, text: "Vyber vrtáky a nástroje v kroku 2", btn: "Otevřít krok 2" },
+  layout: { order: 3, text: "Oprav rozmístění v kroku 3", btn: "Otevřít krok 3" },
+  opts: { order: 4, text: "Zkontroluj oboustrannou desku v kroku 4", btn: "Otevřít krok 4" },
+};
+function fixPlace(code) {
+  const c = String(code || "");
+  if (FIX_LAYOUT_CODES.has(c)) return "layout";
+  if (FIX_TOOL_CODES.has(c)) return "tools";
+  if (c.startsWith("back_") || FIX_OPTS_CODES.has(c)) return "opts";
+  return "src";
+}
+// errors without a finding code (pcbcam exceptions): guess the place from the text
+function fixPlaceOfText(msg) {
+  const m = String(msg || "");
+  if (/vrták|není vybrán nástroj|Fréza pro díry|nástroj pro frézované díry/i.test(m)) return "tools";
+  if (/oboustrann|B\.Cu|zadní měď/i.test(m)) return "opts";
+  if (/polotovar|cuprextit|pracovní (prostor|plocha)|rozmístění/i.test(m)) return "layout";
+  return "";
+}
+function czCount(n, one, few, many) { return `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`; }
+function fixStepRow(place, text) {
+  const p = FIX_PLACES[place];
+  const row = el("div", { class: "fix-step" }, el("b", { text: (text || p.text) + " " }));
+  if (typeof jbGoStep === "function") row.append(el("button", { type: "button", class: "btn sm", onclick: () => jbGoStep(place) }, p.btn));
+  return row;
+}
+
 function renderJobError(j) {
   const err = j.error;
   const box = $("job-error");
@@ -1409,10 +1471,30 @@ function renderJobError(j) {
     return;
   }
   if (err.code === "validation" && Array.isArray(err.messages)) {
-    const title = stale ? "Chyba z předchozího běhu: " : "Vstupní soubory neprošly kontrolou – G-code nevznikl. ";
-    box.replaceChildren(el("div", {}, el("b", { text: title }), "Oprav chyby v KiCadu a nahraj soubory znovu."));
+    // group the findings by the place where they are fixed (step 1 = KiCad export, 2, 3, 4)
+    const groups = new Map();
+    const rest = [];
+    let nErr = 0;
+    const seen = new Set();
+    for (const it of err.messages) {
+      const lvl = typeof it === "string" ? (/^info:/i.test(it) ? "info" : "warning") : (it && it.level) || "warning";
+      const text = typeof it === "string" ? it : String((it && it.message) || "");
+      if (!text || seen.has(lvl + "\n" + text)) continue;
+      seen.add(lvl + "\n" + text);
+      if (lvl !== "error") { rest.push(it); continue; }
+      nErr++;
+      const place = fixPlace(typeof it === "string" ? "" : it.code);
+      if (!groups.has(place)) groups.set(place, []);
+      groups.get(place).push(it);
+    }
+    const head = nErr ? `G-code nevznikl – ${czCount(nErr, "chyba", "chyby", "chyb")} k opravě` : "G-code nevznikl – vstupy neprošly kontrolou";
+    box.replaceChildren(el("div", {}, el("b", { text: stale ? `Chyba z předchozího běhu: ${head.replace(/^G-code nevznikl – /, "")}` : head })));
     if (stale) box.append(el("div", { class: "hint", text: "Vstupy se od té doby změnily – vygeneruj znovu." }));
-    box.append(el("ul", { class: "warnings" }, ...messageItems(err.messages)));
+    const places = [...groups.keys()].sort((a, b) => FIX_PLACES[a].order - FIX_PLACES[b].order);
+    for (const place of places) {
+      box.append(fixStepRow(place), el("ul", { class: "warnings" }, ...messageItems(groups.get(place))));
+    }
+    if (rest.length) box.append(el("ul", { class: "warnings" }, ...messageItems(rest)));
     return;
   }
   const ERR_TITLES = { pcbcam: "Chyba přípravy G-code: ", pcb2gcode: "Chyba pcb2gcode: ",
@@ -1425,6 +1507,8 @@ function renderJobError(j) {
   const title = stale && err.code !== "stale_inputs" ? "Chyba z předchozího běhu: " : (ERR_TITLES[err.code] || "Chyba generování: ");
   box.replaceChildren(el("div", {}, el("b", { text: title }), short || "neznámá chyba"));
   if (stale) box.append(el("div", { class: "hint", text: "Vstupy se od té doby změnily – vygeneruj znovu." }));
+  const place = err.code === "pcbcam" ? fixPlaceOfText(short) : "";
+  if (place && !stale) box.append(fixStepRow(place, place === "tools" ? "Vyber vrtáky a nástroje v kroku 2" : null));
   if (detail) box.append(el("pre", { text: detail }));
 }
 
@@ -1504,8 +1588,8 @@ function renderJob(resetForm = false) {
   $("warnings").replaceChildren(...messageItems(res ? (Array.isArray(res.messages) ? res.messages : res.warnings) : []));
   $("tools-table").replaceChildren(...(tools || []).map((t) => el("tr", {},
     el("td", {}, el("span", { class: "tno", text: `T${t.number}` })), el("td", {}, el("b", { text: t.name || "–" })),
-    el("td", { text: TYPE_LABELS[t.type] || t.type || t.category || "" }),
-    el("td", { class: "num", text: t.diameter != null ? `${t.diameter} mm` : "" }), el("td", { text: (t.operations || []).join(", ") }))));
+    el("td", { text: typeLabel(t.type || t.category) }),
+    el("td", { class: "num", text: t.diameter != null ? `${t.diameter} mm` : "" }), el("td", { text: (t.operations || []).join(", ") || "–" }))));
   if (!(tools && tools.length)) $("tools-table").append(el("tr", {}, el("td", { colspan: "5", class: "empty", text: pcb ? "–" : "Hlavička souboru neobsahuje tabulku nástrojů." })));
   const secs = (res && res.sections) || [];
   $("sections-box").classList.toggle("hidden", !secs.length);
@@ -1631,22 +1715,58 @@ document.querySelectorAll("#job-body input[type=file][data-role]").forEach((inp)
   };
 });
 
+// ER-01: the result of "Vygenerovat G-code" right under the button (the banner is far above it).
+// The container is created here so index.html needs no change; step = JB step key for a "Přejít" button.
+function genMsg(text, kind, step) {
+  let m = $("gen-msg");
+  if (!m) {
+    const btn = $("btn-generate");
+    if (!btn) return;
+    m = el("div", { id: "gen-msg", class: "msg", role: "alert" });
+    (btn.closest(".genrow") || btn).after(m);
+  }
+  setMsg("gen-msg", text, kind);
+  if (text && step && typeof jbGoStep === "function") {
+    const n = typeof JB_STEP_KEYS !== "undefined" ? JB_STEP_KEYS.indexOf(step) + 1 : 0;
+    m.append(" ", el("button", { type: "button", class: "btn sm", onclick: () => jbGoStep(step) }, n ? `Přejít na krok ${n}` : "Přejít"));
+  }
+}
+let generateBusy = false;
 $("btn-generate").onclick = async () => {
   const j = currentJob;
-  if (!j || j.id !== selectedJobId) return;
+  if (!j || j.id !== selectedJobId || generateBusy) return;
+  genMsg("");
+  hideBanner("generate");
   const tools = {};
   document.querySelectorAll("[data-tool-role]").forEach((s) => { if (s.value) tools[s.dataset.toolRole] = s.value; });
   let drills = null;
   if (j.drill_sizes && j.drill_sizes.length) {
     drills = [...document.querySelectorAll("#drill-avail input:checked")].map((c) => Number(c.value));
-    if (!drills.length) { showBanner("Vyber aspoň jeden dostupný vrták.", "alarm", "generate"); return; }
+    if (!drills.length) { genMsg("✗ Vyber aspoň jeden dostupný vrták.", "err", "tools"); return; }
   }
   const options = { m118_tool_messages: $("opt-m118").checked, auto_ext_out: $("opt-autoext").checked };
+  generateBusy = true;
   try {
+    // ER-05: a pending / failed layout save must not be ignored – generate only with the saved layout
+    const le = typeof JB !== "undefined" && JB.layout && JB.jobId === j.id ? JB.layout : null;
+    if (le && typeof le.flush === "function") {
+      let ok, why = "";
+      try { ok = await le.flush(); } catch (e) { ok = false; why = e.message; }
+      if (j.id !== selectedJobId) return;
+      if (ok === false) {
+        why = why || (typeof le.lastError === "function" && le.lastError()) || "změny se nepodařilo uložit";
+        genMsg(`Rozmístění není uložené (✗ ${why}) – oprav ho v kroku 3.`, "err", "layout");
+        return;
+      }
+    }
     await api("POST", jobUrl(j.id, "/generate"), { tools, drills_available: drills, options });
-    hideBanner("generate");
+    if (j.id === selectedJobId) genMsg("");
     loadJob(j.id);
-  } catch (e) { showBanner("Generování: " + e.message, "alarm", "generate"); }
+  } catch (e) {
+    if (j.id !== selectedJobId) return;
+    genMsg(e.status ? `✗ Generování se nespustilo: ${e.message}`
+      : "✗ Generování se nespustilo: web server neodpovídá. Nic se neuložilo – zkus to znovu za chvíli.", "err");
+  } finally { generateBusy = false; }
 };
 
 $("btn-send").onclick = () => sendJob(null);
@@ -1776,14 +1896,26 @@ $("btn-delete").onclick = async () => {
   try {
     await api("DELETE", jobUrl(j.id), {});
     hideBanner("delete");
-    if (selectedJobId === j.id) { selectedJobId = null; currentJob = null; renderJob(); history.replaceState(null, "", "#jobs"); }
+    if (selectedJobId === j.id) { selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true); }
     refreshJobList();
   } catch (e) { showBanner("Smazání: " + e.message, "alarm", "delete"); }
 };
 
 // ---------------------------------------------------------------- tool library
-const TYPE_LABELS = { vbit: "V-bit", endmill: "End mill", drill: "Drill" };
+const TYPE_LABELS = { vbit: "V-bit", endmill: "Fréza", drill: "Vrták" };
+// tool type from the library ("endmill") or a G-code header ("Endmill", "End mill", "VBit", "Drill") -> Czech
+function typeLabel(type) {
+  const k = String(type || "").toLowerCase().replace(/[\s_-]+/g, "");
+  return TYPE_LABELS[k] || String(type || "");
+}
 const ROLE_LABELS = { isolation: "izolace", outline: "obrys", milldrill: "frézované díry", drill: "vrtání" };
+// "je výchozí pro …" (4th case): izolaci, obrys, frézované díry, vrtání (LH-02)
+const ROLE_FOR = { isolation: "izolaci", outline: "obrys", milldrill: "frézované díry", drill: "vrtání" };
+function rolesFor(list) {
+  const roles = String(list || "").replace(/^\[|\]$/g, "").split(",").map((r) => r.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean);
+  const cz = roles.map((r) => ROLE_FOR[r] || ROLE_LABELS[r] || r);
+  return cz.length > 1 ? cz.slice(0, -1).join(", ") + " a " + cz[cz.length - 1] : cz[0] || "";
+}
 const FIELD_LABELS = {
   id: "ID", name: "Název", type: "Typ", number: "Číslo T", diameter_mm: "Průměr", spindle_rpm: "Otáčky",
   feed_mm_min: "Posuv", plunge_mm_min: "Zanoření", stepdown_mm: "Krok do hloubky", depth_mm: "Hloubka",
@@ -1799,9 +1931,7 @@ function translateLibError(msg) {
   // "Tool 'vbit-0.2' is the default for ['isolation']; change the defaults first" (pcbcam ToolLibrary.remove)
   const dm = /^Tool ['"]?([^'"\s]+)['"]? is the default for \[([^\]]*)\]; change the defaults first\.?$/.exec(m.trim());
   if (dm) {
-    const roles = dm[2].split(",").map((r) => r.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean)
-      .map((r) => ROLE_LABELS[r] || r);
-    return `${toolLibLabel(dm[1])} je výchozí pro ${roles.join(", ") || "některou roli"} – nejdřív v kartě „Výchozí nástroje rolí“ níže vyber jiný výchozí nástroj a ulož ho.`;
+    return `${toolLibLabel(dm[1])} je výchozí pro ${rolesFor(dm[2]) || "některou roli"} – nejdřív v kartě „Výchozí nástroje rolí“ níže vyber jiný výchozí nástroj a ulož ho.`;
   }
   const RULES = [
     [/^Tool ('[^']*'|"[^"]*"|\?): /, "Nástroj $1: "],
@@ -1809,7 +1939,7 @@ function translateLibError(msg) {
     [/Tool id (\S+) already exists/, "Nástroj s ID $1 už existuje"],
     [/Unknown tool id (\S+)/, "Neznámý nástroj $1"],
     [/Duplicate tool id (\S+)/, "Duplicitní ID nástroje $1"],
-    [/is the default for (.+); change the defaults first/, "je výchozí pro $1 – nejdřív změň výchozí nástroje"],
+    [/is the default for (.+); change the defaults first/, (_, r) => `je výchozí pro ${rolesFor(r) || r} – nejdřív změň výchozí nástroje`],
     [/Tool id cannot be changed; remove and add instead/, "ID nástroje nejde změnit – smaž ho a přidej nový"],
     [/must be > 0, got/, "musí být > 0, zadáno"],
     [/must be a number, got/, "musí být číslo, zadáno"],
@@ -1895,7 +2025,7 @@ function clearPrefill() {
 }
 // Nástroje -> edit (or add) form filled with values from another page (Kalkulačka V-bitu). Not saved.
 async function openToolEditor(id, values, source = "Kalkulačky V-bitu") {
-  showView("library");
+  showView("library", { push: true });
   await loadLibrary();
   const f = $("tool-form");
   const t = id && library && Array.isArray(library.tools) ? library.tools.find((x) => x.id === id) : null;
@@ -2120,14 +2250,14 @@ function markActiveFeedback() {
 function openFeedback(id, opts = {}) {
   if (!isFbId(id)) {
     fbSelectedId = null; fbCurrent = null; renderFeedbackDetail(true);
-    if (location.hash.startsWith("#chyby/")) history.replaceState(null, "", "#chyby");
+    if (location.hash.startsWith("#chyby/")) setHash("#chyby", true);
     markActiveFeedback();
     return;
   }
   const changed = fbSelectedId !== id;
   fbSelectedId = id;
   if (changed) { fbCurrent = null; renderFeedbackDetail(true); }
-  history.replaceState(null, "", "#chyby/" + encodeURIComponent(id));
+  setHash("#chyby/" + encodeURIComponent(id), !!opts.replace);
   markActiveFeedback();
   const scroll = opts.scroll !== false && fbNarrow();
   fbScrollPending = scroll ? { id, until: Date.now() + 2000 } : null;
@@ -2146,7 +2276,7 @@ async function loadFeedback(id, opts = {}) {
     if (seq !== fbLoadSeq || id !== fbSelectedId) return;
     if (e.status === 404) {
       fbSelectedId = null; fbCurrent = null; renderFeedbackDetail(true);
-      history.replaceState(null, "", "#chyby");
+      setHash("#chyby", true);
       $("fb-empty-text").textContent = "Položka neexistuje.";
     } else if (!opts.quiet) setMsg("fb-d-msg", "✗ " + e.message, "err");
     return;
@@ -2374,10 +2504,10 @@ $("fb-form").onsubmit = async (e) => {
     fbKind = "all";
     document.querySelectorAll("[data-fbkind]").forEach((x) => { const on = x.dataset.fbkind === "all"; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on ? "true" : "false"); });
     $("fb-status").value = "";
-    showView("chyby");
+    showView("chyby", { push: true });
     await refreshFeedback();
     refreshFbMini();
-    if (it && it.id) openFeedback(it.id, { scroll: true });
+    if (it && it.id) openFeedback(it.id, { scroll: true, replace: true });
   } catch (err) {
     setMsg("fb-msg", "✗ " + err.message, "err");
     $("fb-submit").disabled = false;
@@ -2517,8 +2647,13 @@ function route() {
   } else if (h === "chyby") {
     showView("chyby");
     if (fbSelectedId) openFeedback("");
-  } else if (["jobs", "library", "status"].includes(h)) showView(h);
+  } else if (h === "jobs") {
+    showView("jobs");
+    // Back from a job detail (#jobs/<id> -> #jobs): back to the plain list
+    if (selectedJobId) { clearTimeout(pollTimer); pollTimer = null; selectedJobId = null; currentJob = null; renderJob(); markActiveJob(); }
+  } else if (["library", "status"].includes(h)) showView(h);
   else if (PAGE_ROUTES.some((r) => h === r || h.startsWith(r + "/"))) showView(PAGE_ROUTES.find((r) => h === r || h.startsWith(r + "/")));
+  else showView("status"); // unknown / empty hash (#foo) -> normalised to #status
 }
 window.addEventListener("hashchange", route);
 route();

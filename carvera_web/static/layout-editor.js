@@ -9,9 +9,13 @@
 // cwLayoutEditor({
 //   jobId, previewUrl(board) -> string, post(path, body) -> Promise, onJob(job),
 //   onAddBoard(files) -> Promise, onRemoveBoard(board) -> Promise,
-// }) -> { el, update(job) }
+// }) -> { el, update(job), flush() -> Promise<bool>, isDirty(), lastError(), retry() }
+// ER-05: whenever the save state changes the root element fires a bubbling "cw-layout-state" event
+// (detail {dirty, error}) and opts.onState(detail) is called, so the step header can say "! neuloženo".
 
 const LE_PRESETS = [[100, 70], [100, 100], [150, 100], [160, 100], [200, 150]];
+const LE_STOCK_MIN = 1, LE_STOCK_MAX = 1000; // = server limit for stock w / h [mm]
+const LE_AREA = { w: 302, h: 212 };          // Carvera Air work area [mm]
 const LE_SNAP = 0.5;
 const LE_SAVE_MS = 600;
 
@@ -24,7 +28,18 @@ function cwLayoutEditor(opts) {
   const S = {
     job: null, boards: [], stock: null, spacing: 2, place: {}, selected: null,
     snapBoards: false, custom: false, rev: 0, savedRev: 0, saveTimer: null, saving: false, dragging: null, k: 1, msgs: [], busy: false,
+    error: "",      // last failed save (server / network message), "" after a successful save
+    inputError: "", // stock size typed but invalid -> not applied, not saved
   };
+  let lastState = "";
+  function notifyState() {
+    const detail = { dirty: S.rev !== S.savedRev || !!S.inputError, error: S.inputError || S.error };
+    const key = JSON.stringify(detail);
+    if (key === lastState) return;
+    lastState = key;
+    try { root.dispatchEvent(new CustomEvent("cw-layout-state", { bubbles: true, detail })); } catch (e) { /* old browser */ }
+    if (typeof opts.onState === "function") { try { opts.onState(detail); } catch (e) { /* host bug must not break the editor */ } }
+  }
 
   // ---------------------------------------------------------------- DOM
   const root = mk("div", "le");
@@ -40,6 +55,7 @@ function cwLayoutEditor(opts) {
   const wIn = mk("input"); wIn.inputMode = "decimal"; wLab.append(wIn);
   const hLab = mk("label", "f le-num"); hLab.append("Výška [mm]");
   const hIn = mk("input"); hIn.inputMode = "decimal"; hLab.append(hIn);
+  wIn.title = hIn.title = "1 až 1000 mm (pracovní plocha Carvery je 302 × 212 mm)";
   const spLab = mk("label", "f le-num"); spLab.append("Mezera [mm]");
   const spIn = mk("input"); spIn.inputMode = "decimal"; spLab.append(spIn);
   tools.append(presetLab, wLab, hLab, spLab);
@@ -281,7 +297,14 @@ function cwLayoutEditor(opts) {
     });
   }
   function renderMsgs() {
-    const items = (typeof messageItems === "function") ? messageItems(S.msgs) : [];
+    const msgs = S.msgs.slice();
+    // ER-05: stock larger than the work area – warn right away (unless the server already said so)
+    const st = S.stock;
+    if (st && (st.w > LE_AREA.w + 1e-9 || st.h > LE_AREA.h + 1e-9) && !msgs.some((m) => m && m.code === "stock_large")) {
+      msgs.push({ level: "warning", code: "stock_large",
+        message: `Cuprextit ${fmt(st.w)} × ${fmt(st.h)} mm je větší než pracovní plocha Carvery (${LE_AREA.w} × ${LE_AREA.h} mm) – frézovat se bude jen část.` });
+    }
+    const items = (typeof messageItems === "function") ? messageItems(msgs) : [];
     msgBox.replaceChildren(...items);
   }
   function renderTools() {
@@ -298,8 +321,9 @@ function cwLayoutEditor(opts) {
     preset.value = S.custom ? "custom" : (st ? key : "");
     const custom = S.custom;
     wLab.classList.toggle("hidden", !custom); hLab.classList.toggle("hidden", !custom);
-    if (document.activeElement !== wIn) wIn.value = st ? fmt(st.w) : "";
-    if (document.activeElement !== hIn) hIn.value = st ? fmt(st.h) : "";
+    // an invalid size stays in the fields (with the error) until fixed – not overwritten by the saved one
+    if (document.activeElement !== wIn && !S.inputError) wIn.value = st ? fmt(st.w) : "";
+    if (document.activeElement !== hIn && !S.inputError) hIn.value = st ? fmt(st.h) : "";
     if (document.activeElement !== spIn) spIn.value = fmt(S.spacing);
     bAuto.disabled = !st || S.busy;
     bAuto.title = st ? "Rozmístí desky tak, aby se vešly (může je otočit)" : "Nejdřív vyber rozměr cuprextitu";
@@ -428,6 +452,7 @@ function cwLayoutEditor(opts) {
     setSave("Neuloženo…");
     clearTimeout(S.saveTimer);
     S.saveTimer = setTimeout(save, LE_SAVE_MS);
+    notifyState();
   }
   function setSave(t, cls) { saveState.textContent = t || ""; saveState.className = "hint le-save" + (cls ? " " + cls : ""); }
   function placementsBody() {
@@ -443,19 +468,23 @@ function cwLayoutEditor(opts) {
     const msgs = (r && (r.layout_messages || r.messages)) || (job && job.layout_messages) || [];
     return { job, msgs: Array.isArray(msgs) ? msgs : [] };
   }
+  // returns true when this call saved the layout (false: failed / postponed)
   async function save() {
     clearTimeout(S.saveTimer);
-    if (S.saving) { S.saveTimer = setTimeout(save, 250); return; }
-    if (S.dragging) { S.saveTimer = setTimeout(save, 250); return; }
+    if (S.saving) { S.saveTimer = setTimeout(save, 250); return false; }
+    if (S.dragging) { S.saveTimer = setTimeout(save, 250); return false; }
     const rev = S.rev;
     S.saving = true;
     setSave("Ukládám…");
+    let ok = false;
     try {
       const body = { stock: S.stock, placements: placementsBody(), spacing: S.spacing };
       const r = await opts.post(`/layout`, body);
       const { job, msgs } = unpack(r);
       S.savedRev = rev;
+      S.error = "";
       S.msgs = msgs;
+      ok = true;
       setSave(rev === S.rev ? "Uloženo ✓" : "Neuloženo…", rev === S.rev ? "ok" : "");
       if (job && job.id) {
         if (rev === S.rev) sync(job, true);
@@ -463,8 +492,19 @@ function cwLayoutEditor(opts) {
       }
       renderMsgs();
     } catch (e) {
-      setSave("✗ " + e.message, "err");
-    } finally { S.saving = false; }
+      S.error = String((e && e.message) || e || "uložení selhalo");
+      setSave("✗ " + S.error, "err");
+    } finally { S.saving = false; notifyState(); }
+    return ok;
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // ER-05: save now (no debounce) and tell whether the layout on the server matches the editor
+  async function flush() {
+    if (S.inputError) return false;
+    for (let i = 0; i < 300 && (S.saving || S.busy || S.dragging); i++) await sleep(50); // ≤ 15 s
+    if (S.saving || S.busy || S.dragging) return false;
+    if (S.rev !== S.savedRev) await save();
+    return S.rev === S.savedRev && !S.inputError;
   }
   function stockFromInputs() {
     const w = parseNum(wIn.value), h = parseNum(hIn.value);
@@ -473,6 +513,7 @@ function cwLayoutEditor(opts) {
   }
   preset.addEventListener("change", () => {
     const v = preset.value;
+    if (v !== "custom") clearStockError();
     S.custom = v === "custom";
     if (v === "custom") {
       renderTools();
@@ -485,14 +526,43 @@ function cwLayoutEditor(opts) {
     if (first && S.stock && S.boards.some((b) => b.copy_of)) { autoArrange(); return; } // copies: place them right away
     changed();
   });
+  // ER-05 / KA-10: check the size here (the server would reject it and the canvas would show a size
+  // that is not saved); an invalid value stays in the field, marked aria-invalid, and is not applied
+  function markStock(inp, bad) {
+    if (bad) inp.setAttribute("aria-invalid", "true"); else inp.removeAttribute("aria-invalid");
+  }
+  const okSize = (v) => Number.isFinite(v) && v >= LE_STOCK_MIN && v <= LE_STOCK_MAX;
   const onStockInput = () => {
-    const st = stockFromInputs();
-    if (!st) { setSave("Zadej kladnou šířku i výšku.", "err"); return; }
-    if (S.stock && S.stock.w === st.w && S.stock.h === st.h) return;
+    const w = parseNum(wIn.value), h = parseNum(hIn.value);
+    const wEmpty = !String(wIn.value).trim(), hEmpty = !String(hIn.value).trim();
+    markStock(wIn, !wEmpty && !okSize(w));
+    markStock(hIn, !hEmpty && !okSize(h));
+    if (!okSize(w) || !okSize(h)) {
+      S.inputError = wEmpty || hEmpty
+        ? `Zadej šířku i výšku cuprextitu (${LE_STOCK_MIN} až ${LE_STOCK_MAX} mm).`
+        : `Šířka i výška cuprextitu musí být ${LE_STOCK_MIN} až ${LE_STOCK_MAX} mm.`;
+      setSave("✗ " + S.inputError, "err");
+      notifyState();
+      return;
+    }
+    const st = { w, h };
+    const wasBad = !!S.inputError;
+    S.inputError = "";
+    if (S.stock && S.stock.w === st.w && S.stock.h === st.h) {
+      if (wasBad) { setSave(S.rev === S.savedRev ? "" : "Neuloženo…"); notifyState(); }
+      return;
+    }
     S.stock = st;
     render();
     changed();
   };
+  function clearStockError() {
+    if (!S.inputError) return;
+    S.inputError = "";
+    markStock(wIn, false); markStock(hIn, false);
+    setSave("");
+    notifyState();
+  }
   wIn.addEventListener("change", onStockInput);
   hIn.addEventListener("change", onStockInput);
   spIn.addEventListener("change", () => {
@@ -514,13 +584,13 @@ function cwLayoutEditor(opts) {
       S.msgs = msgs.slice();
       if (fits === false) S.msgs.unshift({ level: "error", message: `Desky se na cuprextit ${fmt(S.stock.w)} × ${fmt(S.stock.h)} mm nevejdou – zvětši rozměr nebo uber kusy. Rozmístění zůstalo beze změny.` });
       else if (fits === true && !msgs.length) S.msgs.unshift({ level: "info", message: "Všechny desky se vejdou." });
-      S.rev++; S.savedRev = S.rev;
+      S.rev++; S.savedRev = S.rev; S.error = "";
       if (job && job.id) { sync(job, true); opts.onJob && opts.onJob(job); }
       setSave("Uloženo ✓", "ok");
       renderMsgs();
     } catch (e) {
       setSave("✗ " + e.message, "err");
-    } finally { S.busy = false; renderTools(); }
+    } finally { S.busy = false; renderTools(); notifyState(); }
   }
   const onAdd = async (inp) => {
     const files = [...inp.files];
@@ -568,6 +638,10 @@ function cwLayoutEditor(opts) {
   return {
     el: root,
     update(job) { sync(job, false); },
-    flush() { if (S.rev !== S.savedRev) return save(); return Promise.resolve(); },
+    flush,
+    isDirty() { return S.rev !== S.savedRev || !!S.inputError; },
+    lastError() { return S.inputError || S.error; },
+    // after a reconnect: repeat a save that did not go through (no-op when saved / still saving)
+    retry() { if (S.rev !== S.savedRev && !S.saving && !S.inputError) { clearTimeout(S.saveTimer); S.saveTimer = setTimeout(save, 300); } },
   };
 }
