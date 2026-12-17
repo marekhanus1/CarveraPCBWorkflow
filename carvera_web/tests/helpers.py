@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from carvera_web import core, security
 from carvera_web.bugreport import BugReportStore
 from carvera_web.fake_adapter import FakeAdapter
+from carvera_web.feedback import FeedbackStore
 from carvera_web.jobs import DEFAULT_LIBRARY_PATH, JobStore, LibraryService
 from carvera_web.server import create_app
 
@@ -55,8 +56,9 @@ class Env:
         self.adapter = FakeAdapter(self.hub, upload_delay=0.0) if fake else StubAdapter()
         self.sec = security.SecurityConfig.for_bind("127.0.0.1", self.port)
         self.bugreports = BugReportStore(str(tmp_path / "bugreports"), log_file_fn=lambda: None)
+        self.feedback = FeedbackStore(str(tmp_path / "feedback"))
         self.app = create_app(self.hub, self.adapter, jobs=self.store, security_cfg=self.sec,
-                              bugreports=self.bugreports)
+                              bugreports=self.bugreports, feedback_store=self.feedback)
         self.origin = "http://127.0.0.1:%d" % self.port
         self.client = None
 

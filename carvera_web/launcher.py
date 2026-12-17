@@ -6,7 +6,7 @@
 Run from the repository root (CarveraPCBWorkflow); the sibling package `pcbcam` is found
 there (carvera_web/jobs.py also adds the repo root to sys.path, so any cwd works).
 Env: CARVERA_WEB_HOST, CARVERA_WEB_PORT, CARVERA_WEB_ALLOW_HOSTS (comma separated),
-CARVERA_WEB_LOG_DIR, CARVERA_WEB_PID_FILE.
+CARVERA_WEB_LOG_DIR, CARVERA_WEB_PID_FILE, CARVERA_WEB_FEEDBACK_DIR.
 Closing the Controller window (or SIGINT / SIGTERM) stops everything.
 
 Log: carvera_web/logs/carvera_web.log (rotating, includes the Controller's/Kivy's Python logging).
@@ -42,12 +42,20 @@ def add_common_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--log-dir", default=os.environ.get("CARVERA_WEB_LOG_DIR"),
                     help="log directory (default carvera_web/logs)")
     ap.add_argument("--bugreports", default=None, help="bug report directory (default carvera_web/bugreports)")
+    ap.add_argument("--feedback", default=os.environ.get("CARVERA_WEB_FEEDBACK_DIR") or None,
+                    help="„Chyby a nápady“ items directory (default carvera_web/feedback)")
 
 
 def build_bugreports(args):
     from carvera_web.bugreport import BugReportStore
 
     return BugReportStore(args.bugreports)
+
+
+def build_feedback(args):
+    from carvera_web.feedback import FeedbackStore
+
+    return FeedbackStore(args.feedback)
 
 
 def build_services(args):
@@ -125,6 +133,7 @@ def _run(args):
 
     store, sec = build_services(args)  # imports pcbcam: fail early, before the GUI starts
     bugreports = build_bugreports(args)
+    feedback_store = build_feedback(args)
     log.info("launcher start: pid %d, http://%s:%s, jobs %s", os.getpid(), args.host, args.port, store.root)
     adapter_mod.check_controller_version()
 
@@ -140,7 +149,8 @@ def _run(args):
 
     srv = None
     try:
-        srv = WebServerThread(create_app(hub, adapter, jobs=store, security_cfg=sec, bugreports=bugreports), args.host, args.port).start()
+        srv = WebServerThread(create_app(hub, adapter, jobs=store, security_cfg=sec, bugreports=bugreports,
+                                          feedback_store=feedback_store), args.host, args.port).start()
     except OSError as e:
         log.error("web server NOT started (%s) – Controller runs without the add-on", e)
         print("carvera_web: web server NOT started (%s) – Controller runs without the add-on" % e, flush=True)

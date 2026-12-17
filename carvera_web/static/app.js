@@ -132,10 +132,40 @@ function logLine(text, err = false, kind = "", atMs = null) {
 function isJobId(id) { return typeof id === "string" && /^\d{8}-\d{6}-[0-9a-f]{6}$/.test(id); }
 function jobUrl(id, suffix = "") { return `/api/jobs/${encodeURIComponent(id)}${suffix}`; }
 
+// ---------------------------------------------------------------- identity (no login: name + optional team)
+// Stored only in this browser; every API request carries it in X-CW-User so the server can say
+// who reported a bug, created / uploaded a job and who works on the Carvera.
+const USER_KEY = "cw.user";
+const USER_MAX = 40;
+const IDENT_MISSING_MSG = "Nejdřív vyplň své jméno.";
+function cleanUser(u) {
+  if (!u || typeof u !== "object") return null;
+  const name = String(u.name || "").trim(), team = String(u.team || "").trim();
+  if (!name || name.length > USER_MAX || team.length > USER_MAX) return null; // team is optional ("")
+  return { name, team };
+}
+let currentUser = (() => { try { return cleanUser(JSON.parse(localStorage.getItem(USER_KEY) || "null")); } catch (e) { return null; } })();
+function userHeader() { return currentUser ? encodeURIComponent(JSON.stringify(currentUser)) : ""; }
+function personLabel(p) {
+  if (!p) return "";
+  if (typeof p === "string") return p;
+  const name = String(p.name || "").trim(), team = String(p.team || "").trim();
+  return name && team ? `${name} (${team})` : name;
+}
+// person name in bold + " (team)" when a team is set
+function personNode(p) {
+  if (!p || typeof p !== "object") return document.createTextNode(personLabel(p) || "–");
+  const team = String(p.team || "").trim();
+  return el("span", { class: "person" }, el("b", { text: String(p.name || "").trim() || "?" }), team ? ` (${team})` : "");
+}
+
 // ---------------------------------------------------------------- API + CSRF
 function apiError(j, status) {
-  const err = new Error((j && j.message) || `HTTP ${status}`);
-  err.code = j && j.error; err.status = status;
+  // {"error": "code", "message": "…"} (older endpoints) or {"error": "Czech message", "code": "code"} (board)
+  const errText = j && typeof j.error === "string" ? j.error : "";
+  const isCode = /^[a-z0-9_]+$/.test(errText);
+  const err = new Error((j && j.message) || (errText && !isCode ? errText : "") || `HTTP ${status}`);
+  err.code = (j && typeof j.code === "string" && j.code) || (j && j.error); err.status = status;
   return err;
 }
 let csrfRefreshing = null;
@@ -160,8 +190,20 @@ function refreshCsrf() {
   }
   return csrfRefreshing;
 }
-async function api(method, url, body, retried = false) {
+// mutations that record who did them: ask for the identity first
+function needsUser(method, url) { return method !== "GET" && /^\/api\/(jobs|feedback)(\/|$|\?)/.test(url); }
+async function ensureUser() {
+  if (currentUser) return;
+  if (!await requireUser()) throw new Error(IDENT_MISSING_MSG);
+}
+function isIdentError(e) {
+  return !!e && e.status === 400 && (e.code === "user_required" || String(e.message || "").trim() === IDENT_MISSING_MSG);
+}
+async function api(method, url, body, retry = {}) {
+  if (needsUser(method, url) && !retry.user) await ensureUser();
   const opts = { method, headers: { "X-CSRF-Token": csrfToken } };
+  const uh = userHeader();
+  if (uh) opts.headers["X-CW-User"] = uh;
   if (body instanceof FormData) opts.body = body;
   else if (method !== "GET") { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body || {}); }
   let r, j;
@@ -171,24 +213,40 @@ async function api(method, url, body, retried = false) {
   } catch (e) {
     throw new Error(r ? `HTTP ${r.status}` : "Web server nedostupný");
   }
-  if (r.status === 403 && j && j.error === "bad_csrf" && !retried && await refreshCsrf()) {
-    return api(method, url, body, true);
+  if (r.status === 403 && j && j.error === "bad_csrf" && !retry.csrf && await refreshCsrf()) {
+    return api(method, url, body, Object.assign({}, retry, { csrf: true }));
   }
-  if (!r.ok || (j && j.ok === false)) throw apiError(j, r.status);
+  if (!r.ok || (j && j.ok === false)) {
+    const err = apiError(j, r.status);
+    // the server does not know who we are (identity missing / rejected): ask and retry once
+    if (isIdentError(err) && !retry.ident && await requireUser(true)) {
+      return api(method, url, body, Object.assign({}, retry, { ident: true, user: true }));
+    }
+    throw err;
+  }
   return j;
 }
 // File upload with progress (XHR: fetch has no upload progress).
-function apiUpload(url, file, onProgress, retried = false) {
+async function apiUpload(url, file, onProgress) {
+  await ensureUser();
+  try { return await xhrUpload(url, file, onProgress); } catch (e) {
+    if (isIdentError(e) && await requireUser(true)) return xhrUpload(url, file, onProgress);
+    throw e;
+  }
+}
+function xhrUpload(url, file, onProgress, retried = false) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
     xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+    const uh = userHeader();
+    if (uh) xhr.setRequestHeader("X-CW-User", uh);
     if (onProgress && xhr.upload) xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
       let j = null;
       try { j = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
       if (xhr.status === 403 && j && j.error === "bad_csrf" && !retried) {
-        refreshCsrf().then((ok) => (ok ? apiUpload(url, file, onProgress, true).then(resolve, reject) : reject(apiError(j, xhr.status))));
+        refreshCsrf().then((ok) => (ok ? xhrUpload(url, file, onProgress, true).then(resolve, reject) : reject(apiError(j, xhr.status))));
         return;
       }
       if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) resolve(j);
@@ -199,6 +257,76 @@ function apiUpload(url, file, onProgress, retried = false) {
     fd.append("file", file, file.name);
     xhr.send(fd);
   });
+}
+
+// ---------------------------------------------------------------- identity dialog
+let userWaiters = [];    // resolvers of requireUser() while the dialog is open
+let userDlgForced = false; // opened because an action needs the identity
+function updateUserChip() {
+  const t = currentUser ? (currentUser.team ? `${currentUser.name} · ${currentUser.team}` : currentUser.name) : "Kdo jsi?";
+  $("user-chip-text").textContent = t;
+  const lbl = currentUser ? `Jsi: ${personLabel(currentUser)} – klikni pro změnu` : "Kdo jsi? Nastavit jméno";
+  $("btn-user").setAttribute("aria-label", lbl);
+  $("btn-user").title = lbl;
+  $("btn-user").classList.toggle("unset", !currentUser);
+  const as = $("fb-as");
+  if (as) as.textContent = currentUser ? `Uloží se pod jménem ${personLabel(currentUser)}.` : "";
+}
+async function loadTeams() {
+  let r;
+  try { r = await api("GET", "/api/teams"); } catch (e) { return; }
+  const teams = r && Array.isArray(r.teams) ? r.teams : [];
+  $("team-list").replaceChildren(...teams.filter((t) => typeof t === "string" && t.trim())
+    .map((t) => el("option", { value: t })));
+}
+// Opens the "Kdo jsi?" dialog; resolves true once a valid identity is saved, false when closed.
+// force: the server rejected the identity -> always ask (even if one is stored).
+function requireUser(force = false) {
+  if (currentUser && !force) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    userWaiters.push(resolve);
+    openUserDialog(true);
+  });
+}
+function openUserDialog(forced = false) {
+  userDlgForced = userDlgForced || forced;
+  $("user-desc").textContent = (forced ? "Než budeš pokračovat, řekni ostatním, kdo jsi. " : "")
+    + "Nejde o přihlášení – jméno (a nepovinně tým) jen ukážou ostatním, kdo nahlásil chybu, vytvořil job nebo právě pracuje na Carveře. Uloží se jen v tomto prohlížeči.";
+  if ($("user-dialog").open) return;
+  $("user-name").value = currentUser ? currentUser.name : "";
+  $("user-team").value = currentUser ? currentUser.team : "";
+  setMsg("user-msg", "");
+  loadTeams();
+  $("user-dialog").showModal();
+  $("user-name").focus();
+}
+function closeUserDialog(saved) {
+  $("user-dialog").close();
+  userDlgForced = false;
+  const w = userWaiters; userWaiters = [];
+  for (const r of w) r(!!saved && !!currentUser);
+}
+$("user-form").onsubmit = (e) => {
+  e.preventDefault();
+  const name = $("user-name").value.trim(), team = $("user-team").value.trim();
+  if (!name) { setMsg("user-msg", "Vyplň jméno.", "err"); $("user-name").focus(); return; }
+  if (name.length > USER_MAX || team.length > USER_MAX) { setMsg("user-msg", `Jméno i tým mohou mít nejvýš ${USER_MAX} znaků.`, "err"); return; }
+  const changed = !currentUser || currentUser.name !== name || currentUser.team !== team;
+  currentUser = { name, team };
+  try { localStorage.setItem(USER_KEY, JSON.stringify(currentUser)); } catch (err) { /* kept for this page only */ }
+  updateUserChip();
+  closeUserDialog(true);
+  if (changed) onUserChanged();
+};
+$("user-cancel").onclick = () => closeUserDialog(false);
+$("user-close").onclick = () => closeUserDialog(false);
+$("user-dialog").addEventListener("cancel", (e) => { e.preventDefault(); closeUserDialog(false); }); // Esc
+$("user-name").addEventListener("input", () => setMsg("user-msg", ""));
+$("user-team").addEventListener("input", () => setMsg("user-msg", ""));
+$("btn-user").onclick = () => openUserDialog(false);
+// "voted" flags depend on who asks
+function onUserChanged() {
+  if (!$("view-chyby").classList.contains("hidden")) { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId); }
 }
 
 // ---------------------------------------------------------------- theme (system / light / dark)
@@ -454,7 +582,9 @@ function handleEvent(ev, opts = {}) {
       if (selectedJobId && selectedJobId === ev.job_id) loadJob(ev.job_id);
       refreshJobList();
       break;
-    default: log(`${ev.type}`);
+    default:
+      if (typeof ev.type === "string" && ev.type.startsWith("feedback")) { onFeedbackEvent(ev); break; }
+      log(`${ev.type}`);
   }
 }
 
@@ -577,6 +707,8 @@ function render(s) {
     connected ? `stav ${ms.raw}` : (s.ready === false ? "Controller startuje" : "Carvera není připojená v Controlleru"),
   ].filter(Boolean).join(" · ");
 
+  renderOperator(s);
+
   // progress ring + remaining time
   $("ring").setAttribute("stroke-dashoffset", String(RING_C * (1 - (s.playing ? pct : 0) / 100)));
   renderRingCenter(s, ms, pct);
@@ -686,9 +818,16 @@ function render(s) {
   // upload
   const up = s.upload || {};
   const UP = { uploading: "nahrává se…", done: "hotovo ✓", unknown: "nepotvrzeno ⚠", error: "chyba" };
-  $("upload-state").textContent = up.state && up.state !== "idle"
-    ? `${UP[up.state] || up.state} ${up.file || ""} ${up.message || ""}`
-    : (s.controller_loading ? "Controller načítá soubor" : s.busy ? "Controller zaneprázdněn" : "–");
+  if (up.state && up.state !== "idle") {
+    // line 1: status (bold) + file name; line 2: the Controller's message (muted)
+    const file = String(up.file || "").trim(), msg = String(up.message || "").trim();
+    $("upload-state").replaceChildren(
+      el("div", { class: "up-line" }, el("b", { text: UP[up.state] || up.state }),
+        ...(file ? [" ", el("span", { class: "up-file", text: file })] : [])),
+      ...(msg ? [el("div", { class: "up-msg", text: msg })] : []));
+  } else {
+    $("upload-state").textContent = s.controller_loading ? "Controller načítá soubor" : s.busy ? "Controller zaneprázdněn" : "–";
+  }
   const reason = sendBlockReason();
   const UPCHIP = { uploading: ["run", "nahrává se"], done: ["idle", "hotovo"], unknown: ["tool", "nepotvrzeno"], error: ["alarm", "chyba"] };
   const [uc, ut] = (live && up.state && UPCHIP[up.state] && !(up.state === "done" && reason)) ? UPCHIP[up.state]
@@ -703,6 +842,40 @@ function render(s) {
     else setMsg("send-msg", `⚠ Přenos ${up.file || ""}: ${UP[up.state] || up.state} ${up.message || ""}`, "err");
   }
   updateSendButton();
+}
+// who works on the Carvera (operator) / who uploaded last; fields may be missing on older backends
+function fmtWhen(v) {
+  if (v === null || v === undefined || v === "") return "";
+  let ms;
+  if (typeof v === "number") ms = v > 1e12 ? v : v * 1000;
+  else ms = Date.parse(String(v));
+  if (!Number.isFinite(ms)) return String(v);
+  const d = new Date(ms), now = new Date();
+  if (sameDay(d, now)) return "dnes " + d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleString(LOCALE, { day: "numeric", month: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
+    hour: "2-digit", minute: "2-digit" });
+}
+function pickField(s, key) {
+  if (s && s[key] && typeof s[key] === "object") return s[key];
+  for (const k of ["hub", "web", "jobs"]) if (s && s[k] && typeof s[k] === "object" && s[k][key] && typeof s[k][key] === "object") return s[k][key];
+  return null;
+}
+function renderOperator(s) {
+  const box = $("operator");
+  const op = pickField(s, "operator");
+  const lu = op ? null : pickField(s, "last_upload");
+  box.classList.toggle("hidden", !op && !lu);
+  box.classList.toggle("active", !!op);
+  if (op) {
+    const job = op.job_name || op.file || "";
+    box.replaceChildren(icon("user"), el("span", { class: "op-text" }, "Na Carveře pracuje: ", personNode(op),
+      ...(job ? [" — job ", el("b", { class: "op-job", text: job })] : [])));
+    if (op.job_id && isJobId(op.job_id)) box.append(el("a", { class: "op-link", href: "#jobs/" + encodeURIComponent(op.job_id), text: "Otevřít job" }));
+  } else if (lu) {
+    const parts = [fmtWhen(lu.at), lu.file || lu.job_name || ""].filter(Boolean);
+    box.replaceChildren(icon("upload"), el("span", { class: "op-text" }, "Naposledy nahrál na SD: ", personNode(lu),
+      ...(parts.length ? [" · " + parts.join(" · ")] : [])));
+  } else box.replaceChildren();
 }
 function tickTimers() {
   if (offline) return; // frozen while the state is unknown
@@ -743,7 +916,8 @@ function setOffline(on) {
 }
 
 // ---------------------------------------------------------------- navigation
-const TITLES = { status: ["Stav", null], jobs: ["Joby", "PCB a G-code úlohy"], library: ["Nástroje", "knihovna a výchozí role"] };
+const TITLES = { status: ["Stav", null], jobs: ["Joby", "PCB a G-code úlohy"], library: ["Nástroje", "knihovna a výchozí role"],
+  chyby: ["Chyby a nápady", "hlášení a návrhy od všech uživatelů", "Chyby"] }; // [title, crumb, short title for phones]
 function showView(name) {
   const changed = $("view-" + name).classList.contains("hidden");
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
@@ -751,12 +925,15 @@ function showView(name) {
     t.classList.toggle("active", t.dataset.view === name);
     if (t.dataset.view === name) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
   });
-  $("page-title").textContent = TITLES[name][0];
+  const [title, , short] = TITLES[name];
+  $("page-title").replaceChildren(...(short ? [el("span", { class: "t-full", text: title }), el("span", { class: "t-short", text: short })] : [title]));
   $("crumb").textContent = TITLES[name][1] || `${machineName(snap)} · přehled`;
   if (changed) window.scrollTo(0, 0);
   if (name === "jobs") { refreshJobList(); loadLibrary(); }
   if (name === "library") loadLibrary();
-  if (location.hash !== "#" + name && !(name === "jobs" && location.hash.startsWith("#jobs/"))) history.replaceState(null, "", "#" + name);
+  if (name === "chyby") { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId); }
+  if (name === "status") refreshFbMini();
+  if (location.hash !== "#" + name && !location.hash.startsWith("#" + name + "/")) history.replaceState(null, "", "#" + name);
 }
 document.querySelectorAll(".tab").forEach((t) => { t.onclick = () => showView(t.dataset.view); });
 window.addEventListener("scroll", () => $("topbar").classList.toggle("scrolled", window.scrollY > 4), { passive: true });
@@ -795,10 +972,28 @@ function renderJobList() {
         el("div", { class: "job-item-name", text: j.name }),
         el("div", { class: "job-item-meta", text: j.status === "corrupt" ? `poškozený job · ${fmtDate(j.created)}`
           : `${pcb ? "PCB" : "G-code"} · ${fmtDate(j.created)}${j.uploads ? ` · odesláno ${j.uploads}×` : ""}` }),
+        ...jobWhoLine(j),
         el("div", { class: "job-item-chips" },
           el("span", { class: "chip " + (STATUS_CHIP[j.status] || "off"), text: STATUS_LABELS[j.status] || j.status }))));
     ul.append(li);
   }
+}
+function jobWhoLine(j) {
+  const parts = [];
+  if (j.created_by && typeof j.created_by === "object") parts.push(`vytvořil ${personLabel(j.created_by)}`);
+  if (j.uploaded_by && typeof j.uploaded_by === "object") parts.push(`na SD ${personLabel(j.uploaded_by)}`);
+  return parts.length ? [el("div", { class: "job-item-who", text: parts.join(" · ") })] : [];
+}
+function renderJobWho(j) {
+  const box = $("job-who");
+  const lines = [];
+  if (j.created_by && typeof j.created_by === "object") lines.push(el("div", {}, "Vytvořil: ", personNode(j.created_by)));
+  if (j.uploaded_by && typeof j.uploaded_by === "object") {
+    const when = fmtWhen(j.uploaded_at);
+    lines.push(el("div", {}, "Na SD nahrál: ", personNode(j.uploaded_by), when ? ` · ${when}` : ""));
+  }
+  box.replaceChildren(...lines);
+  box.classList.toggle("hidden", !lines.length);
 }
 function markActiveJob() {
   document.querySelectorAll(".job-item").forEach((li) => li.classList.toggle("active", !!selectedJobId && li.dataset.id === selectedJobId));
@@ -949,6 +1144,7 @@ function renderJob(resetForm = false) {
   $("job-sd-name").textContent = sdName;
   $("send-sd-name").textContent = sdName || "název_RRRRMMDD-HHMMSS.nc";
   $("job-id").textContent = j.created ? `${j.id} · vytvořeno ${fmtDate(j.created)}` : j.id;
+  renderJobWho(j);
   const corrupt = j.status === "corrupt";
   $("btn-rename").classList.toggle("hidden", corrupt);
   $("job-status").textContent = STATUS_LABELS[j.status] || j.status;
@@ -1035,7 +1231,8 @@ function renderJob(resetForm = false) {
   const UPD = { uploading: "info", done: "idle", unknown: "alarm" };
   $("upload-history").replaceChildren(...(ups.length ? ups.map((u) => el("li", { class: u.status === "unknown" ? "err" : "" },
     el("span", { class: "t", text: fmtDate(u.ts) }), el("span", { class: "d " + (UPD[u.status] || "") }),
-    el("span", { class: "m" }, el("span", { class: "mono", text: u.remote }), ` – ${({ uploading: "nahrává se…", done: "nahráno ✓", unknown: "nepotvrzeno" })[u.status] || u.status}`)))
+    el("span", { class: "m" }, el("span", { class: "mono", text: u.remote }), ` – ${({ uploading: "nahrává se…", done: "nahráno ✓", unknown: "nepotvrzeno" })[u.status] || u.status}`,
+      ...(personLabel(u.by || u.uploaded_by || u.user) ? [` · ${personLabel(u.by || u.uploaded_by || u.user)}`] : []))))
     : [el("li", { class: "empty", text: "Zatím neodesláno." })]));
   // pending send message: the newest upload of this job already finished (event missed)
   if (sendPending && ups.length && ups[0].status !== "uploading") {
@@ -1412,7 +1609,7 @@ $("btn-save-defaults").onclick = async () => {
   catch (e) { setMsg("defaults-msg", "✗ " + translateLibError(e.message), "err"); loadLibrary(); }
 };
 
-// ---------------------------------------------------------------- bug reports
+// ---------------------------------------------------------------- client diagnostics (sent with bug reports)
 function clientInfo() {
   return {
     url: location.href, view: (document.querySelector(".tab.active") || {}).dataset?.view || "",
@@ -1424,61 +1621,415 @@ function clientInfo() {
     ui_log: [...$("log").children].slice(0, 50).map((li) => li.textContent),
   };
 }
-function resetBugForm() {
-  $("bug-desc").value = "";
-  $("bug-job").value = selectedJobId && [...$("bug-job").options].some((o) => o.value === selectedJobId) ? selectedJobId : "";
-  $("bug-attach").checked = false;
-  updateBugAttach();
-  $("bug-submit").disabled = false;
+// ---------------------------------------------------------------- bugs & ideas (feedback)
+const FB_STATUS = { new: ["nové", "info"], in_progress: ["rozpracováno", "run"], done: ["vyřešeno", "idle"], rejected: ["zamítnuto", "off"] };
+const FB_KIND = { bug: ["Chyba", "alarm", "bug"], idea: ["Nápad", "tool", "idea"] };
+const FB_PLACEHOLDER = {
+  bug: "Co jsi dělal, co se stalo, co jsi čekal…\nPřípadně název jobu nebo souboru.",
+  idea: "Co by se ti hodilo a proč? Jak by to mělo fungovat?",
+};
+let fbKind = "all";
+let fbItems = [];
+let fbSelectedId = null;
+let fbCurrent = null;
+let fbLoadSeq = 0;
+let fbListSeq = 0;
+let fbNewKind = "bug";
+// mutations in flight; each action guards only itself (its button is disabled + "Ukládám…")
+const fbVoting = new Set(); // item ids with a +1 request in flight
+let fbStatusBusy = false;
+let fbCommentBusy = false;
+function fbAnyBusy() { return fbVoting.size > 0 || fbStatusBusy || fbCommentBusy; }
+function fbNarrow() { return !!(window.matchMedia && window.matchMedia("(max-width: 1100px)").matches); }
+let fbScrollPending = null; // {id, until}: re-scroll to the detail while the list above it is still loading
+// instant jump: a smooth scroll gets cancelled by the list/detail re-rendering right after opening
+function fbScrollTo(node) { node.scrollIntoView({ behavior: "auto", block: "start" }); }
+function isFbId(id) { return typeof id === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(id); }
+function fbUrl(id, suffix = "") { return `/api/feedback/${encodeURIComponent(id)}${suffix}`; }
+function fbStatusChip(st) {
+  const [t, c] = FB_STATUS[st] || [st || "?", "off"];
+  return el("span", { class: "chip " + c, text: t });
 }
-async function openBugDialog() {
-  setMsg("bug-msg", "");
-  $("bug-submit").disabled = false;
-  const sel = $("bug-job");
-  sel.replaceChildren(el("option", { value: "", text: "— žádný —" }));
+function fbKindBadge(kind) {
+  const [t, c, ic] = FB_KIND[kind] || [kind || "?", "off", "info"];
+  return el("span", { class: "chip plain fb-kind-badge " + c }, icon(ic), t);
+}
+function fbVoteCount(it) { return Array.isArray(it.votes) ? it.votes.length : (Number(it.votes) || 0); }
+function fbCommentCount(it) { return Array.isArray(it.comments) ? it.comments.length : (Number(it.comments) || 0); }
+function fbMeta(it) {
+  return el("div", { class: "fb-meta" }, personNode(it.author), ` · ${fmtWhen(it.created_at)}`,
+    ` · +1: ${fbVoteCount(it)} · komentářů: ${fbCommentCount(it)}`);
+}
+function fbVoteButton(it, small = true) {
+  const voted = !!it.voted;
+  const b = el("button", { type: "button", class: "btn fb-vote" + (small ? " sm" : "") + (voted ? " on" : ""),
+    "aria-pressed": voted ? "true" : "false",
+    title: voted ? "Zrušit +1" : "+1 – taky se mě to týká",
+    "aria-label": `${voted ? "Zrušit +1" : "Přidat +1"} k „${it.title || ""}“ (teď ${fbVoteCount(it)})` },
+    icon("thumb"), el("span", { text: "+1" }), el("b", { text: String(fbVoteCount(it)) }));
+  if (fbVoting.has(it.id)) { b.disabled = true; b.title = "Ukládám…"; b.setAttribute("aria-busy", "true"); }
+  b.addEventListener("click", (e) => { e.stopPropagation(); voteFeedback(it.id); });
+  return b;
+}
+
+async function refreshFeedback() {
+  const qs = new URLSearchParams();
+  if (fbKind !== "all") qs.set("kind", fbKind);
+  const st = $("fb-status").value;
+  if (st) qs.set("status", st);
+  const seq = ++fbListSeq;
+  let r;
+  try { r = await api("GET", "/api/feedback" + (qs.toString() ? "?" + qs : "")); } catch (e) {
+    if (seq !== fbListSeq) return;
+    $("fb-list").replaceChildren(el("li", { class: "empty err", text: "Seznam nejde načíst: " + e.message }));
+    return;
+  }
+  if (seq !== fbListSeq) return;
+  fbItems = r && Array.isArray(r.items) ? r.items : [];
+  const counts = (r && r.counts) || {};
+  for (const k of ["all", "bug", "idea"]) {
+    const n = counts[k];
+    $("fb-count-" + k).textContent = typeof n === "number" ? String(n) : "";
+  }
+  renderFeedbackList();
+}
+function renderFeedbackList() {
+  const ul = $("fb-list");
+  ul.replaceChildren();
+  if (!fbItems.length) {
+    const filtered = fbKind !== "all" || $("fb-status").value;
+    ul.append(el("li", { class: "empty" }, icon("chat", "i"),
+      el("span", { text: filtered ? "Žádná položka neodpovídá filtru." : "Zatím tu nic není. Narazil jsi na chybu, nebo máš nápad? Přidej ho." })));
+    return;
+  }
+  for (const it of fbItems) {
+    const open = () => openFeedback(it.id, { scroll: true });
+    const li = el("li", { class: "fb-item" + (fbSelectedId === it.id ? " active" : ""), "data-id": it.id, tabindex: "0", role: "button",
+      onclick: open, onkeydown: (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === li) { e.preventDefault(); open(); } } },
+      el("div", { class: "fb-item-main" },
+        el("div", { class: "fb-badges" }, fbKindBadge(it.kind), fbStatusChip(it.status),
+          ...(it.bugreport ? [el("span", { class: "chip plain off fb-diag-chip", title: "Přiložená diagnostická data", text: "diagnostika" })] : [])),
+        el("div", { class: "fb-item-title", text: it.title || "(bez názvu)" }),
+        ...(it.description_excerpt ? [el("div", { class: "fb-excerpt", text: it.description_excerpt })] : []),
+        fbMeta(it)),
+      fbVoteButton(it));
+    ul.append(li);
+  }
+  // the list above the detail grew/shrank right after opening an item -> keep the detail in view
+  const p = fbScrollPending;
+  if (p && p.id === fbSelectedId && Date.now() < p.until && fbNarrow() && !$("view-chyby").classList.contains("hidden")) {
+    fbScrollTo($("fb-detail"));
+  }
+}
+for (const ev of ["wheel", "touchstart"]) window.addEventListener(ev, () => { fbScrollPending = null; }, { passive: true });
+$("fb-back").onclick = () => {
+  fbScrollPending = null;
+  fbScrollTo($("fb-listcard"));
+  const li = fbSelectedId && document.querySelector(`.fb-item[data-id="${CSS.escape(fbSelectedId)}"]`);
+  if (li) li.focus({ preventScroll: true });
+};
+function markActiveFeedback() {
+  document.querySelectorAll(".fb-item").forEach((li) => li.classList.toggle("active", !!fbSelectedId && li.dataset.id === fbSelectedId));
+}
+// opts.scroll (default true): on narrow layouts bring the detail into view (card click, new item, #chyby/<id>)
+function openFeedback(id, opts = {}) {
+  if (!isFbId(id)) {
+    fbSelectedId = null; fbCurrent = null; renderFeedbackDetail(true);
+    if (location.hash.startsWith("#chyby/")) history.replaceState(null, "", "#chyby");
+    markActiveFeedback();
+    return;
+  }
+  const changed = fbSelectedId !== id;
+  fbSelectedId = id;
+  if (changed) { fbCurrent = null; renderFeedbackDetail(true); }
+  history.replaceState(null, "", "#chyby/" + encodeURIComponent(id));
+  markActiveFeedback();
+  const scroll = opts.scroll !== false && fbNarrow();
+  fbScrollPending = scroll ? { id, until: Date.now() + 2000 } : null;
+  if (scroll) fbScrollTo($("fb-detail"));
+  loadFeedback(id).then(() => {
+    // again once the content is in (its height changed) – unless the user went elsewhere meanwhile
+    if (scroll && fbSelectedId === id && !$("view-chyby").classList.contains("hidden")) fbScrollTo($("fb-detail"));
+  });
+}
+async function loadFeedback(id, opts = {}) {
+  if (!id || id !== fbSelectedId) return;
+  if (opts.quiet && fbAnyBusy()) return;
+  const seq = ++fbLoadSeq;
+  let it;
+  try { it = await api("GET", fbUrl(id)); } catch (e) {
+    if (seq !== fbLoadSeq || id !== fbSelectedId) return;
+    if (e.status === 404) {
+      fbSelectedId = null; fbCurrent = null; renderFeedbackDetail(true);
+      history.replaceState(null, "", "#chyby");
+      $("fb-empty-text").textContent = "Položka neexistuje.";
+    } else if (!opts.quiet) setMsg("fb-d-msg", "✗ " + e.message, "err");
+    return;
+  }
+  if (seq !== fbLoadSeq || id !== fbSelectedId || !it) return;
+  showFeedbackItem(it);
+}
+// full item from GET / POST responses -> detail + the matching card in the list
+function showFeedbackItem(it) {
+  if (!it || !it.id) return;
+  const changed = !fbCurrent || fbCurrent.id !== it.id;
+  fbCurrent = it;
+  if (it.id === fbSelectedId) renderFeedbackDetail(changed);
+  const i = fbItems.findIndex((x) => x.id === it.id);
+  if (i >= 0) {
+    const old = fbItems[i];
+    fbItems[i] = Object.assign({}, old, { title: it.title, status: it.status, voted: !!it.voted,
+      votes: fbVoteCount(it), comments: fbCommentCount(it) });
+    renderFeedbackList();
+  }
+}
+function renderFeedbackDetail(reset = false) {
+  const it = fbCurrent;
+  $("fb-empty").classList.toggle("hidden", !!it);
+  $("fb-body").classList.toggle("hidden", !it);
+  if (!it) { $("fb-empty-text").textContent = fbSelectedId ? "Načítám…" : "Vyber položku ze seznamu."; return; }
+  $("fb-d-badges").replaceChildren(fbKindBadge(it.kind), fbStatusChip(it.status));
+  $("fb-d-title").textContent = it.title || "(bez názvu)";
+  $("fb-d-meta").replaceChildren("Přidal(a) ", personNode(it.author), ` · ${fmtWhen(it.created_at)}`);
+  const desc = String(it.description || "").trim();
+  $("fb-d-desc").textContent = desc || "Bez popisu.";
+  $("fb-d-desc").classList.toggle("muted", !desc);
+  $("fb-d-diag").classList.toggle("hidden", !it.bugreport);
+  if (it.bugreport) $("fb-d-diag").title = typeof it.bugreport === "string" ? `bugreports/${it.bugreport}` : "";
+  // votes
+  const voters = Array.isArray(it.votes) ? it.votes : [];
+  const vb = $("fb-d-vote");
+  vb.classList.toggle("on", !!it.voted);
+  vb.setAttribute("aria-pressed", it.voted ? "true" : "false");
+  const voting = fbVoting.has(it.id);
+  vb.disabled = voting;
+  vb.setAttribute("aria-busy", voting ? "true" : "false");
+  vb.title = voting ? "Ukládám…" : it.voted ? "Zrušit +1" : "+1 – taky se mě to týká";
+  $("fb-d-votes").textContent = String(fbVoteCount(it));
+  $("fb-d-voters").textContent = voters.length ? "+1 od: " + voters.map(personLabel).join(", ") : "Zatím bez +1.";
+  // status history
+  const hist = Array.isArray(it.status_history) ? it.status_history : [];
+  $("fb-d-history").replaceChildren(...(hist.length ? hist.slice().reverse().map((h) => {
+    const [t, c] = FB_STATUS[h.status] || [h.status, "off"];
+    return el("li", {}, el("span", { class: "t", text: fmtWhen(h.at) }), el("span", { class: "d " + c }),
+      el("span", { class: "m" }, el("b", { text: t }), ...(h.by ? [" · ", personNode(h.by)] : []),
+        ...(h.note ? [el("div", { class: "fb-hnote", text: h.note })] : [])));
+  }) : [el("li", { class: "empty", text: "Zatím beze změn." })]));
+  if (reset) {
+    $("fb-d-status").value = FB_STATUS[it.status] ? it.status : "new";
+    $("fb-d-note").value = "";
+    $("fb-d-comment").value = "";
+    setMsg("fb-d-msg", fbVoting.has(it.id) ? "Ukládám…" : "");
+    setMsg("fb-status-msg", fbStatusBusy ? "Ukládám…" : "");
+    setMsg("fb-comment-msg", fbCommentBusy ? "Ukládám…" : "");
+  }
+  // comments
+  const cs = Array.isArray(it.comments) ? it.comments : [];
+  $("fb-d-ccount").textContent = cs.length ? `(${cs.length})` : "";
+  $("fb-d-comments").replaceChildren(...(cs.length ? cs.map((c) => el("li", { class: "fb-comment" },
+    el("div", { class: "fb-c-head" }, personNode(c.author), el("span", { class: "hint", text: fmtWhen(c.at) })),
+    el("div", { class: "fb-c-text", text: c.text || "" })))
+    : [el("li", { class: "empty hint", text: "Zatím žádné komentáře." })]));
+}
+
+function fbVoteBusyUi(id) {
+  const busy = fbVoting.has(id);
+  document.querySelectorAll(".fb-item").forEach((li) => {
+    if (li.dataset.id !== id) return;
+    const b = li.querySelector(".fb-vote");
+    if (b) { b.disabled = busy; b.setAttribute("aria-busy", busy ? "true" : "false"); if (busy) b.title = "Ukládám…"; }
+  });
+  if (fbCurrent && fbCurrent.id === id) {
+    $("fb-d-vote").disabled = busy;
+    $("fb-d-vote").setAttribute("aria-busy", busy ? "true" : "false");
+    if (busy) { $("fb-d-vote").title = "Ukládám…"; setMsg("fb-d-msg", "Ukládám…"); }
+  }
+}
+async function voteFeedback(id) {
+  if (fbVoting.has(id)) return; // its buttons are disabled meanwhile
+  fbVoting.add(id);
+  fbVoteBusyUi(id);
+  let ok = false;
   try {
-    const jobs = await api("GET", "/api/jobs");
-    for (const j of jobs) sel.append(el("option", { value: j.id, text: `${j.name} (${j.id})` }));
-  } catch (e) { /* the report still works without the job list */ }
-  if (selectedJobId) sel.value = selectedJobId;
-  $("bug-attach").checked = false;
-  updateBugAttach();
-  $("bug-dialog").showModal();
-  $("bug-desc").focus();
+    const it = await api("POST", fbUrl(id, "/vote"), {});
+    if (it && it.id) {
+      // card in the list even if this item is not open
+      const i = fbItems.findIndex((x) => x.id === it.id);
+      if (i >= 0) { fbItems[i] = Object.assign({}, fbItems[i], { voted: !!it.voted, votes: fbVoteCount(it) }); renderFeedbackList(); }
+      fbVoting.delete(id);
+      if (it.id === fbSelectedId) { fbCurrent = it; renderFeedbackDetail(false); }
+      refreshFbMini();
+    }
+    ok = true;
+  } catch (e) {
+    if (id === fbSelectedId) setMsg("fb-d-msg", "✗ " + e.message, "err");
+    else showBanner("+1: " + e.message, "alarm", "feedback");
+  } finally {
+    fbVoting.delete(id);
+    if (ok && id === fbSelectedId) setMsg("fb-d-msg", "");
+    fbVoteBusyUi(id);
+    if (fbCurrent && fbCurrent.id === id) renderFeedbackDetail(false);
+  }
 }
-function updateBugAttach() { $("bug-attach").disabled = !$("bug-job").value; if (!$("bug-job").value) $("bug-attach").checked = false; }
-$("bug-job").onchange = updateBugAttach;
-$("btn-bug").onclick = openBugDialog;
-$("bug-cancel").onclick = () => $("bug-dialog").close();
-$("bug-close").onclick = () => $("bug-dialog").close();
-$("bug-form").onsubmit = async (e) => {
+$("fb-d-vote").onclick = () => { if (fbCurrent) voteFeedback(fbCurrent.id); };
+$("fb-status-form").onsubmit = async (e) => {
   e.preventDefault();
-  const description = $("bug-desc").value.trim();
-  if (!description) { setMsg("bug-msg", "Popiš prosím problém.", "err"); return; }
-  $("bug-submit").disabled = true;
-  setMsg("bug-msg", "Ukládám…");
+  const it = fbCurrent;
+  if (!it || fbStatusBusy) return; // the button is disabled and shows "Ukládám…" meanwhile
+  const status = $("fb-d-status").value, note = $("fb-d-note").value.trim();
+  if (status === it.status && !note) { setMsg("fb-status-msg", "Stav je stejný – vyber jiný, nebo napiš poznámku.", "err"); return; }
+  fbStatusBusy = true;
+  $("fb-status-save").disabled = true;
+  setMsg("fb-status-msg", "Ukládám…");
   try {
-    const r = await api("POST", "/api/bugreport", {
-      description, job_id: $("bug-job").value || null, attach_job: $("bug-attach").checked, client: clientInfo() });
-    setMsg("bug-msg", r.message, "ok");
-    resetBugForm(); // ready for another report
-    logLine(r.message, false, "info");
-    refreshBugList();
+    const r = await api("POST", fbUrl(it.id, "/status"), note ? { status, note } : { status });
+    $("fb-d-note").value = "";
+    setMsg("fb-status-msg", "✓ Stav uložen", "ok");
+    if (r && r.id) showFeedbackItem(r);
+    refreshFeedback(); refreshFbMini(); // the item may leave the current status filter
   } catch (err) {
-    setMsg("bug-msg", "✗ " + err.message, "err");
-    $("bug-submit").disabled = false;
+    setMsg("fb-status-msg", "✗ " + err.message, "err");
+  } finally { fbStatusBusy = false; $("fb-status-save").disabled = false; }
+};
+$("fb-d-status").addEventListener("change", () => setMsg("fb-status-msg", ""));
+$("fb-comment-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const it = fbCurrent;
+  if (!it || fbCommentBusy) return; // the button is disabled and shows "Ukládám…" meanwhile
+  const text = $("fb-d-comment").value.trim();
+  if (!text) { setMsg("fb-comment-msg", "Komentář je prázdný.", "err"); $("fb-d-comment").focus(); return; }
+  fbCommentBusy = true;
+  $("fb-comment-save").disabled = true;
+  setMsg("fb-comment-msg", "Ukládám…");
+  try {
+    const r = await api("POST", fbUrl(it.id, "/comments"), { text });
+    $("fb-d-comment").value = "";
+    setMsg("fb-comment-msg", "");
+    if (r && r.id) showFeedbackItem(r);
+  } catch (err) {
+    setMsg("fb-comment-msg", "✗ " + err.message, "err");
+  } finally { fbCommentBusy = false; $("fb-comment-save").disabled = false; }
+};
+$("fb-d-comment").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("fb-comment-form").requestSubmit(); }
+});
+document.querySelectorAll("[data-fbkind]").forEach((b) => {
+  b.onclick = () => {
+    fbKind = b.dataset.fbkind;
+    document.querySelectorAll("[data-fbkind]").forEach((x) => {
+      x.classList.toggle("on", x === b);
+      x.setAttribute("aria-pressed", x === b ? "true" : "false");
+    });
+    refreshFeedback();
+  };
+});
+$("fb-status").addEventListener("change", refreshFeedback);
+
+// "+ Přidat" / "Nahlásit problém" dialog
+function setNewKind(kind) {
+  fbNewKind = kind === "idea" ? "idea" : "bug";
+  document.querySelectorAll("[data-newkind]").forEach((b) => {
+    const on = b.dataset.newkind === fbNewKind;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-checked", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+  });
+  const bug = fbNewKind === "bug";
+  $("fb-title").textContent = bug ? "Nahlásit chybu" : "Přidat nápad";
+  $("fb-ic").setAttribute("href", bug ? "#i-bug" : "#i-idea");
+  $("fb-desc").placeholder = FB_PLACEHOLDER[fbNewKind];
+  $("fb-diag").classList.toggle("hidden", !bug);
+  $("fb-name").placeholder = bug ? "např. Odeslání do Carvery visí na „nahrává se“" : "např. Zobrazit odhad času u jobu";
+}
+document.querySelectorAll("[data-newkind]").forEach((b) => {
+  b.onclick = () => setNewKind(b.dataset.newkind);
+  b.onkeydown = (e) => {
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      setNewKind(fbNewKind === "bug" ? "idea" : "bug");
+      document.querySelector(`[data-newkind="${fbNewKind}"]`).focus();
+    }
+  };
+});
+async function openFeedbackDialog(kind) {
+  if (!currentUser && !await requireUser()) return;
+  if ($("fb-dialog").open) { setNewKind(kind); return; }
+  // keep an unsent draft when the dialog is reopened
+  if (!$("fb-name").value && !$("fb-desc").value) setNewKind(kind); else if (kind) setNewKind(kind);
+  setMsg("fb-msg", "");
+  $("fb-submit").disabled = false;
+  updateUserChip();
+  $("fb-dialog").showModal();
+  $("fb-name").focus();
+}
+$("btn-bug").onclick = () => openFeedbackDialog("bug");
+$("btn-fb-add").onclick = () => openFeedbackDialog(fbKind === "idea" ? "idea" : "bug");
+$("btn-fb-mini-add").onclick = () => openFeedbackDialog("bug");
+$("fb-cancel").onclick = () => $("fb-dialog").close();
+$("fb-close").onclick = () => $("fb-dialog").close();
+$("fb-name").addEventListener("input", () => setMsg("fb-msg", ""));
+$("fb-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const title = $("fb-name").value.trim(), description = $("fb-desc").value.trim();
+  if (!title) { setMsg("fb-msg", "Vyplň název.", "err"); $("fb-name").focus(); return; }
+  if (title.length > 120) { setMsg("fb-msg", "Název může mít nejvýš 120 znaků.", "err"); return; }
+  if (description.length > 5000) { setMsg("fb-msg", "Popis může mít nejvýš 5000 znaků.", "err"); return; }
+  const kind = fbNewKind;
+  $("fb-submit").disabled = true;
+  setMsg("fb-msg", kind === "bug" ? "Ukládám a přikládám diagnostiku…" : "Ukládám…");
+  try {
+    const body = { kind, title, description };
+    if (kind === "bug") body.client = clientInfo();
+    const it = await api("POST", "/api/feedback", body);
+    $("fb-name").value = ""; $("fb-desc").value = "";
+    setMsg("fb-msg", "");
+    $("fb-dialog").close();
+    logLine(`${kind === "bug" ? "Chyba nahlášena" : "Nápad přidán"}: ${title}`, false, "info");
+    // show the new item: switch filters so it is visible
+    fbKind = "all";
+    document.querySelectorAll("[data-fbkind]").forEach((x) => { const on = x.dataset.fbkind === "all"; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on ? "true" : "false"); });
+    $("fb-status").value = "";
+    showView("chyby");
+    await refreshFeedback();
+    refreshFbMini();
+    if (it && it.id) openFeedback(it.id, { scroll: true });
+  } catch (err) {
+    setMsg("fb-msg", "✗ " + err.message, "err");
+    $("fb-submit").disabled = false;
   }
 };
-async function refreshBugList() {
-  let list;
-  try { list = await api("GET", "/api/bugreports"); } catch (e) { return; }
-  $("bug-count").textContent = String(list.length);
-  $("bug-count").classList.toggle("hidden", !list.length);
-  $("bug-list").replaceChildren(...(list.length ? list.map((b) => el("li", {}, icon("bug"),
-    el("div", { class: "bug-body" }, el("div", { class: "n", text: b.name }),
-      b.summary ? el("div", { class: "d", text: b.summary }) : "",
-      el("div", { class: "t", text: fmtDate(b.created) }))))
-    : [el("li", { class: "hint", text: "Zatím žádná hlášení." })]));
+
+// summary card on the Stav page + sidebar count of open items
+async function refreshFbMini() {
+  let r;
+  try { r = await api("GET", "/api/feedback"); } catch (e) {
+    $("fb-mini").replaceChildren(el("li", { class: "hint", text: "Seznam teď nejde načíst." }));
+    return;
+  }
+  const items = r && Array.isArray(r.items) ? r.items.slice() : [];
+  items.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  const open = items.filter((x) => x.status === "new" || x.status === "in_progress");
+  $("fb-mini-count").textContent = open.length ? `otevřené: ${open.length}` : "";
+  $("fb-mini-count").classList.toggle("hidden", !open.length);
+  $("nav-fb-count").textContent = String(open.length);
+  $("nav-fb-count").classList.toggle("hidden", !open.length);
+  const show = (open.length ? open : items).slice(0, 5);
+  $("fb-mini").replaceChildren(...(show.length ? show.map((it) => el("li", { class: "fb-mini-item", tabindex: "0", role: "link",
+    onclick: () => { location.hash = "#chyby/" + encodeURIComponent(it.id); },
+    onkeydown: (e) => { if (e.key === "Enter") location.hash = "#chyby/" + encodeURIComponent(it.id); } },
+    icon(it.kind === "idea" ? "idea" : "bug"),
+    el("div", { class: "bug-body" }, el("div", { class: "n2", text: it.title || "(bez názvu)" }),
+      el("div", { class: "t" }, fbStatusChip(it.status), ` ${personLabel(it.author)} · ${fmtWhen(it.created_at)}`))))
+    : [el("li", { class: "hint", text: "Zatím žádné chyby ani nápady." })]));
+}
+// another user changed something (if the server announces it over SSE)
+function onFeedbackEvent(ev) {
+  if (!$("view-chyby").classList.contains("hidden")) {
+    refreshFeedback();
+    const fid = ev.feedback_id || ev.item_id || null;
+    if (fbSelectedId && (!fid || fid === fbSelectedId)) loadFeedback(fbSelectedId, { quiet: true });
+  }
+  refreshFbMini();
 }
 
 // ---------------------------------------------------------------- fake scenarios (dev only)
@@ -1561,7 +2112,8 @@ updateNotifyButton();
 updateSoundChip();
 render({});
 connect();
-refreshBugList();
+updateUserChip();
+refreshFbMini();
 loadInfo();
 function route() {
   const h = location.hash.slice(1);
@@ -1571,6 +2123,14 @@ function route() {
     try { id = decodeURIComponent(id); } catch (e) { id = ""; }
     if (!isJobId(id)) { openJob(""); return; }
     if (selectedJobId !== id) openJob(id);
+  } else if (h.startsWith("chyby/")) {
+    let id = h.slice(6);
+    try { id = decodeURIComponent(id); } catch (e) { id = ""; }
+    showView("chyby");
+    openFeedback(isFbId(id) ? id : "");
+  } else if (h === "chyby") {
+    showView("chyby");
+    if (fbSelectedId) openFeedback("");
   } else if (["jobs", "library", "status"].includes(h)) showView(h);
 }
 window.addEventListener("hashchange", route);
@@ -1578,3 +2138,10 @@ route();
 // counts in the sidebar (cheap GETs; the views refresh them again when opened)
 if (!jobsCache.length) refreshJobList();
 if (!library) loadLibrary();
+// first visit: ask who this is (not a login; can be postponed)
+if (!currentUser) setTimeout(() => { if (!currentUser && !document.querySelector("dialog[open]")) openUserDialog(false); }, 300);
+setInterval(() => {
+  if (document.hidden || offline) return;
+  if (!$("view-chyby").classList.contains("hidden")) { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId, { quiet: true }); }
+  else if (!$("view-status").classList.contains("hidden")) refreshFbMini();
+}, 30000);

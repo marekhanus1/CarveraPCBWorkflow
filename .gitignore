@@ -13,3 +13,4 @@ htmlcov/
 carvera_web/logs/
 carvera_web/bugreports/
 carvera_web/run/
+carvera_web/feedback/

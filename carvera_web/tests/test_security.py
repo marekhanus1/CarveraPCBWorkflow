@@ -237,3 +237,56 @@ def test_rename_and_auto_name_create_behind_security(tmp_path, fake):
             assert env.store.get(job["id"])["name"] == "Deska"
 
     run(main())
+
+
+FEEDBACK_POSTS = [
+    ("/api/feedback", {"kind": "idea", "title": "x"}),
+    ("/api/feedback/{id}/vote", {}),
+    ("/api/feedback/{id}/comments", {"text": "x"}),
+    ("/api/feedback/{id}/status", {"status": "done"}),
+]
+
+
+@BOTH
+@pytest.mark.parametrize("path,body", FEEDBACK_POSTS)
+def test_feedback_posts_behind_security(tmp_path, fake, path, body):
+    """Every new board POST: foreign Origin / missing Origin / bad CSRF -> 403, wrong Content-Type -> 415;
+    the X-CW-User identity header passes the middleware and changes nothing about these checks."""
+    from urllib.parse import quote
+
+    user = quote(json.dumps({"name": "Šárka", "team": "Elektro"}, ensure_ascii=False), safe="")
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            item = env.feedback.create("idea", "seed", "", {"name": "A", "team": "B"})
+            p = path.format(id=item["id"])
+            data = json.dumps(body)
+            before = json.dumps(env.feedback.get(item["id"]))
+            for h, status, err in (
+                    (env.headers(**{"X-CW-User": user, "Origin": "http://evil.example"}), 403, "bad_origin"),
+                    ({k: v for k, v in env.headers(**{"X-CW-User": user}).items() if k != "Origin"}, 403,
+                     "missing_origin"),
+                    (env.headers(**{"X-CW-User": user, "X-CSRF-Token": "wrong"}), 403, "bad_csrf"),
+                    (env.headers(**{"X-CW-User": user, "Content-Type": "text/plain"}), 415, "bad_content_type"),
+                    (env.headers(**{"X-CW-User": user, "Host": "evil.example:%d" % env.port}), 403, "bad_host")):
+                r = await env.client.post(p, data=data, headers=h)
+                assert r.status == status and (await r.json())["error"] == err, (p, h)
+            assert env.feedback.list()["counts"]["all"] == 1
+            assert json.dumps(env.feedback.get(item["id"])) == before
+            r = await env.client.post(p, data=data, headers=env.headers(**{"X-CW-User": user}))
+            assert r.status in (200, 201), await r.text()
+
+    run(main())
+
+
+@BOTH
+def test_feedback_gets_and_teams_have_security_headers(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            for path in ("/api/feedback", "/api/teams"):
+                r = await env.client.get(path, headers={"X-CW-User": "%7B%7D"})
+                assert r.status == 200 and r.headers["X-Content-Type-Options"] == "nosniff"
+                r = await env.client.get(path, headers={"Host": "evil.example"})
+                assert r.status == 403
+
+    run(main())

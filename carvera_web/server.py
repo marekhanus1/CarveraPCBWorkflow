@@ -20,8 +20,9 @@ import time
 
 from aiohttp import web
 
-from . import core, logsetup, security
+from . import core, feedback, logsetup, security
 from .bugreport import BugReportStore
+from .feedback import FeedbackError, FeedbackStore
 from .jobs import DEFAULT_JOBS_DIR, JobStore, LibraryService  # noqa: F401  (re-exported)
 from .security import body_kind, same_origin_get
 
@@ -36,6 +37,9 @@ ADAPTER_KEY = web.AppKey("adapter", object)
 JOBS_KEY = web.AppKey("jobs", JobStore)
 STATE_KEY = web.AppKey("state", dict)
 BUGREPORTS_KEY = web.AppKey("bugreports", BugReportStore)
+FEEDBACK_KEY = web.AppKey("feedback", FeedbackStore)
+USER_HEADER = "X-CW-User"
+MAX_FEEDBACK_BODY = 256 * 1024  # bytes of a feedback JSON body (description ≤ 5000 chars + client info)
 
 SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
 
@@ -75,6 +79,18 @@ def handle_errors(fn):
 async def _io(request, fn, *args):
     """Run blocking disk work (copies, hashing, parsing, rmtree, listing) off the event loop."""
     return await asyncio.get_running_loop().run_in_executor(request.app[STATE_KEY]["io_executor"], fn, *args)
+
+
+def request_user(request) -> dict | None:
+    """{"name", "team"} from the X-CW-User header (URL-encoded JSON, no login) or None."""
+    return feedback.parse_user(request.headers.get(USER_HEADER))
+
+
+def _require_user(request) -> dict:
+    user = request_user(request)
+    if user is None:
+        raise FeedbackError("user_required", feedback.USER_REQUIRED, 400)
+    return user
 
 
 async def _body(request) -> dict:
@@ -138,6 +154,7 @@ async def get_info(request):
         "sd_translit": core._TRANSLIT,
         "log_file": _basename(logsetup.current_log_file()),
         "bugreports_dir": _basename(request.app[BUGREPORTS_KEY].root),
+        "feedback_dir": _basename(request.app[FEEDBACK_KEY].root),
     })
 
 
@@ -186,7 +203,8 @@ async def list_jobs(request):
 async def create_job(request):
     body = await _body(request)
     auto = core.validate_bool(body.get("auto_name", False), "auto_name")
-    job = request.app[JOBS_KEY].create(body.get("name"), body.get("type", "pcb"), auto_name=auto)
+    job = request.app[JOBS_KEY].create(body.get("name"), body.get("type", "pcb"), auto_name=auto,
+                                       created_by=request_user(request))
     return _json(job, status=201)
 
 
@@ -390,7 +408,14 @@ async def send_to_carvera(request):
                 raise
             log.exception("upload failed")
             raise core.ActionError("upload_failed", "Odeslání selhalo: %s" % e, 500) from None
-    hub.publish_event("upload_started", job_id=job_id, file=name, remote=entry["remote"])
+    user = request_user(request)
+    try:
+        rec = await _io(request, store.mark_uploaded, job_id, name, user, feedback.now_iso())
+        hub.set_last_upload(rec)
+    except Exception:  # noqa: BLE001 - the upload itself is running; bookkeeping must not fail it
+        log.exception("could not record who uploaded %s", name)
+    hub.publish_event("upload_started", job_id=job_id, file=name, remote=entry["remote"],
+                      by=user)
     res.update(ok=True, file=name, remote=entry["remote"],
                message="Soubor %s se nahrává do Carvery; po dokončení bude vybraný v Controlleru — spusť úlohu tam." % name)
     return _json(res)
@@ -435,24 +460,126 @@ async def set_defaults(request):
 @body_kind("json")
 @handle_errors
 async def create_bugreport(request):
+    """Old „Nahlásit problém“ endpoint (kept for compatibility). With a known user (X-CW-User) the
+    report is also listed on the „Chyby a nápady“ board as a bug item linked to the folder."""
     store: BugReportStore = request.app[BUGREPORTS_KEY]
-    req = store.validate(await _body(request))
+    user = request_user(request)
+    req = store.validate(await _body(request), author=user)
+    item = None
+    if user is not None:
+        title = next((ln.strip() for ln in req["description"].splitlines() if ln.strip()), "")
+        title = feedback.clean_line(title)[: feedback.MAX_TITLE] or "Hlášení problému"
+        try:
+            item = await _io(request, functools.partial(
+                request.app[FEEDBACK_KEY].create, "bug", title, req["description"][: feedback.MAX_DESCRIPTION], user))
+            req["feedback_id"] = item["id"]
+        except Exception:  # noqa: BLE001 - the diagnostic report matters more than the board item
+            log.exception("could not create a feedback item for the bug report")
+    res = await _run_bugreport(request, req)
+    if item is not None:
+        try:
+            await _io(request, request.app[FEEDBACK_KEY].set_bugreport, item["id"], res["name"])
+        except Exception:  # noqa: BLE001
+            log.exception("could not link bug report %s to feedback %s", res["name"], item["id"])
+    log.info("bug report created: %s", res["name"])
+    return _json({"ok": True, "name": res["name"], "files": res["files"],
+                  "feedback_id": item["id"] if item else None,
+                  "message": "Uloženo do bugreports/%s — řekni Claudovi: ‚oprav bugreport %s‘" % (res["name"], res["name"])},
+                 status=201)
+
+
+async def _run_bugreport(request, req: dict) -> dict:
+    """BugReportStore.create in a worker thread, one at a time (unique names, bounded disk/CPU use)."""
+    store: BugReportStore = request.app[BUGREPORTS_KEY]
     lock: asyncio.Lock = request.app[STATE_KEY]["bugreport_lock"]
-    async with lock:  # one at a time (unique folder names, bounded disk/CPU use)
-        res = await asyncio.get_running_loop().run_in_executor(None, lambda: store.create(
+    async with lock:
+        return await asyncio.get_running_loop().run_in_executor(None, lambda: store.create(
             req, hub=request.app[HUB_KEY], jobs=request.app[JOBS_KEY], adapter=request.app[ADAPTER_KEY],
             user_agent=request.headers.get("User-Agent", ""),
             secret=request.app[security.SECURITY_KEY].csrf_token))
-    log.info("bug report created: %s", res["name"])
-    return _json({"ok": True, "name": res["name"], "files": res["files"],
-                  "message": "Uloženo do bugreports/%s — řekni Claudovi: ‚oprav bugreport %s‘" % (res["name"], res["name"])},
-                 status=201)
 
 
 @handle_errors
 async def list_bugreports(request):
     store: BugReportStore = request.app[BUGREPORTS_KEY]
     return _json(await asyncio.get_running_loop().run_in_executor(None, store.list))
+
+
+# ------------------------------------------------------------------ „Chyby a nápady“ (feedback board)
+async def _feedback_body(request) -> dict:
+    if request.content_length is not None and request.content_length > MAX_FEEDBACK_BODY:
+        raise FeedbackError("too_large", "Požadavek je moc velký.", 413)
+    try:
+        return await _body(request)
+    except FeedbackError:
+        raise
+    except core.ActionError as e:
+        raise FeedbackError(e.code, e.message, e.status) from None
+
+
+async def get_feedback_list(request):
+    fb: FeedbackStore = request.app[FEEDBACK_KEY]
+    q = request.query
+    return _json(await _io(request, functools.partial(fb.list, q.get("kind") or None, q.get("status") or None,
+                                                      request_user(request))))
+
+
+async def get_feedback_item(request):
+    item = await _io(request, request.app[FEEDBACK_KEY].get, request.match_info["item_id"])
+    return _json(feedback.with_voted(item, request_user(request)))
+
+
+@body_kind("json")
+async def create_feedback(request):
+    fb: FeedbackStore = request.app[FEEDBACK_KEY]
+    user = _require_user(request)
+    body = await _feedback_body(request)
+    req = fb.validate_new(body)
+    item = await _io(request, functools.partial(fb.create, req["kind"], req["title"], req["description"], user))
+    log.info("feedback %s created (%s) by %s / %s", item["id"], item["kind"], user["name"], user["team"])
+    if item["kind"] == "bug":
+        try:
+            res = await _run_bugreport(request, request.app[BUGREPORTS_KEY].for_feedback(item, body.get("client")))
+            item = await _io(request, fb.set_bugreport, item["id"], res["name"])
+            log.info("bug report %s attached to feedback %s", res["name"], item["id"])
+        except Exception:  # noqa: BLE001 - the item is saved; diagnostics are best effort
+            log.exception("diagnostic bug report for feedback %s failed", item["id"])
+    return _json(feedback.with_voted(item, user), status=201)
+
+
+@body_kind("json")
+async def vote_feedback(request):
+    user = _require_user(request)
+    await _feedback_body(request)
+    item = await _io(request, request.app[FEEDBACK_KEY].toggle_vote, request.match_info["item_id"], user)
+    return _json(feedback.with_voted(item, user))
+
+
+@body_kind("json")
+async def comment_feedback(request):
+    user = _require_user(request)
+    body = await _feedback_body(request)
+    item = await _io(request, request.app[FEEDBACK_KEY].add_comment, request.match_info["item_id"], user,
+                     body.get("text"))
+    return _json(feedback.with_voted(item, user), status=201)
+
+
+@body_kind("json")
+async def status_feedback(request):
+    user = _require_user(request)
+    body = await _feedback_body(request)
+    item = await _io(request, functools.partial(request.app[FEEDBACK_KEY].set_status, request.match_info["item_id"],
+                                                user, body.get("status"), body.get("note")))
+    return _json(feedback.with_voted(item, user))
+
+
+@handle_errors
+async def get_teams(request):
+    def collect():
+        teams = request.app[FEEDBACK_KEY].teams() + request.app[JOBS_KEY].teams()
+        return feedback.dedupe_teams(teams)
+
+    return _json({"teams": await _io(request, collect)})
 
 
 # ------------------------------------------------------------------ fake mode
@@ -466,8 +593,9 @@ async def post_fake_scenario(request):
 # ------------------------------------------------------------------ app
 def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
                security_cfg: security.SecurityConfig | None = None,
-               bugreports: BugReportStore | None = None) -> web.Application:
-    """`security_cfg` defaults to localhost-only (127.0.0.1:8765); `bugreports` to carvera_web/bugreports."""
+               bugreports: BugReportStore | None = None, feedback_store: FeedbackStore | None = None) -> web.Application:
+    """`security_cfg` defaults to localhost-only (127.0.0.1:8765); `bugreports` to carvera_web/bugreports;
+    `feedback_store` to carvera_web/feedback."""
     app = web.Application(client_max_size=4 * 1024 * 1024)  # JSON bodies; file uploads are streamed
     security.install(app, security_cfg or security.SecurityConfig.for_bind("127.0.0.1", 8765))
     jobs = jobs or JobStore()
@@ -476,6 +604,11 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     app[ADAPTER_KEY] = adapter
     app[JOBS_KEY] = jobs
     app[BUGREPORTS_KEY] = bugreports or BugReportStore()
+    app[FEEDBACK_KEY] = feedback_store or FeedbackStore()
+    try:
+        hub.set_last_upload(jobs.last_upload())  # "who works on the Carvera" survives a restart
+    except Exception:  # noqa: BLE001
+        log.exception("could not load the last upload record")
     app[STATE_KEY] = {
         "bugreport_lock": asyncio.Lock(),
         "gen_executor": concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="pcbcam"),
@@ -510,6 +643,13 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_put("/api/library/defaults", set_defaults)
     r.add_post("/api/bugreport", create_bugreport)
     r.add_get("/api/bugreports", list_bugreports)
+    r.add_get("/api/feedback", handle_errors(get_feedback_list))
+    r.add_post("/api/feedback", handle_errors(create_feedback))
+    r.add_get("/api/feedback/{item_id}", handle_errors(get_feedback_item))
+    r.add_post("/api/feedback/{item_id}/vote", handle_errors(vote_feedback))
+    r.add_post("/api/feedback/{item_id}/comments", handle_errors(comment_feedback))
+    r.add_post("/api/feedback/{item_id}/status", handle_errors(status_feedback))
+    r.add_get("/api/teams", get_teams)
     if hasattr(adapter, "set_scenario"):
         r.add_post("/api/fake/scenario", post_fake_scenario)
     r.add_static("/static/", STATIC_DIR)

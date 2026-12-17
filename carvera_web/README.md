@@ -65,8 +65,9 @@ v prohlížeči otevři http://localhost:8765 a klikni na **Povolit notifikace**
 **Zastavení:** zavři okno Controlleru (nebo Ctrl+C / SIGTERM). Web server skončí s ním.
 
 Další volby: `--log-dir` (výchozí `carvera_web/logs/`), `--bugreports` (výchozí `carvera_web/bugreports/`),
-`--pid-file` (výchozí `carvera_web/run/launcher.pid`); místo `--log-dir` / `--pid-file` lze použít proměnné
-`CARVERA_WEB_LOG_DIR` / `CARVERA_WEB_PID_FILE`. Druhá instance se stejným PID souborem se odmítne
+`--feedback` (výchozí `carvera_web/feedback/`), `--pid-file` (výchozí `carvera_web/run/launcher.pid`); místo
+`--log-dir` / `--feedback` / `--pid-file` lze použít proměnné `CARVERA_WEB_LOG_DIR` / `CARVERA_WEB_FEEDBACK_DIR` /
+`CARVERA_WEB_PID_FILE` (i v `deploy/carvera-web.conf`). Druhá instance se stejným PID souborem se odmítne
 spustit (exit 3). Při ukončení launcher uklidí svůj dočasný adresář.
 
 **Automatický start po přihlášení, bezpečný restart a stop:** viz [`deploy/README.md`](../deploy/README.md)
@@ -85,12 +86,45 @@ z asyncio smyčky webu i hlavního vlákna. Fake server píše do stejného soub
 tail -f carvera_web/logs/carvera_web.log
 ```
 
-## Nahlásit problém (bug report)
+## Uživatelé (jméno + nepovinný tým)
 
-Tlačítko **Nahlásit problém** v hlavičce: popis (povinný), volitelně související job a „přiložit
-vstupy/výstupy jobu“. Vznikne složka `carvera_web/bugreports/<RRRRMMDD-HHMMSS>-<slug>/` (v `.gitignore`):
+Hub nemá přihlášení. Stránka se při prvním otevření zeptá na jméno a nepovinně tým (uloží si je v prohlížeči) a posílá
+je s každým požadavkem v hlavičce `X-CW-User: encodeURIComponent(JSON.stringify({"name", "team"}))`.
+Server (`server.request_user`) hodnotu dekóduje, odstraní řídicí znaky, sloučí mezery; jméno 1–40 znaků (povinné),
+tým nepovinný – chybějící / prázdný se uloží jako `""` (klíč zůstává, vždy řetězec), jinak 1–40 znaků; neplatná
+hodnota = jako by hlavička chyběla. Stránka u uživatele bez týmu ukazuje jen jméno. Použití:
 
-- `report.md` – popis, čas, verze (git commit + necommitnuté změny, Controller, **firmware stroje**
+- job dostane `created_by` (`{"name", "team"}` nebo `null`), po přijetí přenosu na SD `uploaded_by` + `uploaded_at`
+  (ISO 8601 UTC) a záznam v historii odeslání `by`,
+- poslední odeslání na SD se pamatuje v `<jobs>/last_upload.json` (přežije restart) a je ve stavu jako
+  `last_upload`; `operator` = kdo „právě pracuje na Carveře“ = odesílatel, dokud je v Controlleru vybraný
+  jeho soubor (porovnává se jméno souboru),
+- akce na nástěnce „Chyby a nápady“ jméno vyžadují (jinak 400, `code: "user_required"`, „Nejdřív vyplň své jméno.“).
+
+Je to jen identifikace pro přehled, ne zabezpečení – kdokoli může napsat libovolné jméno.
+
+## Chyby a nápady (`feedback.py`)
+
+Nástěnka chyb a nápadů pro všechny uživatele hubu. Položka = `carvera_web/feedback/<id>.json` (v `.gitignore`;
+`--feedback DIR` / `CARVERA_WEB_FEEDBACK_DIR`), `id` = `RRRRMMDD-HHMMSS-xxxx`, zápis atomicky (tmp + rename).
+Pole: `id`, `kind` (`bug` | `idea`), `title` (1–120), `description` (0–5000), `author` `{name, team}`,
+`created_at` (ISO UTC `…Z`), `status` (`new` | `in_progress` | `done` | `rejected`), `status_history`
+`[{status, by, at, note}]`, `votes` `[{name, team}]` (+1, identita = jméno + tým (i prázdný) bez ohledu na velikost písmen),
+`comments` `[{id, author, text, at}]` (max. 200), `bugreport` (jméno složky v `bugreports/` nebo `null`).
+Max. 2000 položek. Stav může měnit kdokoli, historie zaznamená kdo a kdy. `FeedbackStore` je jediné místo,
+které zná uložení na disk (připraveno na pozdější přesun jinam).
+
+U typu `bug` server automaticky spustí sběr diagnostiky níže (v pracovním vlákně) a jméno složky uloží do
+`bugreport`; `report.md` obsahuje autora a id položky. Selhání diagnostiky položku nezruší (`bugreport: null`,
+chyba v logu).
+
+## Diagnostický bug report (`bugreport.py`)
+
+Vzniká automaticky ke každé chybě z nástěnky (a přes starý endpoint `POST /api/bugreport` – popis povinný,
+volitelně související job a „přiložit vstupy/výstupy jobu“; se známým uživatelem založí i položku na nástěnce).
+Vznikne složka `carvera_web/bugreports/<RRRRMMDD-HHMMSS>-<slug>/` (v `.gitignore`):
+
+- `report.md` – kdo nahlásil (jméno, případně tým) a id položky nástěnky, popis, čas, verze (git commit + necommitnuté změny, Controller, **firmware stroje**
   a model z Controlleru – `Makera.fw_version` / `app.model`, jen čtení; pcb2gcode, Python, OS),
   prohlížeč (User-Agent, URL, JS chyby), aktuální snapshot, posledních 20 událostí,
 - `state_history.jsonl` – stav za posledních ~15 min (max. 1 vzorek/s, jen když se něco změnilo;
@@ -216,11 +250,11 @@ přestane odpovídat.
 ```bash
 S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br; cp tool_library.json $S/
 carvera_web/.venv/bin/python -m carvera_web.fake_server --port 8799 --speed 4 --tool-wait 8 \
-  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br
+  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br --feedback $S/fb
 ```
 
-Port 8765 patří produkci. Bez `--jobs/--library/--log-dir/--bugreports` sahá fake server na produkční
-`carvera_web/jobs/`, `tool_library.json`, `carvera_web/logs/` a `carvera_web/bugreports/` – pro testy vždy
+Port 8765 patří produkci. Bez `--jobs/--library/--log-dir/--bugreports/--feedback` sahá fake server na produkční
+`carvera_web/jobs/`, `tool_library.json`, `carvera_web/logs/`, `carvera_web/bugreports/` a `carvera_web/feedback/` – pro testy vždy
 pomocné adresáře. Další volby: `--speed` (násobek rychlosti simulace), `--tool-wait S` (za kolik s
 „uživatel“ potvrdí výměnu nástroje), `--reconnect-after S` (scénáře `disconnect_*`: za kolik s se USB
 spojení vrátí, výchozí 6), `--pid-file` (pak ho umí zastavit i
@@ -259,7 +293,7 @@ hlavičky podle kapitoly Bezpečnost.
 | GET | `/api/events` | SSE: `event: state` (4× za s) a `event: event` (události viz níže) |
 | GET | `/api/events/recent` | posledních 100 událostí (dohrání po výpadku spojení) |
 | GET | `/api/csrf` | `{"token"}` – aktuální CSRF token (stránka otevřená přes restart serveru) |
-| GET | `/api/info` | `fake`, `scenarios`, `controller_version`, `boot`, `pcb2gcode`, `library_path`, `log_file`, `bugreports_dir` (jen základní jména souborů, žádné absolutní cesty), `limits` (`gerber_mb`, `gcode_mb`) |
+| GET | `/api/info` | `fake`, `scenarios`, `controller_version`, `boot`, `pcb2gcode`, `library_path`, `log_file`, `bugreports_dir`, `feedback_dir` (jen základní jména souborů, žádné absolutní cesty), `limits` (`gerber_mb`, `gcode_mb`) |
 | GET / POST | `/api/jobs` | seznam jobů (poškozené se stavem `corrupt`) / nový job `{"name", "type": "pcb"\|"gcode"}` |
 | GET / DELETE | `/api/jobs/{id}` | detail (meta; poškozený job → 500 `job_corrupt`) / smazání (i poškozeného) |
 | POST | `/api/jobs/{id}/rename` | `{"name"}` |
@@ -271,9 +305,20 @@ hlavičky podle kapitoly Bezpečnost.
 | GET | `/api/library` | knihovna nástrojů |
 | POST / PUT / DELETE | `/api/library/tools[/{id}]` | přidat / upravit / smazat nástroj |
 | PUT | `/api/library/defaults` | `{role: id}` |
-| POST | `/api/bugreport` | `{"description", "job_id"?, "attach_job"?, "client"?}` → 201 `{"name", "files", "message"}` |
+| POST | `/api/bugreport` | `{"description", "job_id"?, "attach_job"?, "client"?}` → 201 `{"name", "files", "message", "feedback_id"}` (`feedback_id` jen se známým uživatelem, jinak `null`) |
 | GET | `/api/bugreports` | seznam hlášení (`name`, `created`, `summary` = 1. řádek popisu, `job_id`) |
+| GET | `/api/feedback?kind=bug\|idea&status=…` | `{"items": [souhrn], "counts": {"all", "bug", "idea"}}`; souhrn: `id`, `kind`, `title`, `description_excerpt` (≤ 200), `author`, `created_at`, `status`, `votes` (počet), `voted`, `comments` (počet), `bugreport` (bool); nejnovější první; `counts` respektují filtr stavu, ne typu |
+| GET | `/api/feedback/{id}` | celá položka + `voted`; 404 `{"error": "Položka neexistuje."}` |
+| POST | `/api/feedback` | `{"kind", "title", "description"?, "client"?}` → 201 položka (u `bug` s diagnostikou) |
+| POST | `/api/feedback/{id}/vote` | přepne +1 uživatele → položka |
+| POST | `/api/feedback/{id}/comments` | `{"text"}` (1–2000) → 201 položka |
+| POST | `/api/feedback/{id}/status` | `{"status", "note"?}` (≤ 500) → položka |
+| GET | `/api/teams` | `{"teams": [...]}` – neprázdné týmy z nástěnky a jobů (bez ohledu na velikost písmen, max. 50) |
 | POST | `/api/fake/scenario` | jen fake režim, `{"name": "<scénář>"}` |
+
+POST na nástěnku vyžadují platnou hlavičku `X-CW-User` (jinak 400). Chyby nástěnky mají tvar
+`{"ok": false, "error": "<česká zpráva>", "message": "<česká zpráva>", "code": "<kód>"}`.
+Joby (`GET /api/jobs`, `/api/jobs/{id}`) mají navíc `created_by`, `uploaded_by`, `uploaded_at`.
 
 Události (`{type, ts, id, boot, …}`; `id` roste v rámci jednoho procesu, `boot` = ID procesu serveru):
 
@@ -301,7 +346,10 @@ ještě `false`), `file` (po restartu Controlleru může být prázdný), `wpos`
 `Tool`, jinak −1), `target_tool_name`, `auto_ext_out`, `firmware_version`, `model`, `alarm_message`,
 `halt_reason`, `busy`, `controller_loading` (Controller se připojuje / načítá), `popup_open`, `upload`
 (`state`, `file`, `remote`, `message`, `ts`), `upload_in_progress`, `has_atc`, `tool_wait_since` /
-`alarm_since` (serverový čas vstupu do stavu `Tool` / `Alarm`, jinak `null`). Fake server přidává `fake: true`.
+`alarm_since` (serverový čas vstupu do stavu `Tool` / `Alarm`, jinak `null`), `last_upload`
+(`{name, team, job_id, job_name, file, at}` posledního odeslání z webu nebo `null`; `name`/`team` `null`, když
+odesílatel nevyplnil jméno; `team` `""`, když nevyplnil tým), `operator` (`{name, team, job_id, job_name, file}`, když je v Controlleru vybraný
+soubor z `last_upload` a odesílatel je známý, jinak `null`). Fake server přidává `fake: true`.
 
 ## Struktura
 
@@ -313,7 +361,8 @@ ještě `false`), `file` (po restartu Controlleru může být prázdný), `wpos`
 - `jobs.py` – joby na disku, napojení na `pcbcam`, knihovna nástrojů.
 - `security.py` – kontrola Host / Origin / CSRF tokenu / Content-Type.
 - `logsetup.py` – rotující log, crash hooky, PID soubor s `flock` (jedna instance).
-- `bugreport.py` – složky „Nahlásit problém“ (historie stavu z `core.Hub`, log, verze, soubory jobu).
+- `bugreport.py` – diagnostické složky k chybám (historie stavu z `core.Hub`, log, verze, soubory jobu).
+- `feedback.py` – nástěnka „Chyby a nápady“ (`FeedbackStore`, soubor na položku) a parsování `X-CW-User`.
 - `server.py` – aiohttp: API, SSE, statické soubory.
 - `fake_adapter.py`, `fake_server.py` – simulace pro vývoj.
 - `static/` – frontend (HTML/CSS/vanilla JS, bez build kroku).

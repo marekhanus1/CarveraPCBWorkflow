@@ -14,7 +14,11 @@ Normalized snapshot (keys used here):
     tool: int, target_tool: int, target_tool_name: str, progress: {percent, ...},
     alarm_message: str, busy: bool, popup_open: bool, upload_in_progress: bool, ts: float,
     controller_loading: bool (optional)
-The Hub adds: boot (server boot id), tool_wait_since, alarm_since (epoch s or None).
+The Hub adds: boot (server boot id), tool_wait_since, alarm_since (epoch s or None),
+last_upload ({name, team, job_id, job_name, file, at} of the last SD upload from the web, or None) and
+operator (same without `at`, only while a job is running/paused/waiting for a tool change – `playing`
+or the detector's job_active – with that uploaded file and its sender is known, else None) – "who is
+working on the Carvera". After the job ends the page shows only last_upload ("Naposledy nahrál").
 """
 
 from __future__ import annotations
@@ -521,6 +525,18 @@ class EventDetector:
         return events
 
 
+def operator_of(machine_file, last_upload: dict | None, active: bool) -> dict | None:
+    """{"name", "team", "job_id", "job_name", "file"} while a job is active (`active`: running, paused,
+    tool change) and the machine's current file is the one last uploaded from the web by a known user,
+    else None (compares base names). A merely selected file after the job ended is not an operator."""
+    if not active or not last_upload or not last_upload.get("name") or not last_upload.get("file"):
+        return None
+    cur = os.path.basename(str(machine_file or "").replace("\\", "/"))
+    if not cur or cur != os.path.basename(str(last_upload["file"])):
+        return None
+    return {k: last_upload.get(k) for k in ("name", "team", "job_id", "job_name", "file")}
+
+
 # --------------------------------------------------------------------------
 # Hub: latest snapshot + recent events + async subscribers (SSE) + listeners
 # --------------------------------------------------------------------------
@@ -566,6 +582,7 @@ class Hub:
         self._tool_wait_since: float | None = None
         self._alarm_since: float | None = None
         self._prev_state: str | None = None
+        self._last_upload: dict | None = None
         self._closed = False
 
     # --- producer side -------------------------------------------------
@@ -603,7 +620,20 @@ class Hub:
         snap["boot"] = self.boot
         snap["tool_wait_since"] = self._tool_wait_since
         snap["alarm_since"] = self._alarm_since
+        lu = self._last_upload
+        snap["last_upload"] = dict(lu) if lu else None
+        active = bool(snap.get("playing")) or self.detector.job_active
+        snap["operator"] = operator_of(snap.get("file"), lu, active)
         return snap
+
+    def set_last_upload(self, rec: dict | None) -> None:
+        """Record of the last SD upload sent from the web (JobStore.mark_uploaded / last_upload);
+        republishes the current state so the page sees the new operator at once."""
+        with self._lock:
+            self._last_upload = dict(rec) if rec else None
+            snap = self._decorate(self._snap)
+            self._snap = snap
+        self._broadcast({"kind": "state", "data": snap})
 
     def publish(self, snap: dict) -> list[dict]:
         with self._lock:

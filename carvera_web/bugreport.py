@@ -167,7 +167,8 @@ class BugReportStore:
 
     # ---------------------------------------------------------------- create
     @staticmethod
-    def validate(body: dict) -> dict:
+    def validate(body: dict, author: dict | None = None) -> dict:
+        """`author`: {"name", "team"} of the reporting user (X-CW-User header) or None."""
         desc = body.get("description")
         if not isinstance(desc, str) or not desc.strip():
             raise core.ActionError("invalid_description", "Popis problému je povinný.", 400)
@@ -182,7 +183,18 @@ class BugReportStore:
         attach = core.validate_bool(body.get("attach_job", False), "attach_job")
         if attach and not job_id:
             raise core.ActionError("invalid_attach", "Přiložit vstupy/výstupy lze jen s vybraným jobem.", 400)
-        return {"description": desc, "job_id": job_id, "attach_job": attach, "client": clean_client(body.get("client"))}
+        return {"description": desc, "job_id": job_id, "attach_job": attach, "client": clean_client(body.get("client")),
+                "author": author, "feedback_id": None, "title": None}
+
+    @staticmethod
+    def for_feedback(item: dict, client=None) -> dict:
+        """Request for create() from a „Chyby a nápady“ bug item (author, id, title, description)."""
+        desc = item.get("title") or ""
+        if item.get("description"):
+            desc += "\n\n" + item["description"]
+        return {"description": desc[:MAX_DESCRIPTION], "job_id": None, "attach_job": False,
+                "client": clean_client(client), "author": item.get("author"), "feedback_id": item.get("id"),
+                "title": item.get("title")}
 
     def _new_dir_name(self, description: str, now: datetime) -> str:
         base = "%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), slugify(description))
@@ -202,7 +214,7 @@ class BugReportStore:
         if req["job_id"]:
             job_meta = jobs.get(req["job_id"])  # 404 if it does not exist
         self.root.mkdir(parents=True, exist_ok=True)
-        name = self._new_dir_name(req["description"], now)
+        name = self._new_dir_name(req.get("title") or req["description"], now)
         final = self.root / name
         if final.resolve().parent != self.root.resolve():
             raise core.ActionError("invalid_name", "Neplatný název hlášení.", 500)
@@ -243,7 +255,8 @@ class BugReportStore:
             meta = {"name": name, "created": now.timestamp(), "created_iso": now.isoformat(timespec="seconds"),
                     "description": req["description"], "job_id": req["job_id"] or auto_job_id,
                     "job_auto_linked": bool(auto_job_id), "attach_job": req["attach_job"],
-                    "user_agent": user_agent[:500]}
+                    "user_agent": user_agent[:500], "author": req.get("author"),
+                    "feedback_id": req.get("feedback_id")}
             (tmp / "bugreport.json").write_text(redact(json.dumps(meta, ensure_ascii=False, indent=2)), encoding="utf-8")
             if auto_job_id:
                 notes.append("job %s přiřazen automaticky podle souboru vybraného v Controlleru (%s)"
@@ -298,6 +311,14 @@ class BugReportStore:
         L.append("# Bug report %s\n" % name)
         L.append("- **Vytvořeno:** %s" % now.isoformat(timespec="seconds"))
         L.append("- **Režim:** %s" % ("FAKE (simulace, bez Controlleru)" if fake else "Controller (launcher)"))
+        author = req.get("author")
+        if author:
+            team = str(author.get("team") or "").strip()
+            L.append("- **Nahlásil:** %s%s" % (author.get("name"), " (tým %s)" % team if team else ""))
+        else:
+            L.append("- **Nahlásil:** neznámý (uživatel nevyplnil jméno)")
+        if req.get("feedback_id"):
+            L.append("- **Položka „Chyby a nápady“:** `%s` (feedback/%s.json)" % (req["feedback_id"], req["feedback_id"]))
         if job_meta:
             L.append("- **Job:** %s – „%s“ (%s, stav %s)%s" % (
                 job_meta.get("id"), job_meta.get("name"), job_meta.get("type"), job_meta.get("status"),

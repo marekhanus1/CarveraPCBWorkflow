@@ -9,3 +9,5 @@ CARVERA_WEB_HOST=127.0.0.1
 # Co otevře ikona "Carvera HUB" v prohlížeči (výchozí http://localhost:<CARVERA_WEB_PORT>). Připraveno pro
 # budoucí přesun hlavního serveru platformy jinam: pak sem jeho adresu; lokální hub běží dál kvůli stroji.
 #CARVERA_WEB_OPEN_URL=http://localhost:8765
+# Kam se ukládají položky „Chyby a nápady“ (výchozí carvera_web/feedback). Připraveno pro budoucí přesun.
+#CARVERA_WEB_FEEDBACK_DIR=/home/uzivatel/carvera-feedback

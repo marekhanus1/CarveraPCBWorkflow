@@ -44,6 +44,10 @@
   <symbol id="i-fan" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 3 2 1 4l-3 3M14 12c4 0 7 1 7 4 0 2-2 3-4 1l-3-3M12 14c0 4-1 7-4 7-2 0-3-2-1-4l3-3M10 12c-4 0-7-1-7-4 0-2 2-3 4-1l3 3"/></symbol>
   <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
   <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-thumb" viewBox="0 0 24 24"><path d="M7 11v9H4v-9z"/><path d="M7 11l4-8a2.5 2.5 0 0 1 3 3l-1 4h5.5a2 2 0 0 1 2 2.3l-1.2 6.5a2 2 0 0 1-2 1.7H7"/></symbol>
+  <symbol id="i-idea" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
   <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></symbol>
 </svg>
 
@@ -55,6 +59,7 @@
       <button class="tab active" data-view="status" aria-label="Stav"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg><span class="full">Stav</span><span class="short" aria-hidden="true">Stav</span><i class="dot st-off" id="nav-dot" aria-hidden="true"></i></button>
       <button class="tab" data-view="jobs" aria-label="Joby"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="full">Joby</span><span class="short" aria-hidden="true">Joby</span><em class="count hidden" id="nav-jobs-count"></em></button>
       <button class="tab" data-view="library" aria-label="Nástroje"><svg class="i" aria-hidden="true"><use href="#i-tool"/></svg><span class="full">Nástroje</span><span class="short" aria-hidden="true">Nástroje</span><em class="count hidden" id="nav-lib-count"></em></button>
+      <button class="tab" data-view="chyby" aria-label="Chyby a nápady"><svg class="i" aria-hidden="true"><use href="#i-bug"/></svg><span class="full">Chyby a nápady</span><span class="short" aria-hidden="true">Chyby</span><em class="count hidden" id="nav-fb-count"></em></button>
     </nav>
     <div class="side-sep"></div>
     <div class="side-label">Stroj</div>
@@ -81,7 +86,8 @@
       <span id="conn" class="chip off">Odpojeno</span>
       <span id="state" class="chip off">Odpojeno</span>
       <button type="button" class="btn ghost icon-btn js-theme" id="btn-theme-top" aria-label="Vzhled: podle systému" title="Vzhled: podle systému"><svg class="i" aria-hidden="true"><use class="theme-ic" href="#i-auto"/></svg></button>
-      <button type="button" id="btn-bug" class="btn" aria-label="Nahlásit problém"><svg class="i sm" aria-hidden="true"><use href="#i-bug"/></svg><span class="lbl">Nahlásit problém</span></button>
+      <button type="button" id="btn-user" class="btn user-chip" aria-label="Kdo jsi? Nastavit jméno" title="Kdo jsi? Nastavit jméno"><svg class="i sm" aria-hidden="true"><use href="#i-user"/></svg><span class="lbl" id="user-chip-text">Kdo jsi?</span></button>
+      <button type="button" id="btn-bug" class="btn" aria-label="Nahlásit problém" title="Nahlásit chybu – zapíše se do Chyby a nápady"><svg class="i sm" aria-hidden="true"><use href="#i-bug"/></svg><span class="lbl">Nahlásit problém</span></button>
     </header>
 
     <div class="content">
@@ -118,6 +124,7 @@
               <span class="spacer"></span>
               <span class="chip off" id="dev-pill">Odpojeno</span>
             </div>
+            <div class="operator hidden" id="operator" role="status"></div>
             <div class="device-body">
               <div class="ringbox">
                 <svg viewBox="0 0 200 200" aria-hidden="true"><circle class="track" cx="100" cy="100" r="88" stroke-width="14" fill="none"/>
@@ -198,11 +205,14 @@
             <div class="scroll"><ul id="log" class="log" aria-live="off"></ul></div>
           </section>
 
-          <!-- bug reports -->
+          <!-- bugs & ideas (summary) -->
           <section class="card">
-            <div class="card-h"><h2>Nahlášené problémy</h2><span class="spacer"></span><span class="chip plain off hidden" id="bug-count"></span></div>
-            <ul id="bug-list" class="bugs"></ul>
-            <p class="hint mt">Složky v <span class="mono">carvera_web/bugreports/</span>. Oprava: řekni Claudovi „oprav bugreport &lt;název&gt;“.</p>
+            <div class="card-h"><h2>Chyby a nápady</h2><span class="spacer"></span><span class="chip plain off hidden" id="fb-mini-count"></span></div>
+            <ul id="fb-mini" class="bugs"></ul>
+            <div class="btnrow mt">
+              <button type="button" id="btn-fb-mini-add" class="btn sm"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Přidat</button>
+              <a class="btn sm ghost" href="#chyby">Zobrazit vše</a>
+            </div>
           </section>
 
           <!-- fake mode (dev only) -->
@@ -256,6 +266,7 @@
                     <button type="button" id="btn-rename" class="btn ghost icon-btn sm" aria-label="Přejmenovat" title="Přejmenovat"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></button></div>
                   <div class="hint dh-sd" id="job-sd">Soubor na SD: <span class="mono" id="job-sd-name">–</span></div>
                   <div class="hint mono" id="job-id"></div>
+                  <div class="hint dh-who hidden" id="job-who"></div>
                 </div>
                 <span id="job-status" class="chip">–</span>
                 <span class="spacer"></span>
@@ -399,28 +410,127 @@
           </div>
         </div>
       </main>
+
+      <!-- ======================= CHYBY A NÁPADY ======================= -->
+      <main id="view-chyby" class="view hidden">
+        <section class="card fb-intro">
+          <div class="fb-intro-text">
+            <h2>Chyby a nápady</h2>
+            <p class="hint">Něco nefunguje, nebo by se ti něco hodilo? Napiš to sem. U každé položky pak uvidíš, jak to dopadlo.</p>
+          </div>
+          <button type="button" id="btn-fb-add" class="btn primary"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Přidat</button>
+        </section>
+        <div class="fb-layout">
+          <section id="fb-listcard" class="card fb-listcard" aria-label="Seznam chyb a nápadů">
+            <div class="fb-filters">
+              <div class="seg fb-kinds" role="group" aria-label="Typ položek">
+                <button type="button" class="on" data-fbkind="all" aria-pressed="true">Vše <em id="fb-count-all"></em></button>
+                <button type="button" data-fbkind="bug" aria-pressed="false">Chyby <em id="fb-count-bug"></em></button>
+                <button type="button" data-fbkind="idea" aria-pressed="false">Nápady <em id="fb-count-idea"></em></button>
+              </div>
+              <label class="fb-status-filter"><span class="vh">Filtr stavu</span>
+                <select id="fb-status" aria-label="Filtr stavu">
+                  <option value="">Všechny stavy</option>
+                  <option value="new">Nové</option>
+                  <option value="in_progress">Rozpracované</option>
+                  <option value="done">Vyřešené</option>
+                  <option value="rejected">Zamítnuté</option>
+                </select></label>
+            </div>
+            <ul id="fb-list" class="fb-list"></ul>
+          </section>
+
+          <section id="fb-detail" class="card fb-detail" aria-label="Detail položky">
+            <button type="button" id="fb-back" class="btn ghost sm fb-back">← Zpět na seznam</button>
+            <div id="fb-empty" class="empty"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg><span id="fb-empty-text">Vyber položku ze seznamu.</span></div>
+            <div id="fb-body" class="hidden">
+              <div class="fb-badges" id="fb-d-badges"></div>
+              <h2 class="fb-d-title" id="fb-d-title"></h2>
+              <div class="hint" id="fb-d-meta"></div>
+              <div class="fb-desc" id="fb-d-desc"></div>
+              <div class="fb-note hidden" id="fb-d-diag"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>K chybě jsou přiložená diagnostická data (log, stav stroje).</span></div>
+              <div class="fb-vote-row">
+                <button type="button" id="fb-d-vote" class="btn sm fb-vote" aria-pressed="false"><svg class="i sm" aria-hidden="true"><use href="#i-thumb"/></svg><span>+1</span><b id="fb-d-votes">0</b></button>
+                <span class="hint" id="fb-d-voters"></span>
+              </div>
+              <div id="fb-d-msg" class="msg" role="status"></div>
+
+              <div class="section">
+                <h4>Historie stavu</h4>
+                <ul id="fb-d-history" class="log"></ul>
+                <form id="fb-status-form" class="fb-status-form" novalidate>
+                  <label class="f">Změnit stav
+                    <select id="fb-d-status">
+                      <option value="new">nové</option>
+                      <option value="in_progress">rozpracováno</option>
+                      <option value="done">vyřešeno</option>
+                      <option value="rejected">zamítnuto</option>
+                    </select></label>
+                  <label class="f">Poznámka (nepovinné)
+                    <input id="fb-d-note" type="text" maxlength="500" autocomplete="off" placeholder="např. opraveno v nové verzi"></label>
+                  <button type="submit" id="fb-status-save" class="btn sm">Uložit stav</button>
+                </form>
+                <div id="fb-status-msg" class="msg" role="status"></div>
+              </div>
+
+              <div class="section">
+                <h4>Komentáře <span class="hint" id="fb-d-ccount"></span></h4>
+                <ul id="fb-d-comments" class="fb-comments"></ul>
+                <form id="fb-comment-form" class="fb-comment-form" novalidate>
+                  <label class="f"><span class="vh">Nový komentář</span>
+                    <textarea id="fb-d-comment" rows="3" maxlength="2000" placeholder="Napiš komentář…"></textarea></label>
+                  <div class="btnrow"><button type="submit" id="fb-comment-save" class="btn primary sm"><svg class="i sm" aria-hidden="true"><use href="#i-send"/></svg>Přidat komentář</button></div>
+                </form>
+                <div id="fb-comment-msg" class="msg" role="status"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
     </div>
   </div>
 </div>
 
-<!-- ============================ Nahlásit problém ============================ -->
-<dialog id="bug-dialog" class="dialog" aria-labelledby="bug-title">
-  <form id="bug-form" method="dialog" class="bug-form">
-    <div class="dlg-h"><svg class="i accent" aria-hidden="true"><use href="#i-bug"/></svg><h2 id="bug-title">Nahlásit problém</h2><span class="spacer"></span><button type="button" id="bug-close" class="btn ghost icon-btn sm" aria-label="Zavřít"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+<!-- ============================ Chyby a nápady: nová položka ============================ -->
+<dialog id="fb-dialog" class="dialog" aria-labelledby="fb-title">
+  <form id="fb-form" method="dialog" class="bug-form" novalidate>
+    <div class="dlg-h"><svg class="i accent" aria-hidden="true"><use id="fb-ic" href="#i-bug"/></svg><h2 id="fb-title">Nahlásit chybu</h2><span class="spacer"></span><button type="button" id="fb-close" class="btn ghost icon-btn sm" aria-label="Zavřít"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="dlg-b">
-      <div class="hint">Uloží popis, stav stroje za posledních ~15 min, události, sériovou linku, log a chyby z prohlížeče
-        do složky <span class="mono">carvera_web/bugreports/</span>. Nic se nikam neodesílá.</div>
-      <label class="f">Co se stalo? (povinné)
-        <textarea id="bug-desc" rows="6" maxlength="20000" required
-          placeholder="Co jsem dělal, co jsem čekal a co se stalo místo toho…"></textarea></label>
-      <label class="f">Související job
-        <select id="bug-job"><option value="">— žádný —</option></select></label>
-      <label class="check"><input type="checkbox" id="bug-attach"><span>přiložit vstupy/výstupy jobu<small>soubory &gt; 20 MB se vynechají</small></span></label>
-      <div id="bug-msg" class="msg bug-msg" role="status"></div>
+      <div class="seg fb-kind" role="radiogroup" aria-label="Typ položky">
+        <button type="button" role="radio" data-newkind="bug" class="on" aria-checked="true"><svg class="i sm" aria-hidden="true"><use href="#i-bug"/></svg>Chyba</button>
+        <button type="button" role="radio" data-newkind="idea" aria-checked="false"><svg class="i sm" aria-hidden="true"><use href="#i-idea"/></svg>Nápad</button>
+      </div>
+      <label class="f">Název (povinné)
+        <input id="fb-name" type="text" maxlength="120" required autocomplete="off"></label>
+      <label class="f">Popis
+        <textarea id="fb-desc" rows="7" maxlength="5000"></textarea></label>
+      <div id="fb-diag" class="fb-note"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>K chybě se automaticky přiloží diagnostika: stav stroje a události za posledních ~15 min, log a chyby z prohlížeče. Nic se neodesílá mimo tento hub.</span></div>
+      <div class="hint" id="fb-as"></div>
+      <div id="fb-msg" class="msg bug-msg" role="status"></div>
     </div>
     <div class="dlg-f">
-      <button type="button" id="bug-cancel" class="btn">Zavřít</button>
-      <button type="submit" id="bug-submit" class="btn primary" value="save">Uložit hlášení</button>
+      <button type="button" id="fb-cancel" class="btn">Zrušit</button>
+      <button type="submit" id="fb-submit" class="btn primary">Odeslat</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ============================ Kdo jsi? ============================ -->
+<dialog id="user-dialog" class="dialog dialog-sm" aria-labelledby="user-title" aria-describedby="user-desc">
+  <form id="user-form" method="dialog" novalidate>
+    <div class="dlg-h"><svg class="i accent" aria-hidden="true"><use href="#i-user"/></svg><h2 id="user-title">Kdo jsi?</h2><span class="spacer"></span><button type="button" id="user-close" class="btn ghost icon-btn sm" aria-label="Zavřít"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-b">
+      <p class="hint" id="user-desc">Nejde o přihlášení – jméno (a nepovinně tým) jen ukážou ostatním, kdo nahlásil chybu, vytvořil job nebo právě pracuje na Carveře. Uloží se jen v tomto prohlížeči.</p>
+      <label class="f">Jméno
+        <input id="user-name" type="text" maxlength="40" required autocomplete="name" enterkeyhint="next"></label>
+      <label class="f">Tým (nepovinné)
+        <input id="user-team" type="text" maxlength="40" autocomplete="off" list="team-list" enterkeyhint="done"></label>
+      <datalist id="team-list"></datalist>
+      <div id="user-msg" class="msg" role="status"></div>
+    </div>
+    <div class="dlg-f">
+      <button type="button" id="user-cancel" class="btn">Později</button>
+      <button type="submit" id="user-save" class="btn primary">Uložit</button>
     </div>
   </form>
 </dialog>

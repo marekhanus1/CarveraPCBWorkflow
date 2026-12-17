@@ -339,12 +339,14 @@ def test_l7_shutdown_with_open_sse_is_fast(tmp_path):
     lib = tmp_path / "lib.json"
     shutil.copyfile(DATA.parents[1] / "tool_library.json", lib)
     from carvera_web import security
+    from carvera_web.feedback import FeedbackStore
 
     from .helpers import StubAdapter
 
     app = server.create_app(hub, StubAdapter(), jobs=JobStore(str(tmp_path / "jobs"), LibraryService(str(lib))),
                             security_cfg=security.SecurityConfig.for_bind("127.0.0.1", port),
-                            bugreports=BugReportStore(str(tmp_path / "br"), log_file_fn=lambda: None))
+                            bugreports=BugReportStore(str(tmp_path / "br"), log_file_fn=lambda: None),
+                            feedback_store=FeedbackStore(str(tmp_path / "fb")))
     srv = server.WebServerThread(app, "127.0.0.1", port).start()
     got = threading.Event()
 

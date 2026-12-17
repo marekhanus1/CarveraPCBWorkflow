@@ -70,6 +70,7 @@ WEB_DEFAULT_OPTIONS = {"m118_tool_messages": True, "auto_ext_out": False}
 MAX_LOG_CHARS = 20000
 STAGING_DIR = ".staging"
 STAGING_MAX_AGE = 6 * 3600  # s; a staged file older than this cannot still be in an upload
+LAST_UPLOAD_FILE = "last_upload.json"  # <jobs_root>/last_upload.json: who sent the last file to the SD card
 
 
 def new_job_id(now: datetime | None = None) -> str:
@@ -319,9 +320,21 @@ def _validate_meta(meta, job_id: str) -> dict:
     meta.setdefault("drill_sizes", None)
     meta["name_auto"] = meta.get("name_auto") is True
     meta.setdefault("gcode_tools", None)
+    for k in ("created_by", "uploaded_by"):  # {"name", "team"} of the hub user (X-CW-User) or None
+        meta[k] = _user_or_none(meta.get(k))
+    if not isinstance(meta.get("uploaded_at"), str):
+        meta["uploaded_at"] = None
     if isinstance(meta.get("created"), bool) or not isinstance(meta.get("created"), (int, float)):
         meta["created"] = 0
     return meta
+
+
+def _user_or_none(user) -> dict | None:
+    """{"name", "team"} (team "" when not given) or None; the name is required."""
+    if isinstance(user, dict) and isinstance(user.get("name"), str) and user["name"] \
+            and isinstance(user.get("team") or "", str):
+        return {"name": user["name"], "team": user.get("team") or ""}
+    return None
 
 
 class JobStore:
@@ -490,9 +503,11 @@ class JobStore:
                 except OSError:
                     continue
                 out.append({"id": d.name, "name": d.name, "type": None, "status": "corrupt", "created": mtime,
-                            "updated": mtime, "uploads": 0, "last_upload": None, "error": e.message})
+                            "updated": mtime, "uploads": 0, "last_upload": None, "error": e.message,
+                            "created_by": None, "uploaded_by": None, "uploaded_at": None})
                 continue
-            out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated")}
+            out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated",
+                                              "created_by", "uploaded_by", "uploaded_at")}
                        | {"uploads": len(m.get("uploads", [])),
                           "last_upload": (m.get("uploads") or [{}])[-1].get("remote")})
         out.sort(key=lambda j: (j.get("created") or 0, j["id"]), reverse=True)
@@ -509,10 +524,10 @@ class JobStore:
         return self._upload_index.get(os.path.basename(str(fname or "")))
 
     # ---- create / rename / delete ---------------------------------------------------
-    def create(self, name, job_type: str, auto_name: bool = False) -> dict:
+    def create(self, name, job_type: str, auto_name: bool = False, created_by: dict | None = None) -> dict:
         """`auto_name`: the name is only a placeholder (the user typed none) – the first uploaded
         input renames the job to the project name derived from its file name (suggest_job_name)
-        until the user confirms / renames it."""
+        until the user confirms / renames it. `created_by`: {"name", "team"} of the hub user or None."""
         name = core.sanitize_job_name(name)
         if job_type not in JOB_TYPES:
             raise core.ActionError("invalid_type", "Typ jobu: pcb | gcode", 400)
@@ -533,6 +548,7 @@ class JobStore:
                 "id": job_id, "name": name, "type": job_type, "status": "draft", "created": now,
                 "inputs": {}, "drill_sizes": None, "selection": None, "result": None, "error": None,
                 "gcode_tools": None, "uploads": [], "name_auto": bool(auto_name),
+                "created_by": _user_or_none(created_by), "uploaded_by": None, "uploaded_at": None,
             }
             self._write(meta)
             return self._public(meta)
@@ -917,6 +933,57 @@ class JobStore:
             except BaseException:
                 self._live_uploads.pop(fname, None)
                 raise
+
+    def mark_uploaded(self, job_id: str, file: str, user: dict | None, at: str) -> dict:
+        """The Controller accepted the SD upload of `file`: remember who sent it (job meta
+        `uploaded_by` / `uploaded_at` + <jobs_root>/last_upload.json, survives a restart).
+        Returns the last-upload record {"name", "team", "job_id", "job_name", "file", "at"}."""
+        user = _user_or_none(user)
+        with self._lock:
+            meta = self._read(job_id)
+            meta["uploaded_by"] = user
+            meta["uploaded_at"] = at
+            for u in reversed(meta.get("uploads", [])):
+                if u.get("file") == file:
+                    u["by"] = user
+                    break
+            self._write(meta)
+            rec = {"name": user["name"] if user else None, "team": user["team"] if user else None,
+                   "job_id": job_id, "job_name": meta.get("name"), "file": file, "at": at}
+            _atomic_write_json(self.root / LAST_UPLOAD_FILE, rec)
+            return rec
+
+    def last_upload(self) -> dict | None:
+        """Persisted record of the last SD upload (see mark_uploaded) or None."""
+        try:
+            rec = json.loads((self.root / LAST_UPLOAD_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(rec, dict) or not isinstance(rec.get("file"), str) or not rec["file"]:
+            return None
+        out = {k: rec.get(k) if isinstance(rec.get(k), str) else None
+               for k in ("name", "team", "job_id", "job_name", "file", "at")}
+        if not out["name"]:
+            out["name"] = out["team"] = None
+        elif out["team"] is None:
+            out["team"] = ""
+        return out
+
+    def teams(self) -> list[str]:
+        """Teams of everyone who created or sent a job (for the team suggestions)."""
+        out = []
+        for d in self._job_dirs():
+            try:
+                meta = self._read(d.name)
+            except core.ActionError:
+                continue
+            for k in ("created_by", "uploaded_by"):
+                if meta.get(k) and meta[k].get("team"):
+                    out.append(meta[k]["team"])
+        lu = self.last_upload()
+        if lu and lu.get("team"):
+            out.append(lu["team"])
+        return out
 
     def drop_upload(self, job_id: str, file: str) -> None:
         """Remove a history entry of an upload the Controller refused (nothing was sent) and its

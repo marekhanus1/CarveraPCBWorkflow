@@ -19,9 +19,11 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 - `main.py` – desktopové PyQt6 GUI nad `pcbcam` (sdílí `tool_library.json`).
 - `carvera_web/` – **webový HUB** běžící *uvnitř procesu* Carvera Controller Community **2.3.0**
   (`launcher.py` spustí Controller + aiohttp server ve vlákně). Sledování stavu (jen čtení),
-  notifikace, joby (PCB přes `pcbcam` / obecný G-code), knihovna nástrojů, bugreporty.
+  notifikace, joby (PCB přes `pcbcam` / obecný G-code), knihovna nástrojů, nástěnka „Chyby a nápady“
+  (`feedback.py`, chyby automaticky s diagnostickým bugreportem). Identifikace uživatele bez přihlášení:
+  hlavička `X-CW-User` (jméno + nepovinný tým) → `created_by`/`uploaded_by` u jobů, `operator`/`last_upload` ve stavu.
   Jediná akce se strojem = nahrání souboru na SD (`/sd/gcodes`) přes Controller.
-  Soubory: `adapter.py`, `core.py`, `server.py`, `security.py`, `jobs.py`, `bugreport.py`,
+  Soubory: `adapter.py`, `core.py`, `server.py`, `security.py`, `jobs.py`, `bugreport.py`, `feedback.py`,
   `logsetup.py`, `fake_adapter.py`, `fake_server.py`, `static/` (vanilla JS, bez build kroku).
 - `deploy/` – systemd `--user` jednotka / XDG autostart, bezpečné `start/stop/restart` skripty.
 - `hardware/ext_relay/` – KiCad projekt relé pro výstup Ext Out (odsávání); KiCad úkoly → skilly z globálního CLAUDE.md.
@@ -51,7 +53,7 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 - `carvera_web.launcher` ani `python -m carveracontroller` **nespouštět s běžnou konfigurací** (`~/.kivy`):
   Controller se sám připojí k poslednímu spojení = ke skutečné Carveře. Pro testy vždy
   `KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome` (auto-reconnect vypnutý),
-  jiný port (8766), vlastní `--jobs/--log-dir/--bugreports/--pid-file`. Na `~/.kivy` nesahat.
+  jiný port (8766), vlastní `--jobs/--log-dir/--bugreports/--feedback/--pid-file`. Na `~/.kivy` nesahat.
 - **Nerestartovat produkční web, když stroj pracuje.** Jen přes `deploy/carvera-web-restart.sh`
   (odmítne při úloze, stavu Tool, přenosu, generování). **`--force` nikdy bez výslovného souhlasu uživatele.**
   Pozor: `restart.sh`/`start.sh` launcher spustí, i když neběží → Controller se připojí ke stroji.
@@ -64,7 +66,7 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 # venvy: .venv = pcbcam + GUI (PyQt6, pytest); carvera_web/.venv = web (Controller 2.3.0, aiohttp, pytest)
 .venv/bin/python -m pytest tests -q                         # pcbcam + GUI (168 testů)
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (350 testů, bez GUI a stroje)
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (436 testů, bez GUI a stroje)
 .venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front --outline --drill [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]; --back = chyba
 .venv/bin/python main.py                                    # PyQt GUI
 ```
@@ -74,9 +76,9 @@ KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
 **Fake režim** (bez Controlleru i stroje, bezpečný; „Fake scénáře“ na záložce Stav nebo `POST /api/fake/scenario`):
 
 ```bash
-S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br; cp tool_library.json $S/
+S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br $S/fb; cp tool_library.json $S/
 carvera_web/.venv/bin/python -m carvera_web.fake_server --port 8799 --speed 4 --tool-wait 8 \
-  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br
+  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br --feedback $S/fb
 ```
 
 Bez `--jobs/--library/...` sahá fake server na produkční `carvera_web/jobs/` a `tool_library.json`.
@@ -102,9 +104,14 @@ journalctl --user -u carvera-web -f
 
 ## Workflow oprav
 
-Bugreport z tlačítka **Nahlásit problém** → `carvera_web/bugreports/<RRRRMMDD-HHMMSS>-<slug>/`
-(v `.gitignore`). Na „oprav bugreport X“ číst v tomto pořadí:
-- `report.md` – popis, verze (git commit + dirty, Controller, firmware, model, pcb2gcode), snapshot, 20 událostí,
+Uživatelé hlásí chyby a nápady na záložce **Chyby a nápady** → položka `carvera_web/feedback/<id>.json`
+(`id` = `RRRRMMDD-HHMMSS-xxxx`; autor jméno + nepovinný tým, stav, hlasy, komentáře). U typu `bug` se automaticky
+vytvoří diagnostický bugreport `carvera_web/bugreports/<RRRRMMDD-HHMMSS>-<slug>/` a jeho jméno je v poli
+`bugreport` položky (starý endpoint `POST /api/bugreport` funguje dál; se známým uživatelem založí i položku).
+Obě složky jsou v `.gitignore`. Na „oprav bugreport X“ / „oprav chybu <id>“ nejdřív `feedback/<id>.json`
+(název, popis, komentáře), pak ve složce bugreportu číst v tomto pořadí:
+- `report.md` – kdo nahlásil (jméno, případně tým), id položky, popis, verze (git commit + dirty, Controller, firmware,
+  model, pcb2gcode), snapshot, 20 událostí,
 - `events.jsonl` (~15 min událostí), `state_history.jsonl` (1. řádek celý snapshot, dál jen změny, ≤ 1/s),
 - `serial_tail.log` (2000 řádků sériové linky), `carvera_web.log` (~2000 řádků), `client.json` (JS chyby,
   User-Agent), volitelně `job/` (`meta.json`, `input/`, `out/`).
@@ -147,5 +154,5 @@ Postup:
   `main` a `feature/web-hub`.
 - Práce probíhá na větvích typu `feature/web-hub`; `main` (= `origin/main`, 80b6b55 „WIP: stav před migrací
   na nový notebook“) je upstream (`ee6df18`) + jeden WIP commit (dřív 114b901, ten už v žádné větvi není).
-- Commit i push jen na výslovný pokyn uživatele. Necommitovat `carvera_web/jobs/`, `logs/`, `bugreports/`,
+- Commit i push jen na výslovný pokyn uživatele. Necommitovat `carvera_web/jobs/`, `logs/`, `bugreports/`, `feedback/`,
   `run/`, `deploy/carvera-web.conf`, venvy.
