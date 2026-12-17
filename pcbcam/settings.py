@@ -65,7 +65,7 @@ FORBIDDEN_KEYS = {
     "preamble", "preamble-text", "postamble", "pre-milling-gcode", "post-milling-gcode", "nom6",
     "software", "onedrill", "milldrill", "drill-front", "cut-front", "svg", "g64", "no-export",
     "al-front", "al-back", "al-x", "al-y", "al-probefeed", "al-probe-on", "al-probe-off",
-    "al-probecode", "al-probevar", "al-setzzero",
+    "al-probecode", "al-probevar", "al-setzzero", "zero-start",
 }
 
 
@@ -155,7 +155,6 @@ SETTING_VALIDATORS = {
     "min-milldrill-hole-diameter": _min_milldrill,
     "x-offset": _range(),
     "y-offset": _range(),
-    "zero-start": _flag,
     "mirror-absolute": _flag,
     "ignore-warnings": _flag,
     "single-thread": _flag,
@@ -198,6 +197,9 @@ def validate_setting(key: str, value):
         if ok:
             return FIXED_KEYS[key]
         raise ValueError(f"Nastavení {key!r} musí zůstat {FIXED_KEYS[key]} (na tom závisí G-code pro Carveru)")
+    if key == "zero-start":
+        raise ValueError("Nastavení 'zero-start' není povolené: počátek X0 Y0 nastavuje pcbcam sám (levý dolní "
+                         "roh obrysu, stejný posun pro všechny vrstvy); x-offset / y-offset se k němu přičtou")
     if key in FORBIDDEN_KEYS:
         raise ValueError(f"Nastavení {key!r} není povolené (vložilo by cizí G-code, odstranilo výměny "
                          f"nástrojů nebo rozbilo přiřazení vrtáků)")

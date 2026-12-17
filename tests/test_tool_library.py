@@ -233,3 +233,20 @@ def test_l7_find_tolerates_inch_rounding():
     assert lib.find("drill", 1.001).id == "drill-1.0"  # 0.0394" = 1.0008 mm
     assert lib.find("drill", 0.8001).id == "drill-0.8"
     assert lib.find("drill", 1.05) is None
+
+
+def test_wear_limit_optional_round_trip(tmp_path):
+    lib = ToolLibrary.default()
+    data = lib.to_dict()
+    assert all("wear_limit_m" not in t for t in data["tools"])  # old files stay unchanged
+    data["tools"][0]["wear_limit_m"] = 25
+    path = tmp_path / "lib.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    loaded = ToolLibrary.load(path)
+    assert loaded.tools[0].wear_limit_m == 25
+    assert loaded.to_dict()["tools"][0]["wear_limit_m"] == 25
+    for bad in (0, -1, "x", 1e9):
+        d = json.loads(json.dumps(data))
+        d["tools"][0]["wear_limit_m"] = bad
+        with pytest.raises(ToolLibraryError):
+            ToolLibrary.from_dict(d)

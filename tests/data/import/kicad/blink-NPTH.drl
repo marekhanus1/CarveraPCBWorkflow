@@ -1,0 +1,17 @@
+M48
+; DRILL file {KiCad 8.0.4} date 2026-12-01T10:00:00+0100
+; FORMAT={2:4/ absolute / inch / suppress leading zeros}
+; #@! TF.FileFunction,NonPlated,1,2,NPTH
+FMAT,2
+INCH,TZ
+T1C0.1260
+T2C0.0394
+%
+G90
+G05
+T1
+X0787Y4528
+T2
+X1969Y1969G85X2362Y1969
+T3
+M30

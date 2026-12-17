@@ -1,0 +1,13 @@
+M48
+; Synthetic NPTH drill file for tests/data board (hand written)
+; #@! TF.FileFunction,NonPlated,1,2,NPTH
+FMAT,2
+METRIC
+T1C2.000
+%
+G90
+G05
+T1
+X2.0Y13.0
+X18.0Y2.0
+M30

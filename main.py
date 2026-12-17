@@ -888,9 +888,16 @@ class MainWindow(QMainWindow):
 
     def on_process_succeeded(self, result):
         self.last_result = result
-        warnings = result.warnings
-        self.status_label.setToolTip("\n".join(warnings))
-        self.status_label.setText(f"Done, {len(warnings)} warning(s) (hover)" if warnings else "Done")
+        messages = getattr(result, "messages", None) or [{"level": "warning", "message": w} for w in result.warnings]
+        labels = {"error": "CHYBA", "warning": "Varování", "info": "Info"}
+        self.status_label.setToolTip("\n".join(f"{labels.get(m['level'], m['level'])}: {m['message']}"
+                                                for m in messages))
+        n_warn = sum(1 for m in messages if m["level"] != "info")
+        n_info = len(messages) - n_warn
+        if messages:
+            self.status_label.setText(f"Done, {n_warn} warning(s), {n_info} info (hover)")
+        else:
+            self.status_label.setText("Done")
 
     def on_process_failed(self, message: str):
         self.status_label.setText("Failed")

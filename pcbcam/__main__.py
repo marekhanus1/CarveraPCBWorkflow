@@ -6,7 +6,7 @@ import logging
 import math
 import sys
 
-from . import PcbCamError, ToolLibraryError, generate_job
+from . import PcbCamError, ToolLibraryError, ValidationError, generate_job
 
 
 def main(argv=None):
@@ -15,7 +15,14 @@ def main(argv=None):
     p.add_argument("--front")
     p.add_argument("--back")
     p.add_argument("--outline")
-    p.add_argument("--drill")
+    p.add_argument("--drill", action="append", default=None,
+                   help="drill file; repeat for several files (PTH + NPTH are merged)")
+    p.add_argument("--double-sided", action="store_true",
+                   help="two programs (side A top, side B bottom after flipping); needs --back and --stock")
+    p.add_argument("--stock", metavar="W,H[,T]", help="stock blank size in mm (width, height, thickness)")
+    p.add_argument("--flip-axis", choices=("x", "y"), default="x",
+                   help="double-sided: x = flip left<->right, y = top<->bottom")
+    p.add_argument("--boards", metavar="JSON", help="panel: JSON file with a list of boards (see generate_job)")
     p.add_argument("--library", help="tool library JSON (default: tool_library.json)")
     p.add_argument("--tool", action="append", default=[], metavar="ROLE=ID",
                    help="isolation/outline/milldrill/drill tool id from the library")
@@ -47,6 +54,22 @@ def main(argv=None):
         if not all(math.isfinite(d) and d > 0 for d in drills):
             p.error(f"--drills: diameters must be finite numbers > 0, got {a.drills!r}")
     extra = {}
+    if a.stock:
+        try:
+            vals = [float(v) for v in a.stock.split(",")]
+        except ValueError:
+            p.error(f"--stock: expected W,H[,T] in mm, got {a.stock!r}")
+        if len(vals) not in (2, 3):
+            p.error(f"--stock: expected W,H[,T] in mm, got {a.stock!r}")
+        extra["stock"] = dict(zip(("w", "h", "t"), vals))
+    if a.boards:
+        try:
+            with open(a.boards, encoding="utf-8") as f:
+                extra["boards"] = json.load(f)
+        except (OSError, ValueError) as e:
+            p.error(f"--boards: {e}")
+    if a.double_sided:
+        extra.update(double_sided=True, flip_axis=a.flip_axis)
     if a.drill_tolerance is not None:
         if not (math.isfinite(a.drill_tolerance) and 0 <= a.drill_tolerance <= 1):
             p.error("--drill-tolerance must be between 0 and 1 mm")
@@ -56,11 +79,20 @@ def main(argv=None):
                               tools=pairs(a.tool), settings=pairs(a.set), drills_available=drills,
                               options={"m118_tool_messages": not a.no_m118, "auto_ext_out": a.auto_ext_out},
                               library_path=a.library, **extra)
+    except ValidationError as e:
+        for m in e.messages:
+            print(f"{m['level']}: {m['message']}", file=sys.stderr)
+        return 1
     except (PcbCamError, ToolLibraryError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    for m in result.messages:
+        print(f"{m['level']}: {m['message']}", file=sys.stderr)
     print(json.dumps({"gcode": str(result.gcode_path), "tools": [t.to_dict() for t in result.tools],
-                      "warnings": result.warnings}, indent=2))
+                      "board": result.board, "messages": result.messages, "warnings": result.warnings,
+                      "outputs": [{"file": o["file"], "side": o["side"], "title": o["title"]} for o in result.outputs],
+                      "boards": result.boards, "alignment_pins": result.alignment_pins},
+                     indent=2, ensure_ascii=False))
     return 0
 
 

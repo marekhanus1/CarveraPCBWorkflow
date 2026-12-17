@@ -34,6 +34,8 @@ Per tool:
   depth_mm      cutting depth [-5, 0) (zwork / zcut / zdrill), required for the role that uses it
   angle_deg     optional, included angle of a V-bit (only written to the CAM header)
   notes         optional free text
+  wear_limit_m  optional, (0, 100000], cut length [m] after which the tool should be replaced
+                (only informative: the web hub history shows the wear in % of it)
 
 ``defaults`` says which tool is used for each job role when the job does not pick one.
 """
@@ -72,6 +74,7 @@ DIAMETER_MAX_MM = 10.0
 DEPTH_MIN_MM = -5.0
 FEED_MAX_MM_MIN = 5000.0
 SPINDLE_MAX_RPM = 20000.0
+WEAR_LIMIT_MAX_M = 100000.0
 # Maximum spindle speed of the Carvera Air: spindle.max_rpm, default "13000" in Carvera Controller
 # Community config_ca1.json (C1: 15000), confirmed by the user. The firmware silently clamps higher
 # S values to it.
@@ -82,6 +85,7 @@ FIELD_LABELS = {
     "diameter_mm": "průměr [mm]", "spindle_rpm": "otáčky [ot/min]", "feed_mm_min": "posuv [mm/min]",
     "plunge_mm_min": "posuv zanoření [mm/min]", "stepdown_mm": "hloubka záběru [mm]",
     "depth_mm": "hloubka [mm]", "angle_deg": "úhel [°]", "notes": "poznámka",
+    "wear_limit_m": "limit opotřebení [m]",
 }
 # Names end up inside G-code comments "( ... )", FreeCAD-style "|" separated
 # header fields and M118 messages; keep them free of characters that would break those.
@@ -108,6 +112,7 @@ class Tool:
     angle_deg: float | None = None
     notes: str = ""
     number: int | None = None
+    wear_limit_m: float | None = None
 
     @property
     def type_label(self) -> str:
@@ -206,6 +211,7 @@ def validate_tool(tool: Tool) -> None:
         raise ToolLibraryError(f"{_who(tool.id)}: úhel (angle_deg) musí být < 180, zadáno {angle!r}")
     if not isinstance(tool.notes, str):
         raise ToolLibraryError(f"{_who(tool.id)}: poznámka (notes) musí být text")
+    _number(tool.id, "wear_limit_m", tool.wear_limit_m, positive=True, optional=True, maximum=WEAR_LIMIT_MAX_M)
 
 
 # Seed library: based on the former config.cfg, except the spindle speed, which was lowered from

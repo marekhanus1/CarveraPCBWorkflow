@@ -6,7 +6,7 @@ import shutil
 import pytest
 from conftest import DATA
 
-from pcbcam import Pcb2GcodeError, generate_job
+from pcbcam import Pcb2GcodeError, ValidationError, generate_job
 
 pytestmark = pytest.mark.skipif(shutil.which("pcb2gcode") is None, reason="pcb2gcode not installed")
 
@@ -61,12 +61,22 @@ def test_drills_available_rounding(tmp_path):
     assert any("0.8 mm se vrtají vrtákem 1 mm" in w for w in res.warnings)
 
 
-def test_pcb2gcode_failure(tmp_path):
+def test_unreadable_gerber_is_a_validation_error(tmp_path):
     bad = tmp_path / "bad.gbr"
     bad.write_text("this is not a gerber\n")
-    with pytest.raises(Pcb2GcodeError) as e:
+    with pytest.raises(ValidationError) as e:
         generate_job(tmp_path / "job", front=bad)
-    assert e.value.returncode != 0
+    assert [m["code"] for m in e.value.messages if m["level"] == "error"] == ["front_unreadable"]
+    assert not (tmp_path / "job" / "merged.nc").exists()
+
+
+def test_pcb2gcode_failure(tmp_path):
+    fake = tmp_path / "fake-pcb2gcode"
+    fake.write_text("#!/bin/sh\necho 'ERROR. broken' >&2\nexit 100\n")
+    fake.chmod(0o755)
+    with pytest.raises(Pcb2GcodeError) as e:
+        generate_job(tmp_path / "job", front=FRONT, pcb2gcode_bin=str(fake))
+    assert e.value.returncode == 100
     assert e.value.stderr
 
 

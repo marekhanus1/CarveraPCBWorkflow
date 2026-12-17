@@ -1,0 +1,14 @@
+G04 #@! TF.GenerationSoftware,KiCad,Pcbnew,8.0.4*
+G04 #@! TF.ProjectId,blink,626c696e6b,rev?*
+G04 #@! TF.FileFunction,Profile,NP*
+%FSLAX46Y46*%
+%MOMM*%
+%LPD*%
+%ADD10C,0.100000*%
+D10*
+X0Y0D02*
+X20000000Y0D01*
+X20000000Y15000000D01*
+X0Y15000000D01*
+X0Y0D01*
+M02*

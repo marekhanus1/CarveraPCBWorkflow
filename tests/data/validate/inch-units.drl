@@ -1,0 +1,21 @@
+M48
+; Synthetic test drill file (hand written)
+FMAT,2
+INCH
+T1C0.0315
+T2C0.0394
+T3C0.0787
+%
+G90
+G05
+T1
+X3.0Y3.0
+X10.0Y7.0
+X5.0Y12.0
+X15.0Y12.0
+T2
+X15.0Y5.0
+X17.0Y5.0
+T3
+X5.0Y7.5
+M30
