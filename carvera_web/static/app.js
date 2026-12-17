@@ -228,13 +228,17 @@ async function api(method, url, body, retry = {}) {
 }
 // File upload with progress (XHR: fetch has no upload progress).
 async function apiUpload(url, file, onProgress) {
+  return apiUploadForm(url, () => { const fd = new FormData(); fd.append("file", file, file.name); return fd; }, onProgress);
+}
+// multipart upload of a FormData built by makeFd() (called again on a retry)
+async function apiUploadForm(url, makeFd, onProgress) {
   await ensureUser();
-  try { return await xhrUpload(url, file, onProgress); } catch (e) {
-    if (isIdentError(e) && await requireUser(true)) return xhrUpload(url, file, onProgress);
+  try { return await xhrUpload(url, makeFd, onProgress); } catch (e) {
+    if (isIdentError(e) && await requireUser(true)) return xhrUpload(url, makeFd, onProgress);
     throw e;
   }
 }
-function xhrUpload(url, file, onProgress, retried = false) {
+function xhrUpload(url, makeFd, onProgress, retried = false) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
@@ -246,16 +250,14 @@ function xhrUpload(url, file, onProgress, retried = false) {
       let j = null;
       try { j = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
       if (xhr.status === 403 && j && j.error === "bad_csrf" && !retried) {
-        refreshCsrf().then((ok) => (ok ? xhrUpload(url, file, onProgress, true).then(resolve, reject) : reject(apiError(j, xhr.status))));
+        refreshCsrf().then((ok) => (ok ? xhrUpload(url, makeFd, onProgress, true).then(resolve, reject) : reject(apiError(j, xhr.status))));
         return;
       }
       if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) resolve(j);
       else reject(apiError(j, xhr.status));
     };
     xhr.onerror = () => reject(new Error("Spojení s web serverem selhalo"));
-    const fd = new FormData();
-    fd.append("file", file, file.name);
-    xhr.send(fd);
+    xhr.send(makeFd());
   });
 }
 
@@ -582,6 +584,12 @@ function handleEvent(ev, opts = {}) {
       if (selectedJobId && selectedJobId === ev.job_id) loadJob(ev.job_id);
       refreshJobList();
       break;
+    case "history_run_ended": {
+      // a run record was closed (or its result changed): the Historie page refreshes itself if it is shown
+      const hp = window.CW_PAGES && window.CW_PAGES.historie;
+      if (hp && typeof hp.onEvent === "function") hp.onEvent(ev);
+      break;
+    }
     default:
       if (typeof ev.type === "string" && ev.type.startsWith("feedback")) { onFeedbackEvent(ev); break; }
       log(`${ev.type}`);
@@ -842,6 +850,7 @@ function render(s) {
     else setMsg("send-msg", `⚠ Přenos ${up.file || ""}: ${UP[up.state] || up.state} ${up.message || ""}`, "err");
   }
   updateSendButton();
+  notifyStateSubscribers(snap);
 }
 // who works on the Carvera (operator) / who uploaded last; fields may be missing on older backends
 function fmtWhen(v) {
@@ -905,6 +914,7 @@ function updateSendButton() {
   $("send-reason").textContent = reason;
   $("send-reason").classList.toggle("hidden", !reason);
   $("sendbox").classList.toggle("blocked", !!reason);
+  jbUpdateSendButtons();
 }
 
 function setOffline(on) {
@@ -917,7 +927,77 @@ function setOffline(on) {
 
 // ---------------------------------------------------------------- navigation
 const TITLES = { status: ["Stav", null], jobs: ["Joby", "PCB a G-code úlohy"], library: ["Nástroje", "knihovna a výchozí role"],
-  chyby: ["Chyby a nápady", "hlášení a návrhy od všech uživatelů", "Chyby"] }; // [title, crumb, short title for phones]
+  chyby: ["Chyby a nápady", "hlášení a návrhy od všech uživatelů", "Chyby"],
+  kalkulacka: ["Kalkulačka V-bitu", "šířka řezu podle hloubky a úhlu", "V-bit"],
+  historie: ["Historie a statistika", "joby, odeslání a čas na stroji", "Historie"] }; // [title, crumb, short title for phones]
+
+// ---------------------------------------------------------------- hosted pages (window.CW_PAGES modules)
+// A module registers CW_PAGES[route] = {title, shortTitle, mount(rootEl, ctx), show(), hide()}.
+const PAGE_ROUTES = ["kalkulacka", "historie"];
+const pageState = {};          // route -> {mounted, visible, failed}
+const stateSubscribers = new Set();
+function pageCtx() {
+  return {
+    // api(method, url, body) like app.js, or the short form api(url) = GET / api(url, body) = POST
+    api(a, b, c) {
+      if (typeof a === "string" && a.startsWith("/")) return b === undefined ? api("GET", a) : api("POST", a, b);
+      return api(a, b, c);
+    },
+    // apiError(error) -> Czech message text; apiError(json, status) -> message of the API error body
+    apiError(x, status) {
+      if (x instanceof Error) return x.message;
+      if (typeof x === "string") return x;
+      return apiError(x, status).message;
+    },
+    fmtWhen, personLabel,
+    get currentUser() { return currentUser; },
+    onStateChange(fn) {
+      if (typeof fn !== "function") return () => {};
+      stateSubscribers.add(fn);
+      try { fn(snap); } catch (e) { recordJsError({ kind: "page", message: String(e && e.message || e) }); }
+      return () => stateSubscribers.delete(fn);
+    },
+    navigate(hash) { location.hash = String(hash || "").replace(/^#?/, "#"); },
+  };
+}
+function notifyStateSubscribers(s) {
+  for (const fn of stateSubscribers) {
+    try { fn(s); } catch (e) { recordJsError({ kind: "page", message: String(e && e.message || e) }); }
+  }
+}
+function pageModule(route) {
+  const m = window.CW_PAGES && window.CW_PAGES[route];
+  return m && typeof m.mount === "function" ? m : null;
+}
+function showPage(route) {
+  const root = $("view-" + route);
+  const st = pageState[route] || (pageState[route] = {});
+  const mod = pageModule(route);
+  if (!mod) {
+    if (!root.children.length) root.append(el("section", { class: "card empty page-missing" }, icon("info", "i"),
+      el("span", { text: "Tahle stránka se nenačetla (chybí modul). Zkus obnovit stránku." })));
+    return;
+  }
+  if (!st.mounted && !st.failed) {
+    try { root.replaceChildren(); mod.mount(root, pageCtx()); st.mounted = true; } catch (e) {
+      st.failed = true;
+      recordJsError({ kind: "page", message: `${route}.mount: ${e && e.message || e}`, stack: e && e.stack ? String(e.stack) : undefined });
+      root.replaceChildren(el("section", { class: "card empty page-missing" }, icon("alert", "i"), el("span", { text: "Stránku nejde zobrazit: " + (e && e.message || e) })));
+      return;
+    }
+  }
+  if (st.mounted && !st.visible) { st.visible = true; try { if (typeof mod.show === "function") mod.show(); } catch (e) { recordJsError({ kind: "page", message: `${route}.show: ${e && e.message || e}` }); } }
+}
+function hidePages(except) {
+  for (const route of PAGE_ROUTES) {
+    const st = pageState[route];
+    if (route === except || !st || !st.visible) continue;
+    st.visible = false;
+    const mod = pageModule(route);
+    try { if (mod && typeof mod.hide === "function") mod.hide(); } catch (e) { recordJsError({ kind: "page", message: `${route}.hide: ${e && e.message || e}` }); }
+  }
+}
+
 function showView(name) {
   const changed = $("view-" + name).classList.contains("hidden");
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
@@ -925,7 +1005,8 @@ function showView(name) {
     t.classList.toggle("active", t.dataset.view === name);
     if (t.dataset.view === name) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
   });
-  const [title, , short] = TITLES[name];
+  const mod = PAGE_ROUTES.includes(name) ? pageModule(name) : null;
+  const [title, , short] = mod ? [mod.title || TITLES[name][0], , mod.shortTitle || TITLES[name][2]] : TITLES[name];
   $("page-title").replaceChildren(...(short ? [el("span", { class: "t-full", text: title }), el("span", { class: "t-short", text: short })] : [title]));
   $("crumb").textContent = TITLES[name][1] || `${machineName(snap)} · přehled`;
   if (changed) window.scrollTo(0, 0);
@@ -933,6 +1014,8 @@ function showView(name) {
   if (name === "library") loadLibrary();
   if (name === "chyby") { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId); }
   if (name === "status") refreshFbMini();
+  hidePages(name);
+  if (PAGE_ROUTES.includes(name)) showPage(name);
   if (location.hash !== "#" + name && !location.hash.startsWith("#" + name + "/")) history.replaceState(null, "", "#" + name);
 }
 document.querySelectorAll(".tab").forEach((t) => { t.onclick = () => showView(t.dataset.view); });
@@ -971,12 +1054,16 @@ function renderJobList() {
       el("div", { class: "job-item-body" },
         el("div", { class: "job-item-name", text: j.name }),
         el("div", { class: "job-item-meta", text: j.status === "corrupt" ? `poškozený job · ${fmtDate(j.created)}`
-          : `${pcb ? "PCB" : "G-code"} · ${fmtDate(j.created)}${j.uploads ? ` · odesláno ${j.uploads}×` : ""}` }),
+          : `${pcb ? "PCB" : "G-code"} · ${fmtDate(j.created)}${jobListExtra(j)}${j.uploads ? ` · odesláno ${j.uploads}×` : ""}` }),
         ...jobWhoLine(j),
         el("div", { class: "job-item-chips" },
           el("span", { class: "chip " + (STATUS_CHIP[j.status] || "off"), text: STATUS_LABELS[j.status] || j.status }))));
     ul.append(li);
   }
+}
+function jobListExtra(j) {
+  const n = Array.isArray(j.boards) ? j.boards.length : (typeof j.boards === "number" ? j.boards : (j.board_count || 0));
+  return (n > 1 ? ` · ${n} ${n >= 5 ? "desek" : "desky"}` : "") + (j.double_sided ? " · oboustranná" : "");
 }
 function jobWhoLine(j) {
   const parts = [];
@@ -1024,6 +1111,38 @@ async function createJob(type) {
 }
 $("btn-new-pcb").onclick = () => createJob("pcb");
 $("btn-new-gcode").onclick = () => createJob("gcode");
+jbInit();
+
+// "Opakovat": clone (+ generate) and open the copy
+async function cloneJob(generate) {
+  const j = currentJob;
+  if (!j || j.id !== selectedJobId) return;
+  const btns = [$("btn-repeat"), $("btn-repeat-edit")];
+  btns.forEach((b) => { b.disabled = true; });
+  try {
+    const r = await api("POST", jobUrl(j.id, "/clone"), { generate: !!generate });
+    const nj = jbUnwrap(r);
+    hideBanner("clone");
+    await refreshJobList();
+    if (nj && nj.id) {
+      openJob(nj.id, { scroll: true });
+      showBanner(generate ? `Kopie jobu „${j.name}“ vytvořena – G-code se generuje.` : `Kopie jobu „${j.name}“ vytvořena – uprav nastavení a vygeneruj.`, "info", "clone");
+    }
+  } catch (e) { showBanner("Opakování jobu: " + e.message, "alarm", "clone"); }
+  finally { btns.forEach((b) => { b.disabled = false; }); }
+}
+$("btn-repeat").onclick = () => cloneJob(true);
+$("btn-repeat-edit").onclick = () => cloneJob(false);
+function renderCloneInfo(j) {
+  const box = $("job-clone");
+  const cf = j.cloned_from;
+  const id = cf && typeof cf === "object" ? cf.id : cf;
+  if (!id || typeof id !== "string") { box.classList.add("hidden"); box.replaceChildren(); return; }
+  const listed = jobsCache.find((x) => x.id === id);
+  const name = (cf && typeof cf === "object" && cf.name) || (listed && listed.name) || id;
+  box.replaceChildren("Kopie jobu ", isJobId(id) ? el("a", { href: "#jobs/" + encodeURIComponent(id), text: name }) : el("span", { text: name }));
+  box.classList.remove("hidden");
+}
 
 function scrollToDetail() {
   // single-column layout (phone / narrow window): the detail is below the list
@@ -1097,11 +1216,26 @@ function fillToolSelect(sel, role, value) {
   sel.value = want;
 }
 
-function setStep(n, done, cur) {
-  const s = $("step-" + n);
-  s.classList.toggle("done", done);
-  s.classList.toggle("cur", cur);
-  if (cur) s.setAttribute("aria-current", "step"); else s.removeAttribute("aria-current");
+
+// Generation findings {level: "error"|"warning"|"info", code, message}; older results only have
+// plain string warnings. One entry per text (the most severe level wins), errors first.
+const MSG_LEVELS = ["error", "warning", "info"];
+const MSG_LABELS = { error: "Chyba: ", warning: "Varování: ", info: "Info: " };
+function jobMessages(items) {
+  const byText = new Map();
+  for (const it of items || []) {
+    const m = typeof it === "string"
+      ? { level: /^info:/i.test(it) ? "info" : "warning", message: it }
+      : { level: MSG_LEVELS.includes(it && it.level) ? it.level : "warning", message: String((it && it.message) || "") };
+    if (!m.message) continue;
+    const prev = byText.get(m.message);
+    if (!prev || MSG_LEVELS.indexOf(m.level) < MSG_LEVELS.indexOf(prev.level)) byText.set(m.message, m);
+  }
+  return [...byText.values()].sort((a, b) => MSG_LEVELS.indexOf(a.level) - MSG_LEVELS.indexOf(b.level));
+}
+function messageItems(items) {
+  return jobMessages(items).map((m) => el("li", { class: "warn lvl-" + m.level, "data-level": m.level },
+    icon(m.level === "info" ? "info" : "alert"), el("span", {}, el("span", { class: "vh", text: MSG_LABELS[m.level] }), m.message)));
 }
 
 function renderJobError(j) {
@@ -1116,6 +1250,13 @@ function renderJobError(j) {
     box.classList.remove("stale");
     box.replaceChildren(el("div", {}, el("b", { text: "Job je poškozený. " }), String(err.message || "")),
       el("div", { class: "hint", text: "Job nejde otevřít ani vygenerovat – můžeš ho jen smazat (tlačítko Smazat nahoře)." }));
+    return;
+  }
+  if (err.code === "validation" && Array.isArray(err.messages)) {
+    const title = stale ? "Chyba z předchozího běhu: " : "Vstupní soubory neprošly kontrolou – G-code nevznikl. ";
+    box.replaceChildren(el("div", {}, el("b", { text: title }), "Oprav chyby v KiCadu a nahraj soubory znovu."));
+    if (stale) box.append(el("div", { class: "hint", text: "Vstupy se od té doby změnily – vygeneruj znovu." }));
+    box.append(el("ul", { class: "warnings" }, ...messageItems(err.messages)));
     return;
   }
   const ERR_TITLES = { pcbcam: "Chyba přípravy G-code: ", pcb2gcode: "Chyba pcb2gcode: ",
@@ -1147,12 +1288,21 @@ function renderJob(resetForm = false) {
   renderJobWho(j);
   const corrupt = j.status === "corrupt";
   $("btn-rename").classList.toggle("hidden", corrupt);
+  renderCloneInfo(j);
+  for (const id of ["btn-repeat", "btn-repeat-edit"]) {
+    $(id).classList.toggle("hidden", corrupt);
+    $(id).disabled = j.status === "generating" || !jbHasInputs(j) && j.type === "pcb";
+  }
   $("job-status").textContent = STATUS_LABELS[j.status] || j.status;
   $("job-status").className = "chip " + (STATUS_CHIP[j.status] || "off");
   const pcb = j.type === "pcb";
   $("job-type-ic").setAttribute("href", corrupt ? "#i-alert" : (pcb ? "#i-pcb" : "#i-code"));
   $("pcb-inputs").classList.toggle("hidden", !pcb || corrupt);
   $("gcode-inputs").classList.toggle("hidden", pcb || corrupt);
+  // error / result / send: inside steps 5 and 6 of a PCB job, below the file for a G-code job
+  const homes = pcb && !corrupt ? [["job-error", "ps-gen-slot"], ["job-result", "ps-gen-slot"], ["send-box", "ps-send-slot"]]
+    : [["job-error", "job-tail"], ["job-result", "job-tail"], ["send-box", "job-tail"]];
+  for (const [id, home] of homes) if ($(id).parentElement !== $(home)) $(home).append($(id));
   if (corrupt) {
     renderJobError(j);
     for (const id of ["job-result", "send-box"]) $(id).classList.add("hidden");
@@ -1168,7 +1318,7 @@ function renderJob(resetForm = false) {
     slot.classList.remove("bad");
     slot.querySelector(".fs-pick").textContent = inp ? "Změnit" : "Vybrat";
   }
-  if (resetForm) document.querySelectorAll("#job-body input[type=file]").forEach((f) => { f.value = ""; });
+  if (resetForm) document.querySelectorAll("#job-body input[type=file][data-role]").forEach((f) => { f.value = ""; });
 
   if (pcb) {
     const sel = j.selection || {};
@@ -1179,21 +1329,12 @@ function renderJob(resetForm = false) {
       $("opt-autoext").checked = !!o.auto_ext_out;
     }
     renderDrills(j, resetForm);
+    jbRender(j, resetForm);
     const gen = j.status === "generating";
-    $("btn-generate").disabled = gen || !Object.keys(j.inputs || {}).length;
+    $("btn-generate").disabled = gen || !jbHasInputs(j);
     const GS = { generating: ["run", "pcb2gcode běží…"], ready: ["idle", "G-code vygenerován"], error: ["alarm", "Chyba generování"] };
     const gs = GS[j.status];
     $("gen-state").replaceChildren(...(gs ? [el("span", { class: "chip " + gs[0], text: gs[1] })] : []));
-
-    // 4-step progress: inputs -> holes -> tools/generate -> result & send
-    const inputs = j.inputs || {};
-    const s1 = Object.keys(inputs).length > 0;
-    const s2 = s1 && (!!(j.drill_sizes && j.drill_sizes.length) || !inputs.drill);
-    const s3 = !!j.ready;
-    const s4 = s3 && (j.uploads || []).some((u) => u.status === "done");
-    const done = [s1, s2, s3, s4];
-    const cur = done.indexOf(false);
-    done.forEach((d, i) => setStep(i + 1, d, i === cur));
   }
 
   renderJobError(j);
@@ -1202,8 +1343,8 @@ function renderJob(resetForm = false) {
   const res = j.result;
   const tools = pcb ? (res ? res.tools : null) : j.gcode_tools;
   $("job-result").classList.toggle("hidden", !j.ready && !(tools && tools.length));
-  $("result-n").classList.toggle("hidden", !pcb);
-  $("warnings").replaceChildren(...((res && res.warnings) || []).map((w) => el("li", { class: "warn" }, icon("alert"), el("span", { text: w }))));
+  $("result-h").classList.toggle("hidden", pcb);
+  $("warnings").replaceChildren(...messageItems(res ? (Array.isArray(res.messages) ? res.messages : res.warnings) : []));
   $("tools-table").replaceChildren(...(tools || []).map((t) => el("tr", {},
     el("td", {}, el("span", { class: "tno", text: `T${t.number}` })), el("td", {}, el("b", { text: t.name || "–" })),
     el("td", { text: TYPE_LABELS[t.type] || t.type || t.category || "" }),
@@ -1216,13 +1357,17 @@ function renderJob(resetForm = false) {
     el("td", { class: "num mono", text: `${s.start_line}–${s.end_line}` }))));
   $("svgs").replaceChildren(...((res && res.svgs) || []).map((name) => el("figure", { class: "prev" },
     el("div", { class: "img" }, el("img", { src: jobUrl(j.id, `/svg/${encodeURIComponent(name)}`), alt: `Náhled ${name}`, loading: "lazy" })),
-    el("figcaption", { text: name }))));
+    el("figcaption", { text: name.split("__").filter((x) => x !== "_pcbcam_boards").join(" / ") }))));
   $("stderr-box").classList.toggle("hidden", !(res && res.stderr));
   $("stderr").textContent = (res && res.stderr) || "";
+  const multi = pcb ? jbRenderOutputs(j) : false;
+  if (!pcb) { for (const id of ["outputs-box", "outprev-box"]) { $(id).classList.add("hidden"); $(id).replaceChildren(); } JB.outSig = ""; }
+  if (multi) $("svgs").replaceChildren();
   $("dl-gcode").href = jobUrl(j.id, "/gcode");
   $("dl-tools").href = jobUrl(j.id, "/tools.json");
   $("dl-tools").classList.toggle("hidden", !pcb || !res);
-  $("dl-gcode").classList.toggle("hidden", !j.ready);
+  $("dl-gcode").classList.toggle("hidden", !j.ready || multi);
+  $("btn-send").classList.toggle("hidden", multi);
   $("dl-zip").href = jobUrl(j.id, "/zip");
 
   // send
@@ -1241,12 +1386,13 @@ function renderJob(resetForm = false) {
     else setMsg("send-msg", `⚠ Přenos ${ups[0].remote} nepotvrzen – zkontroluj v Controlleru.`, "err");
   }
   updateSendButton();
+  if (pcb) jbSteps(j);
 }
 
 // keep: drill diameters to keep checked (re-render after a library change), else selection / defaults
 function renderDrills(j, reset, keep = null) {
   const sizes = j.drill_sizes || [];
-  const hasDrillFile = !!(j.inputs || {}).drill;
+  const hasDrillFile = jbBoards(j) ? jbBoards(j).some((b) => (jbFiles(b).drills || []).length) : !!(j.inputs || {}).drill;
   $("drill-box").classList.toggle("hidden", !sizes.length);
   $("drill-none").classList.toggle("hidden", !!sizes.length);
   if (!sizes.length) {
@@ -1258,8 +1404,15 @@ function renderDrills(j, reset, keep = null) {
   }
   $("drill-sizes").replaceChildren(...sizes.map((s) => el("tr", {}, el("td", { text: `${s.label} mm` }), el("td", { class: "num", text: s.count }))));
   const box = $("drill-avail");
-  if (!reset && !keep && box.dataset.job === j.id && box.children.length) return;
+  const sizeSig = sizes.map((x) => x.diameter).join(",");
+  if (!reset && !keep && box.dataset.job === j.id && box.children.length) {
+    if (box.dataset.sizes === sizeSig) return;
+    // hole sizes changed (another drill file / board): rebuild, keep what the user ticked
+    const ticked = [...box.querySelectorAll("input:checked")].map((c) => Number(c.value));
+    if (ticked.length) keep = ticked;
+  }
   box.dataset.job = j.id;
+  box.dataset.sizes = sizeSig;
   const libDrills = ((library && library.tools) || []).filter((t) => t.type === "drill");
   const cands = new Map();
   for (const t of libDrills) cands.set(+Number(t.diameter_mm).toFixed(3), t);
@@ -1288,9 +1441,10 @@ function refreshJobFormFromLibrary() {
   renderDrills(j, false, keep && keep.length ? keep : null);
 }
 
-document.querySelectorAll("#job-body input[type=file]").forEach((inp) => {
+document.querySelectorAll("#job-body input[type=file][data-role]").forEach((inp) => {
   inp.onchange = async () => {
     const f = inp.files[0];
+    inp.value = ""; // picking the same file again (after an error / a change) must fire "change" again
     const id = currentJob && currentJob.id;
     if (!f || !id) return;
     const role = inp.dataset.role;
@@ -1299,7 +1453,7 @@ document.querySelectorAll("#job-body input[type=file]").forEach((inp) => {
     const maxMb = role === "gcode" ? limits.gcode_mb : limits.gerber_mb;
     if (maxMb && f.size > maxMb * 1048576) {
       span.textContent = `✗ ${f.name} má ${fmtSize(f.size)} – limit je ${maxMb} MB.`;
-      slot.classList.add("bad"); inp.value = "";
+      slot.classList.add("bad");
       return;
     }
     slot.classList.remove("bad");
@@ -1314,7 +1468,7 @@ document.querySelectorAll("#job-body input[type=file]").forEach((inp) => {
       maybeSuggestName(id);
     } catch (e) {
       if (id !== selectedJobId) return;
-      span.textContent = "✗ " + e.message; inp.value = "";
+      span.textContent = "✗ " + jbUploadError(e);
       slot.classList.add("bad");
     }
   };
@@ -1338,13 +1492,16 @@ $("btn-generate").onclick = async () => {
   } catch (e) { showBanner("Generování: " + e.message, "alarm", "generate"); }
 };
 
-$("btn-send").onclick = async () => {
+$("btn-send").onclick = () => sendJob(null);
+// output: index into job.outputs (multi-output / double-sided jobs) or null (single G-code)
+async function sendJob(output) {
   const j = currentJob;
   if (!j || j.id !== selectedJobId) return;
   const id = j.id;
   $("btn-send").disabled = true;
+  document.querySelectorAll(".js-send-output").forEach((b) => { b.disabled = true; });
   try {
-    const r = await api("POST", jobUrl(id, "/send"), {});
+    const r = await api("POST", jobUrl(id, "/send"), Number.isInteger(output) ? { output } : {});
     if (id === selectedJobId) {
       sendPending = true;
       setMsg("send-msg", `${r.remote}: nahrává se… Po dokončení bude soubor vybraný v Controlleru — spusť úlohu tam.`, "ok");
@@ -1356,7 +1513,7 @@ $("btn-send").onclick = async () => {
   }
   if (id === selectedJobId) loadJob(id);
   refreshJobList();
-};
+}
 
 // ---------------------------------------------------------------- job name dialog
 // Same rules as core.sd_stem(): the SD file is <stem>_<YYYYMMDD-HHMMSS>.nc
@@ -1460,9 +1617,9 @@ const ROLE_LABELS = { isolation: "izolace", outline: "obrys", milldrill: "frézo
 const FIELD_LABELS = {
   id: "ID", name: "Název", type: "Typ", number: "Číslo T", diameter_mm: "Průměr", spindle_rpm: "Otáčky",
   feed_mm_min: "Posuv", plunge_mm_min: "Zanoření", stepdown_mm: "Krok do hloubky", depth_mm: "Hloubka",
-  angle_deg: "Úhel V-bitu", notes: "Poznámka",
+  angle_deg: "Úhel V-bitu", notes: "Poznámka", wear_limit_m: "Limit opotřebení",
 };
-const NUM_FIELDS = ["diameter_mm", "spindle_rpm", "feed_mm_min", "plunge_mm_min", "stepdown_mm", "depth_mm", "angle_deg"];
+const NUM_FIELDS = ["diameter_mm", "spindle_rpm", "feed_mm_min", "plunge_mm_min", "stepdown_mm", "depth_mm", "angle_deg", "wear_limit_m"];
 let editingTool = null;
 let libHasNumber = false; // backend sends tools[].number (T number used in the G-code)
 
@@ -2132,6 +2289,7 @@ function route() {
     showView("chyby");
     if (fbSelectedId) openFeedback("");
   } else if (["jobs", "library", "status"].includes(h)) showView(h);
+  else if (PAGE_ROUTES.some((r) => h === r || h.startsWith(r + "/"))) showView(PAGE_ROUTES.find((r) => h === r || h.startsWith(r + "/")));
 }
 window.addEventListener("hashchange", route);
 route();

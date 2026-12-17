@@ -6,7 +6,7 @@
 Run from the repository root (CarveraPCBWorkflow); the sibling package `pcbcam` is found
 there (carvera_web/jobs.py also adds the repo root to sys.path, so any cwd works).
 Env: CARVERA_WEB_HOST, CARVERA_WEB_PORT, CARVERA_WEB_ALLOW_HOSTS (comma separated),
-CARVERA_WEB_LOG_DIR, CARVERA_WEB_PID_FILE, CARVERA_WEB_FEEDBACK_DIR.
+CARVERA_WEB_LOG_DIR, CARVERA_WEB_PID_FILE, CARVERA_WEB_FEEDBACK_DIR, CARVERA_WEB_HISTORY_DIR.
 Closing the Controller window (or SIGINT / SIGTERM) stops everything.
 
 Log: carvera_web/logs/carvera_web.log (rotating, includes the Controller's/Kivy's Python logging).
@@ -44,6 +44,8 @@ def add_common_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--bugreports", default=None, help="bug report directory (default carvera_web/bugreports)")
     ap.add_argument("--feedback", default=os.environ.get("CARVERA_WEB_FEEDBACK_DIR") or None,
                     help="„Chyby a nápady“ items directory (default carvera_web/feedback)")
+    ap.add_argument("--history", default=os.environ.get("CARVERA_WEB_HISTORY_DIR") or None,
+                    help="machine run history directory (history.jsonl, default carvera_web/history)")
 
 
 def build_bugreports(args):
@@ -56,6 +58,12 @@ def build_feedback(args):
     from carvera_web.feedback import FeedbackStore
 
     return FeedbackStore(args.feedback)
+
+
+def build_history(args):
+    from carvera_web.history import DEFAULT_HISTORY_DIR, HistoryStore
+
+    return HistoryStore(args.history or DEFAULT_HISTORY_DIR)
 
 
 def build_services(args):
@@ -144,6 +152,7 @@ def _run(args):
     import carveracontroller.main as cm  # main.main() at main.py:9945
 
     hub = core.Hub()
+    hub.history = build_history(args)  # history.setup_routes() records runs into it
     adapter = adapter_mod.KivyControllerAdapter(hub)
     install_known_bug_filter(adapter_mod)
 

@@ -65,9 +65,9 @@ v prohlížeči otevři http://localhost:8765 a klikni na **Povolit notifikace**
 **Zastavení:** zavři okno Controlleru (nebo Ctrl+C / SIGTERM). Web server skončí s ním.
 
 Další volby: `--log-dir` (výchozí `carvera_web/logs/`), `--bugreports` (výchozí `carvera_web/bugreports/`),
-`--feedback` (výchozí `carvera_web/feedback/`), `--pid-file` (výchozí `carvera_web/run/launcher.pid`); místo
-`--log-dir` / `--feedback` / `--pid-file` lze použít proměnné `CARVERA_WEB_LOG_DIR` / `CARVERA_WEB_FEEDBACK_DIR` /
-`CARVERA_WEB_PID_FILE` (i v `deploy/carvera-web.conf`). Druhá instance se stejným PID souborem se odmítne
+`--feedback` (výchozí `carvera_web/feedback/`), `--history` (výchozí `carvera_web/history/`), `--pid-file`
+(výchozí `carvera_web/run/launcher.pid`); místo `--log-dir` / `--feedback` / `--history` / `--pid-file` lze použít
+proměnné `CARVERA_WEB_LOG_DIR` / `CARVERA_WEB_FEEDBACK_DIR` / `CARVERA_WEB_HISTORY_DIR` / `CARVERA_WEB_PID_FILE` (i v `deploy/carvera-web.conf`). Druhá instance se stejným PID souborem se odmítne
 spustit (exit 3). Při ukončení launcher uklidí svůj dočasný adresář.
 
 **Automatický start po přihlášení, bezpečný restart a stop:** viz [`deploy/README.md`](../deploy/README.md)
@@ -147,9 +147,24 @@ zapnuto) – to je chování Controlleru, ne webu.
 
 ## Postup – PCB
 
-1. **Joby → Nový PCB job** (název).
-2. Nahraj **Front Copper** (`*-F_Cu.gbr`), **Edge Cuts** (`*-Edge_Cuts.gbr`) a **vrtání**
-   (`.drl` / `.xln` / `.exc`). Gerbery max. 20 MB, G-code max. 200 MB.
+Detail PCB jobu je rozdělený do číslovaných kroků (karta se stavem ✓ hotovo / ! chybí / zamčené a jednořádkovým
+souhrnem, sbalitelná): 1. Podklady z KiCadu, 2. Vrtáky a nástroje, 3. Rozmístění na desce, 4. Možnosti,
+5. Generovat G-code, 6. Odeslat do Carvery. Krok je zamčený, dokud není hotový ten, na kterém závisí.
+
+1. **Joby → Nový PCB job** (název nepovinný) → v kroku 1 zvol **Nahrát ZIP**, **Vybrat složku** nebo
+   **Vybrat soubory** (nebo je přetáhni na kartu kroku) z exportu KiCadu
+   (`*-F_Cu.gbr`, `*-B_Cu.gbr`, `*-Edge_Cuts.gbr`, `*-PTH.drl`, `*-NPTH.drl`; ostatní vrstvy se ignorují
+   s důvodem). Soubory se roztřídí podle přípony KiCadu / Gerber X2 do desek (podle předpony názvu);
+   špatně rozpoznanou roli jde opravit ručně. PTH + NPTH se sloučí. Gerbery max. 20 MB, G-code max. 200 MB.
+   U každé desky je kontrolní seznam (přední měď / obrys / vrtání PTH / vrtání NPTH / zadní měď) s tlačítkem
+   „změnit“ / „nahrát“ pro jeden soubor a výběrem role; ostatní soubory jsou sbalené v „Nepoužité soubory“.
+   Zadní měď u jednostranné desky generování odmítne – v seznamu je „nepoužít“, nebo zapni oboustrannou desku.
+2. **Náhled desky** (SVG: obrys, přední / zadní měď, díry) a rozměr. **Další deska** přidá desky do
+   stejného jobu; v editoru rozmístění se zadá polotovar (š × v mm), desky se táhnou myší, otáčí po 90°
+   nebo rozmístí automaticky. Překryv / deska mimo polotovar = chyba při generování.
+   **Oboustranná deska** (volba jobu, potřebuje B.Cu a polotovar): dva programy – strana A (díry pro
+   zarovnávací kolíky ⌀3 mm, vrtání, horní měď) a strana B (po otočení kolem zvolené osy: spodní měď
+   a obrys). Na skutečném stroji zatím neověřeno.
 3. Po nahrání vrtání se ukážou průměry děr s počty. Zaškrtni vrtáky, které máš (výchozí: vrtáky
    z knihovny, jejichž průměr odpovídá některé díře v toleranci 0,01 mm). Díra se vrtá nejbližším
    dostupným vrtákem jen v toleranci ±0,15 mm, díry od `min-milldrill-hole-diameter` (1,7 mm) se frézují;
@@ -161,11 +176,19 @@ zapnuto) – to je chování Controlleru, ne webu.
      firmware ≥ 2.2.0c (ověřeno ve zdrojích firmwaru: M331.3 je od 2.2.0c, starší firmware řádek ignoruje)
      a odsávání na relé Ext Out.
 5. **Vygenerovat G-code** – pcb2gcode běží v pracovním vlákně (ne v event loopu ani v Kivy vlákně).
-   Výsledek: tabulka nástrojů s čísly T z knihovny a názvy, sekce programu, varování (např. otáčky nad
-   13000 ot/min, posunutí díry na jiný vrták), SVG náhledy. Při chybě se ukáže „Chyba přípravy G-code“
+   Před pcb2gcode proběhne kontrola vstupů (`pcbcam/validate.py`, podle původních názvů souborů i Gerber X2
+   atributů): chyby (červeně – špatná vrstva ve špatném poli, neuzavřený obrys, vrtání mimo desku, deska
+   větší než stroj …) job zastaví – zůstane ve stavu „Chyba generování“ a nejde odeslat (chyba `validation`
+   s polem `messages`). Výsledek: tabulka nástrojů s čísly T z knihovny a názvy, sekce programu, hlášky
+   `result.messages` podle úrovně – varování žlutě (otáčky nad 13000 ot/min, díry bez mědi, jen PTH vrtání …),
+   info modře (posun počátku do levého dolního rohu obrysu, rozměr desky, přichycení díry na vrták),
+   každá jen jednou; starší joby s textovými `warnings` se zobrazí stejně (`legacy_messages`), SVG náhledy.
+   Při chybě se ukáže „Chyba přípravy G-code“
    (`pcbcam` – vrtáky mimo toleranci, nevhodná fréza, neplatná knihovna) nebo „Chyba pcb2gcode“ s jeho
    výstupem. Job přerušený restartem serveru se ukáže jako chyba „Generování přerušeno“.
-6. Stáhnout G-code / `tools.json` / ZIP celého jobu, nebo **Odeslat do Carvery**.
+6. Náhled vygenerovaných drah po nástrojích, odhad času. Stáhnout G-code / `tools.json` / ZIP celého jobu,
+   nebo **Odeslat do Carvery** (u oboustranné desky každá strana zvlášť). **Opakovat** = nový job se stejnými
+   vstupy, rozmístěním a volbami (volitelně rovnou vygenerovaný).
 
 Odeslání nahraje soubor jako `<název-jobu>_<RRRRMMDD-HHMMSS>.nc` (název přepsaný do ASCII – diakritika se
 odstraní, ostatní znaky → `_`, max. 40 znaků; při shodě `-2`, `-3` …). Jméno je jedinečné přes **všechny**
@@ -248,13 +271,15 @@ přestane odpovídat.
 ## Dev / test režim bez Controlleru a stroje
 
 ```bash
-S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br; cp tool_library.json $S/
+S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br $S/fb $S/hist; cp tool_library.json $S/
 carvera_web/.venv/bin/python -m carvera_web.fake_server --port 8799 --speed 4 --tool-wait 8 \
-  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br --feedback $S/fb
+  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br --feedback $S/fb \
+  --history $S/hist
 ```
 
-Port 8765 patří produkci. Bez `--jobs/--library/--log-dir/--bugreports/--feedback` sahá fake server na produkční
-`carvera_web/jobs/`, `tool_library.json`, `carvera_web/logs/`, `carvera_web/bugreports/` a `carvera_web/feedback/` – pro testy vždy
+Port 8765 patří produkci. Bez `--jobs/--library/--log-dir/--bugreports/--feedback/--history` sahá fake server na produkční
+`carvera_web/jobs/`, `tool_library.json`, `carvera_web/logs/`, `carvera_web/bugreports/`, `carvera_web/feedback/`
+a `carvera_web/history/` – pro testy vždy
 pomocné adresáře. Další volby: `--speed` (násobek rychlosti simulace), `--tool-wait S` (za kolik s
 „uživatel“ potvrdí výměnu nástroje), `--reconnect-after S` (scénáře `disconnect_*`: za kolik s se USB
 spojení vrátí, výchozí 6), `--pid-file` (pak ho umí zastavit i
@@ -276,7 +301,7 @@ Testy (bez GUI a bez stroje; PCB testy přeskočí, pokud chybí pcb2gcode):
 
 ```bash
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q     # 306 testů
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q     # 522 testů
 ```
 
 `KIVY_HOME` mířící mimo `~/.kivy` je nutný pro testy, které importují moduly Controlleru (jinak Kivy
@@ -294,14 +319,27 @@ hlavičky podle kapitoly Bezpečnost.
 | GET | `/api/events/recent` | posledních 100 událostí (dohrání po výpadku spojení) |
 | GET | `/api/csrf` | `{"token"}` – aktuální CSRF token (stránka otevřená přes restart serveru) |
 | GET | `/api/info` | `fake`, `scenarios`, `controller_version`, `boot`, `pcb2gcode`, `library_path`, `log_file`, `bugreports_dir`, `feedback_dir` (jen základní jména souborů, žádné absolutní cesty), `limits` (`gerber_mb`, `gcode_mb`) |
-| GET / POST | `/api/jobs` | seznam jobů (poškozené se stavem `corrupt`) / nový job `{"name", "type": "pcb"\|"gcode"}` |
+| GET / POST | `/api/jobs` | seznam jobů (poškozené se stavem `corrupt`; `kind`, `board_count`, `est_time_s`) / nový job: JSON `{"name", "type": "pcb"\|"gcode", "auto_name"?}` nebo multipart (`name`?, `type`?, opakované pole `files` – Gerbery, vrtání, ZIP, celá složka) → PCB job s nalezenými deskami (`import_report`) |
 | GET / DELETE | `/api/jobs/{id}` | detail (meta; poškozený job → 500 `job_corrupt`) / smazání (i poškozeného) |
 | POST | `/api/jobs/{id}/rename` | `{"name"}` |
-| POST | `/api/jobs/{id}/files/{role}` | multipart pole `file`; role `front`, `outline`, `drill` (PCB) nebo `gcode` |
+| POST | `/api/jobs/{id}/files/{role}` | multipart pole `file`; role `front`, `outline`, `drill` (PCB – starší stránky, plní desku `b1`) nebo `gcode` |
+| POST | `/api/jobs/{id}/boards` | multipart `files` → přidá nalezené desky |
+| DELETE | `/api/jobs/{id}/boards/{bid}` | smazat desku |
+| POST | `/api/jobs/{id}/boards/{bid}/rename` | `{"name"}` |
+| POST | `/api/jobs/{id}/boards/{bid}/copies` | `{"count": 1–50}` → počet kusů jednoho návrhu (deska + kopie `copy_of`; kopie nemají vlastní soubory, jméno „Název (2)“; s polotovarem se vše rozmístí automaticky, jinak kopie do řady vpravo; vrací job + `fits` + `layout_messages`; smazání návrhu smaže i kopie) |
+| POST | `/api/jobs/{id}/boards/{bid}/roles` | `{"assignments": [{"name", "role": front\|back\|outline\|drill\|ignore, "kind"?: pth\|npth}]}` – ruční oprava rolí souborů |
+| POST | `/api/jobs/{id}/boards/{bid}/files/{role}` | multipart `file`; role `front\|back\|outline\|pth\|npth` – nahradí / doplní jeden soubor desky (tlačítko „změnit“ / „nahrát“ v kroku 1); nahrazený soubor jde mezi nepoužité |
+| GET | `/api/jobs/{id}/boards/{bid}/preview.svg?layers=outline,front,back,drills&mirror_back=0\|1` | SVG náhled desky (cache v `<job>/.preview/`, přísná CSP) |
+| GET | `/api/jobs/{id}/boards/{bid}/info` | rozměr a obálka desky |
+| POST | `/api/jobs/{id}/layout` | `{"stock"?: {"w","h"}\|null, "placements"?: {bid: {"x","y","rot": 0\|90\|180\|270}}, "spacing"?}` → job s `layout_messages` |
+| POST | `/api/jobs/{id}/layout/auto` | `{"stock"?, "spacing"?, "allow_rotate"?}` → automatické rozmístění (`fits`) |
+| POST | `/api/jobs/{id}/options` | `{"double_sided"?, "flip_axis"?: "x"\|"y"}` (oboustranná deska potřebuje `stock` a B.Cu) |
+| GET | `/api/jobs/{id}/outputs/{n}/preview.svg`, `/outputs/{n}/gcode` | náhled drah / stažení výstupu `n` (oboustranná: 0 = strana A, 1 = strana B) |
+| POST | `/api/jobs/{id}/clone` | „Opakovat“: `{"generate"?: bool, "params"?: {tools, drills_available, options}, "name"?}` → 201 nový job se stejnými vstupy, rozmístěním a volbami |
 | GET | `/api/jobs/{id}/drills` | vrtáky z knihovny a výchozí výběr |
 | POST | `/api/jobs/{id}/generate` | `{"tools": {role: id}, "drills_available": [mm] \| null, "options": {"m118_tool_messages", "auto_ext_out"}}` → 202, stav `generating` |
-| POST | `/api/jobs/{id}/send` | odeslat G-code do `/sd/gcodes` (časové jméno) a vybrat v Controlleru |
-| GET | `/api/jobs/{id}/gcode`, `/tools.json`, `/zip`, `/svg/{název}` | stažení / náhledy |
+| POST | `/api/jobs/{id}/send` | `{"output"?: n}` – odeslat výstup `n` (výchozí 0) do `/sd/gcodes` (časové jméno) a vybrat v Controlleru |
+| GET | `/api/jobs/{id}/gcode[?output=n]`, `/tools.json`, `/zip`, `/svg/{název}` | stažení / náhledy pcb2gcode (`result.svgs`; u panelu / oboustranné desky jsou části cesty pod `out/` spojené `__`, např. `_pcbcam_boards__b2__front.svg`) |
 | GET | `/api/library` | knihovna nástrojů |
 | POST / PUT / DELETE | `/api/library/tools[/{id}]` | přidat / upravit / smazat nástroj |
 | PUT | `/api/library/defaults` | `{role: id}` |
@@ -313,6 +351,8 @@ hlavičky podle kapitoly Bezpečnost.
 | POST | `/api/feedback/{id}/vote` | přepne +1 uživatele → položka |
 | POST | `/api/feedback/{id}/comments` | `{"text"}` (1–2000) → 201 položka |
 | POST | `/api/feedback/{id}/status` | `{"status", "note"?}` (≤ 500) → položka |
+| GET | `/api/history?limit=50&offset=0&user=&team=&result=` | běhy stroje `{"items", "total"}` (nejnovější první; `result` = `completed`\|`aborted`\|`alarm`\|`disconnected`) |
+| GET | `/api/stats?from=RRRR-MM-DD&to=RRRR-MM-DD` | `totals`, `by_month`, `tools` (bez rozpadu podle uživatelů/týmů; `cut_length_m`, `wear_limit_m`, `wear_pct`) |
 | GET | `/api/teams` | `{"teams": [...]}` – neprázdné týmy z nástěnky a jobů (bez ohledu na velikost písmen, max. 50) |
 | POST | `/api/fake/scenario` | jen fake režim, `{"name": "<scénář>"}` |
 
@@ -336,6 +376,7 @@ Události (`{type, ts, id, boot, …}`; `id` roste v rámci jednoho procesu, `bo
 | `job_ended_unknown` | `file`, `source`: `reconnect` | po obnovení spojení úloha neběží – výsledek neznámý |
 | `upload_started`, `upload_done`, `upload_unknown` | `file`, `remote` / `message`, `reason`? | přenos na SD kartu (`reason: watchdog` = 240 s bez postupu) |
 | `job_generated` | `job_id`, `name`, `status` | pcbcam doběhl (`ready` / `error`) |
+| `history_run_ended` | `run` | běh stroje v historii skončil (nebo se změnil jeho výsledek) – stránka Historie se obnoví |
 
 Snapshot (`/api/state`, SSE `state`): `ready`, `ts`, `boot`, `controller_version`, `connected`, `state`
 (`N/A` odpojeno, `Wait` hned po připojení, `Idle`, `Run`, `Hold`, `Tool`, `Alarm`, …), `playing`
@@ -363,9 +404,14 @@ soubor z `last_upload` a odesílatel je známý, jinak `null`). Fake server při
 - `logsetup.py` – rotující log, crash hooky, PID soubor s `flock` (jedna instance).
 - `bugreport.py` – diagnostické složky k chybám (historie stavu z `core.Hub`, log, verze, soubory jobu).
 - `feedback.py` – nástěnka „Chyby a nápady“ (`FeedbackStore`, soubor na položku) a parsování `X-CW-User`.
+- `history.py` – historie běhů stroje z událostí hubu (`carvera_web/history/history.jsonl`, `--history DIR` /
+  `CARVERA_WEB_HISTORY_DIR`), statistiky a opotřebení nástrojů (délka řezu z G-code jobu; limit = volitelné
+  pole nástroje `wear_limit_m`, „Limit opotřebení (m)“ na záložce Nástroje).
 - `server.py` – aiohttp: API, SSE, statické soubory.
 - `fake_adapter.py`, `fake_server.py` – simulace pro vývoj.
-- `static/` – frontend (HTML/CSS/vanilla JS, bez build kroku).
+- `static/` – frontend (HTML/CSS/vanilla JS, bez build kroku): `app.js` (jádro, SSE, stránky), `jobs-board.js`
+  (desky, role, výstupy), `preview.js` (náhledy), `layout-editor.js` (rozmístění tažením, rotace, auto),
+  `stats.js` (Historie a statistika), `vbit.js` (Kalkulačka V-bitu), `extra.css`.
 
 ## Známá omezení
 

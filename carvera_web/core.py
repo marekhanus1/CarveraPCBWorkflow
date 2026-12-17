@@ -576,6 +576,10 @@ class Hub:
         self.boot = "%x-%s" % (int(time.time() * 1000), os.urandom(3).hex())
         self._subs: set[asyncio.Queue] = set()
         self._listeners: list[Callable[[dict], None]] = []
+        self._state_listeners: list[Callable[[dict], None]] = []
+        # machine run history (history.HistoryStore) – set by the launcher / fake server, read by
+        # history.setup_routes(); None = in-memory history only (tests)
+        self.history = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self.detector = detector or EventDetector()
         self._snap["boot"] = self.boot
@@ -597,6 +601,17 @@ class Hub:
         with self._subs_lock:
             if fn in self._listeners:
                 self._listeners.remove(fn)
+
+    def add_state_listener(self, fn: Callable[[dict], None]) -> None:
+        """`fn(snap)` is called (producer thread) after every published snapshot, after the events of
+        that snapshot went to the event listeners. Must be fast and must not raise."""
+        with self._subs_lock:
+            self._state_listeners.append(fn)
+
+    def remove_state_listener(self, fn: Callable[[dict], None]) -> None:
+        with self._subs_lock:
+            if fn in self._state_listeners:
+                self._state_listeners.remove(fn)
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -645,6 +660,13 @@ class Hub:
         self._broadcast({"kind": "state", "data": snap})
         for e in stamped:
             self._emit(e)
+        with self._subs_lock:
+            state_listeners = list(self._state_listeners)
+        for fn in state_listeners:
+            try:
+                fn(snap)
+            except Exception:  # noqa: BLE001 - a listener must never break the producer
+                log.exception("state listener failed")
         return stamped
 
     def publish_line(self, line: str, kind: int | None = None) -> list[dict]:

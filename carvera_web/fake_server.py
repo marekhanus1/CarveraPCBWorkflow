@@ -2,7 +2,7 @@
 
     python -m carvera_web.fake_server [--host 127.0.0.1] [--port 8765] [--speed 1.0] [--tool-wait 8]
                                       [--jobs DIR] [--library FILE] [--allow-host NAME]
-                                      [--log-dir DIR] [--bugreports DIR] [--feedback DIR]
+                                      [--log-dir DIR] [--bugreports DIR] [--feedback DIR] [--history DIR]
                                       [--pid-file FILE]
 
 Logs to carvera_web/logs/carvera_web.log (or --log-dir / CARVERA_WEB_LOG_DIR) and stderr.
@@ -23,7 +23,7 @@ import threading
 
 from . import core, logsetup
 from .fake_adapter import FakeAdapter
-from .launcher import add_common_args, build_bugreports, build_feedback, build_services
+from .launcher import add_common_args, build_bugreports, build_feedback, build_history, build_services
 from .server import WebServerThread, create_app
 
 
@@ -49,6 +49,7 @@ def main(argv=None):
 
     store, sec = build_services(args)
     hub = core.Hub()
+    hub.history = build_history(args)  # fake jobs produce runs too (Historie a statistika demo)
     adapter = FakeAdapter(hub, speed=args.speed, tool_wait=args.tool_wait, reconnect_after=args.reconnect_after)
     srv = WebServerThread(create_app(hub, adapter, jobs=store, security_cfg=sec, bugreports=build_bugreports(args),
                                      feedback_store=build_feedback(args)),

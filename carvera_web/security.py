@@ -42,11 +42,15 @@ CSP = (
 )
 
 
-def body_kind(kind: str):
-    """Decorator: declare the request body type of a state-changing handler ("json" | "multipart")."""
+def body_kind(*kinds: str):
+    """Decorator: declare the request body type(s) of a state-changing handler ("json" | "multipart").
+    Several kinds may be given (e.g. `@body_kind("json", "multipart")` for POST /api/jobs, which takes
+    a JSON body or a multipart upload of files); any other Content-Type is refused with 415."""
+    if not kinds or any(k not in ("json", "multipart") for k in kinds):
+        raise ValueError("body_kind: json | multipart")
 
     def deco(fn):
-        fn.body_kind = kind
+        fn.body_kind = kinds[0] if len(kinds) == 1 else tuple(kinds)
         return fn
 
     return deco
@@ -206,10 +210,13 @@ async def security_middleware(request: web.Request, handler):
 
         if not isinstance(info.http_exception, Exception):  # matched a route
             kind = getattr(info.handler, "body_kind", "json")
+            kinds = (kind,) if isinstance(kind, str) else tuple(kind)
             ctype = request.content_type  # aiohttp: lowercased mime type without params
-            if kind == "multipart" and ctype != "multipart/form-data":
-                return _forbidden("bad_content_type", "Očekávám multipart/form-data.", 415)
-            if kind == "json" and ctype != "application/json":
-                return _forbidden("bad_content_type", "Očekávám Content-Type: application/json.", 415)
+            allowed = {"json": "application/json", "multipart": "multipart/form-data"}
+            if ctype not in {allowed[k] for k in kinds if k in allowed}:
+                msg = ("Očekávám Content-Type: application/json." if kinds == ("json",) else
+                       "Očekávám multipart/form-data." if kinds == ("multipart",) else
+                       "Očekávám application/json nebo multipart/form-data.")
+                return _forbidden("bad_content_type", msg, 415)
 
     return await handler(request)

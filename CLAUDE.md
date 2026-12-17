@@ -9,22 +9,44 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 ## Co projekt je
 
 - `pcbcam/` – jádro bez Qt: KiCad Gerber + Excellon → `pcb2gcode` → **jeden** G-code (`merged.nc`)
-  pro Carveru (vrtání → izolace → frézované díry → obrys). Knihovna nástrojů `tool_library.json`
+  pro Carveru (vrtání → izolace → frézované díry → obrys); u oboustranné desky dva programy. Knihovna nástrojů `tool_library.json`
   (`pcbcam.ToolLibrary`), hlavička `(@FC|TOOL|number=…|name=…)` (Controller ≥ 2.3.0 ukáže název
   nástroje), `M118` zpráva před každým `M6`, volitelně `M331.3` (Auto Ext. Out, výchozí vypnuto; na konci
-  `M332.3`). Nástroje mají trvalé číslo `number` (T1–T99, unikátní) = číslo T v G-code; jen jednostranné
-  desky (`back` se odmítne); díry se přichytí na vrták jen v toleranci ±0,15 mm, jinak frézování nebo chyba.
+  `M332.3`). Nástroje mají trvalé číslo `number` (T1–T99, unikátní) = číslo T v G-code, volitelně
+  `wear_limit_m` (limit opotřebení pro Historii); `back` (B.Cu) jen s `double_sided=True` (jinak chyba);
+  díry se přichytí na vrták jen v toleranci ±0,15 mm, jinak frézování nebo chyba. Více vrtacích souborů
+  (PTH + NPTH) se sloučí (`excellon.merge_drill_files`).
+  **Kontrola vstupů** `validate.py` (`check_inputs`: špatná vrstva podle X2 / přípony KiCadu, prázdné/nečitelné
+  soubory, neuzavřený obrys, vrtání mimo obrys = jiný počátek / palce×mm, deska > 302×212 mm …) → nálezy
+  `{level: error|warning|info, code, message}` bez duplicit; `error` = `ValidationError` (job se nevytvoří).
+  **Počátek**: X0 Y0 = levý dolní roh obrysu – stejný `x-offset`/`y-offset` pro všechny vrstvy (`zero-start`
+  zakázaný); po sloučení `check_gcode_bounds` (min ≥ −(poloměr frézy obrysu + 0,1), max ≤ 302/212 mm).
+  **Panel** `panel.py`: více desek v jednom jobu (`generate_job(boards=[{…, placement: {x, y, rot}}], stock=…)`,
+  rotace 0/90/180/270, sloučení po nástrojích; desky se stejnými vstupními soubory = kopie jednoho návrhu → pcb2gcode běží jen jednou, `check_layout` = překryv / mimo polotovar / mimo pracovní
+  plochu → chyba, `auto_arrange`). **Oboustranná deska** `double.py` (`double_sided=True`, nutný `stock`,
+  `flip_axis` x|y): `<název>_A_top.nc` (zarovnávací kolíky ⌀3 mm frézované šroubovicí do hloubky −(tloušťka+2),
+  vrtání, přední izolace) a `<název>_B_bottom.nc` (zrcadlená zadní měď + obrys) – **na skutečném stroji zatím
+  neověřeno**. Výstupy jobu = `JobResult.outputs`; jednotlivé desky pcb2gcode zpracuje v `<job>/_pcbcam_boards/bN/`.
   Moduly: `job.py` (`generate_job`), `gcode.py` (merge/patch), `settings.py` (`DEFAULT_SETTINGS`,
-  pcb2gcode config), `tool_library.py`, `excellon.py`, `__main__.py` (CLI).
+  pcb2gcode config), `tool_library.py`, `excellon.py`, `gerber.py` (čtení Gerberu pro kontroly),
+  `validate.py`, `importer.py` (ZIP/složka → role souborů a desky: `extract_zip`, `classify`),
+  `preview.py` (`board_info`, SVG náhled desky `board_svg`, náhled G-code `gcode_svg`, `gcode_stats` = odhad času),
+  `panel.py`, `double.py`, `__main__.py` (CLI). Testovací vstupy: `tests/data/` (deska), `validate/`, `import/kicad/`
+  (KiCad export oboustranné desky), `panel/`, `double/`.
 - `main.py` – desktopové PyQt6 GUI nad `pcbcam` (sdílí `tool_library.json`).
 - `carvera_web/` – **webový HUB** běžící *uvnitř procesu* Carvera Controller Community **2.3.0**
   (`launcher.py` spustí Controller + aiohttp server ve vlákně). Sledování stavu (jen čtení),
-  notifikace, joby (PCB přes `pcbcam` / obecný G-code), knihovna nástrojů, nástěnka „Chyby a nápady“
-  (`feedback.py`, chyby automaticky s diagnostickým bugreportem). Identifikace uživatele bez přihlášení:
+  notifikace, joby (PCB přes `pcbcam` / obecný G-code; nahrání souborů / ZIP / složky, více desek, rozmístění,
+  oboustranná deska, náhledy SVG, výstupy po stranách, „Opakovat“ = klon jobu), knihovna nástrojů, nástěnka
+  „Chyby a nápady“ (`feedback.py`, chyby automaticky s diagnostickým bugreportem), Historie a statistika
+  (`history.py`: běhy stroje z událostí hubu → `history.jsonl`, opotřebení nástrojů, `/api/stats` záměrně bez rozpadu podle uživatelů/týmů; SSE `history_run_ended`),
+  Kalkulačka V-bitu (jen frontend). Identifikace uživatele bez přihlášení:
   hlavička `X-CW-User` (jméno + nepovinný tým) → `created_by`/`uploaded_by` u jobů, `operator`/`last_upload` ve stavu.
   Jediná akce se strojem = nahrání souboru na SD (`/sd/gcodes`) přes Controller.
   Soubory: `adapter.py`, `core.py`, `server.py`, `security.py`, `jobs.py`, `bugreport.py`, `feedback.py`,
-  `logsetup.py`, `fake_adapter.py`, `fake_server.py`, `static/` (vanilla JS, bez build kroku).
+  `history.py`, `logsetup.py`, `fake_adapter.py`, `fake_server.py`, `static/` (vanilla JS, bez build kroku;
+  `app.js` + moduly stránek `jobs-board.js`, `preview.js`, `layout-editor.js`, `stats.js`, `vbit.js`).
+  Cache náhledů je v `<job>/.preview/` (není v ZIPu ani v klonu).
 - `deploy/` – systemd `--user` jednotka / XDG autostart, bezpečné `start/stop/restart` skripty.
 - `hardware/ext_relay/` – KiCad projekt relé pro výstup Ext Out (odsávání); KiCad úkoly → skilly z globálního CLAUDE.md.
 
@@ -53,7 +75,7 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 - `carvera_web.launcher` ani `python -m carveracontroller` **nespouštět s běžnou konfigurací** (`~/.kivy`):
   Controller se sám připojí k poslednímu spojení = ke skutečné Carveře. Pro testy vždy
   `KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome` (auto-reconnect vypnutý),
-  jiný port (8766), vlastní `--jobs/--log-dir/--bugreports/--feedback/--pid-file`. Na `~/.kivy` nesahat.
+  jiný port (8766), vlastní `--jobs/--log-dir/--bugreports/--feedback/--history/--pid-file`. Na `~/.kivy` nesahat.
 - **Nerestartovat produkční web, když stroj pracuje.** Jen přes `deploy/carvera-web-restart.sh`
   (odmítne při úloze, stavu Tool, přenosu, generování). **`--force` nikdy bez výslovného souhlasu uživatele.**
   Pozor: `restart.sh`/`start.sh` launcher spustí, i když neběží → Controller se připojí ke stroji.
@@ -64,10 +86,10 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 
 ```bash
 # venvy: .venv = pcbcam + GUI (PyQt6, pytest); carvera_web/.venv = web (Controller 2.3.0, aiohttp, pytest)
-.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (168 testů)
+.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (286 testů)
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (436 testů, bez GUI a stroje)
-.venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front --outline --drill [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]; --back = chyba
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (522 testů, bez GUI a stroje)
+.venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front [--back] --outline --drill (opakovat) [--double-sided --stock W,H[,T] --flip-axis x|y] [--boards JSON] [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]
 .venv/bin/python main.py                                    # PyQt GUI
 ```
 
@@ -76,12 +98,14 @@ KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
 **Fake režim** (bez Controlleru i stroje, bezpečný; „Fake scénáře“ na záložce Stav nebo `POST /api/fake/scenario`):
 
 ```bash
-S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br $S/fb; cp tool_library.json $S/
+S=/tmp/cw-fake; mkdir -p $S/jobs $S/logs $S/br $S/fb $S/hist; cp tool_library.json $S/
 carvera_web/.venv/bin/python -m carvera_web.fake_server --port 8799 --speed 4 --tool-wait 8 \
-  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br --feedback $S/fb
+  --jobs $S/jobs --library $S/tool_library.json --log-dir $S/logs --bugreports $S/br --feedback $S/fb \
+  --history $S/hist
 ```
 
-Bez `--jobs/--library/...` sahá fake server na produkční `carvera_web/jobs/` a `tool_library.json`.
+Bez `--jobs/--library/--history/...` sahá fake server na produkční `carvera_web/jobs/`, `tool_library.json`
+a `carvera_web/history/` (fake běhy by se objevily v produkční historii).
 Port 8765 patří produkci. Scénáře: `start`/`job`, `tool_done`, `stop`, `alarm`, `clear_alarm`, `disconnect`,
 `connect`, `disconnect_mid_job`, `disconnect_end` (`--reconnect-after S`, výchozí 6 s).
 
@@ -154,5 +178,5 @@ Postup:
   `main` a `feature/web-hub`.
 - Práce probíhá na větvích typu `feature/web-hub`; `main` (= `origin/main`, 80b6b55 „WIP: stav před migrací
   na nový notebook“) je upstream (`ee6df18`) + jeden WIP commit (dřív 114b901, ten už v žádné větvi není).
-- Commit i push jen na výslovný pokyn uživatele. Necommitovat `carvera_web/jobs/`, `logs/`, `bugreports/`, `feedback/`,
+- Commit i push jen na výslovný pokyn uživatele. Necommitovat `carvera_web/jobs/`, `logs/`, `bugreports/`, `feedback/`, `history/`,
   `run/`, `deploy/carvera-web.conf`, venvy.

@@ -1,0 +1,79 @@
+/* Kalkulačka V-bitu (vbit.js) – linked by vbit.js at mount. Everything scoped under #view-kalkulacka,
+   class names vb-*. */
+#view-kalkulacka .vb-page { display: flex; flex-direction: column; gap: 14px; max-width: 620px; margin: 0 auto; }
+#view-kalkulacka .vb-intro { margin: 0; font-size: 14px; line-height: 1.45; color: var(--muted); }
+#view-kalkulacka .vb-intro b { display: block; color: var(--fg); font-size: 16px; margin-bottom: 2px; }
+#view-kalkulacka .vb-card { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
+#view-kalkulacka .vb-h { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 15px; font-weight: 700; }
+#view-kalkulacka .vb-num { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--accent-50); color: var(--accent-fg); font-size: 12px; font-weight: 700; flex: none; }
+#view-kalkulacka .vb-note { margin: 0; }
+#view-kalkulacka .vb-note:empty { display: none; }
+
+/* 1) fréza: angle + tip in one line */
+#view-kalkulacka .vb-toolline { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+#view-kalkulacka .vb-pair { display: inline-flex; align-items: center; gap: 8px; }
+#view-kalkulacka .vb-lab { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+#view-kalkulacka .vb-unitbox { position: relative; display: inline-flex; align-items: center; }
+#view-kalkulacka .vb-u { position: absolute; right: 10px; color: var(--muted); font-size: 13px; pointer-events: none; }
+#view-kalkulacka input.vb-in-sm { width: 104px; padding-right: 40px; text-align: right; }
+#view-kalkulacka input.vb-in-big { width: 100%; min-height: 48px; font-size: 22px; font-weight: 700; text-align: center; padding-right: 40px; padding-left: 40px; font-variant-numeric: tabular-nums; }
+#view-kalkulacka input.vb-in-big + .vb-u { font-size: 15px; right: 14px; }
+#view-kalkulacka input.vb-in-bad { border-color: var(--st-alarm); box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-alarm) 20%, transparent); }
+
+/* 2) zadání */
+#view-kalkulacka .vb-modes button { padding: 8px 0; font-size: 13.5px; }
+#view-kalkulacka .vb-mainfield { display: flex; flex-direction: column; gap: 6px; }
+#view-kalkulacka .vb-mainfield.hidden { display: none; }
+#view-kalkulacka .vb-stepper { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; gap: 8px; align-items: stretch; }
+#view-kalkulacka .vb-stepper .vb-unitbox { display: flex; }
+#view-kalkulacka .vb-step { height: auto; min-height: 48px; justify-content: center; padding: 0; font-size: 22px; font-weight: 600; }
+
+/* 3) výsledek */
+#view-kalkulacka .vb-result { gap: 6px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent-50) 55%, var(--card)); }
+#view-kalkulacka .vb-res-k { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+#view-kalkulacka .vb-res-v { font-size: 38px; line-height: 1.1; font-weight: 800; color: var(--fg); font-variant-numeric: tabular-nums; }
+#view-kalkulacka .vb-say { margin: 2px 0 0; font-size: 14.5px; line-height: 1.45; }
+#view-kalkulacka .vb-culine { margin: 4px 0 0; font-weight: 700; font-size: 14px; }
+#view-kalkulacka .vb-culine:empty { display: none; }
+#view-kalkulacka .vb-yes { color: var(--st-idle-fg); }
+#view-kalkulacka .vb-no { color: var(--st-alarm-fg); }
+
+/* 4) co změnit */
+#view-kalkulacka .vb-fixbody { display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.45; }
+#view-kalkulacka .vb-fixbody p { margin: 0; }
+#view-kalkulacka .vb-fixlist { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+#view-kalkulacka .vb-fixlist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "k v" "now now"; gap: 0 12px; padding: 8px 12px; border-top: 1px solid var(--line); }
+#view-kalkulacka .vb-fixlist li:first-child { border-top: 0; }
+#view-kalkulacka .vb-fix-k { grid-area: k; color: var(--muted); font-weight: 600; font-size: 13px; align-self: center; }
+#view-kalkulacka .vb-fix-v { grid-area: v; font-size: 16px; font-variant-numeric: tabular-nums; text-align: right; }
+#view-kalkulacka .vb-fix-now { grid-area: now; font-size: 12px; color: var(--faint); }
+#view-kalkulacka .vb-fix-now:empty { display: none; }
+#view-kalkulacka .vb-fixlist li.vb-fix-ok .vb-fix-now { color: var(--st-idle-fg); font-weight: 600; }
+#view-kalkulacka .vb-fix-done { color: var(--st-idle-fg); font-weight: 700; }
+#view-kalkulacka .vb-fixbtn { align-self: flex-start; }
+#view-kalkulacka .vb-fixbtn.hidden { display: none; }
+
+/* 5) podrobnosti */
+#view-kalkulacka .vb-more { gap: 0; }
+#view-kalkulacka .vb-more[open] { gap: 12px; }
+#view-kalkulacka .vb-sum { cursor: pointer; font-weight: 700; font-size: 14px; }
+#view-kalkulacka .vb-sum:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+#view-kalkulacka .vb-moregrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#view-kalkulacka .vb-gapout { margin: 0; font-size: 13.5px; color: var(--muted); }
+#view-kalkulacka .vb-gapout.vb-yes, #view-kalkulacka .vb-gapout.vb-no { font-weight: 600; }
+#view-kalkulacka .vb-gapout.vb-yes { color: var(--st-idle-fg); }
+#view-kalkulacka .vb-gapout.vb-no { color: var(--st-alarm-fg); }
+#view-kalkulacka .vb-drawing svg { display: block; width: 100%; max-width: 420px; height: auto; margin: 0 auto; }
+#view-kalkulacka .vb-x-fr4 { fill: color-mix(in srgb, #7a8f3a 30%, var(--card)); }
+#view-kalkulacka .vb-x-cu { fill: #c87533; }
+#view-kalkulacka .vb-x-cut { fill: var(--card); stroke: var(--accent); stroke-width: 1.2; }
+#view-kalkulacka .vb-x-dim { stroke: var(--fg); stroke-width: 1; }
+#view-kalkulacka .vb-x-txt { fill: var(--fg); font: 600 11px var(--font); }
+#view-kalkulacka .vb-x-mut { fill: var(--muted); font-weight: 500; }
+
+@media (max-width: 560px) {
+  #view-kalkulacka .vb-card { padding: 14px; }
+  #view-kalkulacka .vb-res-v { font-size: 32px; }
+  #view-kalkulacka .vb-moregrid { grid-template-columns: 1fr; }
+}

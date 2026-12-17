@@ -105,6 +105,20 @@ class Env:
         assert r.status == expect, (r.status, j)
         return j
 
+    async def post_files(self, path, files, fields=None, expect=201, headers=None):
+        """Multipart POST: `files` = [(content bytes | Path, filename)] sent as repeated `files` fields
+        (a folder upload sends the relative path as the file name)."""
+        fd = FormData(default_to_multipart=True)
+        for k, v in (fields or {}).items():
+            fd.add_field(k, str(v))
+        for content, filename in files:
+            data = Path(content).read_bytes() if isinstance(content, Path) else content
+            fd.add_field("files", data, filename=filename, content_type="application/octet-stream")
+        r = await self.client.post(path, data=fd, headers=headers if headers is not None else self.headers(json_body=False))
+        j = await r.json()
+        assert r.status == expect, (r.status, j)
+        return j
+
     async def wait_generated(self, job_id, timeout=60):
         t0 = time.time()
         while time.time() - t0 < timeout:

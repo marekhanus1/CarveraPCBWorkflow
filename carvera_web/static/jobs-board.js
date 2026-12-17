@@ -1,0 +1,768 @@
+"use strict";
+// Carvera Hub – PCB job UI: numbered step cards (1 podklady, 2 vrtáky a nástroje, 3 rozmístění,
+// 4 možnosti, 5 generovat, 6 odeslat), upload (files / ZIP / folder) of boards, per-board checklist of
+// the layer files (with per-role replace), layout editor host, double-sided options, outputs (toolpath
+// previews, stats, download / send per output). Loaded before app.js; uses app.js helpers (el, icon,
+// api, jobUrl, messageItems, apiUploadForm, showBanner, …) only at call time.
+
+const JB_ROLES = [
+  ["front", "Přední měď"], ["back", "Zadní měď"], ["outline", "Obrys"],
+  ["drill:pth", "Vrtání PTH"], ["drill:npth", "Vrtání NPTH"], ["ignore", "Ignorovat"],
+];
+const JB_SIDE = { top: "Horní strana", front: "Horní strana", a: "Horní strana", bottom: "Spodní strana", back: "Spodní strana", b: "Spodní strana" };
+const JB_ACCEPT = ".gbr,.ger,.gtl,.gbl,.gko,.gm1,.gml,.gm,.gbo,.gto,.gbs,.gts,.gbp,.gtp,.pho,.art,.drl,.xln,.exc,.txt,.zip,.gbrjob";
+
+// ---------------------------------------------------------------- files from inputs / drag & drop
+// -> [{file, path}] (path = folder-relative name for folder uploads)
+function jbFilesFromInput(inp) {
+  return [...(inp.files || [])].map((f) => ({ file: f, path: f.webkitRelativePath || f.name }));
+}
+async function jbFilesFromDrop(dt) {
+  const items = dt.items ? [...dt.items] : [];
+  const entries = items.map((it) => (it.kind === "file" && it.webkitGetAsEntry ? it.webkitGetAsEntry() : null));
+  if (!entries.length || entries.some((e) => !e)) return [...(dt.files || [])].map((f) => ({ file: f, path: f.name }));
+  const out = [];
+  const readAll = (reader) => new Promise((resolve) => {
+    const acc = [];
+    const next = () => reader.readEntries((batch) => { if (!batch.length) resolve(acc); else { acc.push(...batch); next(); } }, () => resolve(acc));
+    next();
+  });
+  async function walk(entry, prefix) {
+    if (out.length > 500) return;
+    if (entry.isFile) {
+      const f = await new Promise((res) => entry.file(res, () => res(null)));
+      if (f) out.push({ file: f, path: prefix + f.name });
+    } else if (entry.isDirectory) {
+      const kids = await readAll(entry.createReader());
+      for (const k of kids) await walk(k, prefix + entry.name + "/");
+    }
+  }
+  for (const e of entries) await walk(e, "");
+  return out;
+}
+// hidden files, OS junk
+function jbCleanFiles(list) {
+  return list.filter((x) => x.file && !/(^|\/)(\.|__MACOSX\/|Thumbs\.db$|desktop\.ini$)/i.test(x.path));
+}
+function jbFormData(list, extra = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(extra)) if (v !== undefined && v !== null) fd.append(k, String(v));
+  for (const x of list) fd.append("files", x.file, x.path);
+  return fd;
+}
+function jbTotalSize(list) { return list.reduce((a, x) => a + (x.file.size || 0), 0); }
+
+// drop zone behaviour on any element; onFiles([{file, path}])
+function jbDropZone(zone, onFiles) {
+  let depth = 0;
+  zone.addEventListener("dragenter", (e) => { if (!jbHasFiles(e)) return; e.preventDefault(); depth++; zone.classList.add("over"); });
+  zone.addEventListener("dragover", (e) => { if (!jbHasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+  zone.addEventListener("dragleave", () => { depth = Math.max(0, depth - 1); if (!depth) zone.classList.remove("over"); });
+  zone.addEventListener("drop", async (e) => {
+    if (!jbHasFiles(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    depth = 0; zone.classList.remove("over");
+    const files = jbCleanFiles(await jbFilesFromDrop(e.dataTransfer));
+    if (files.length) onFiles(files);
+  });
+}
+function jbHasFiles(e) { return !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files")); }
+// dropping a file next to a zone must not navigate away from the page
+window.addEventListener("dragover", (e) => { if (jbHasFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", (e) => { if (jbHasFiles(e)) e.preventDefault(); });
+
+// ---------------------------------------------------------------- uploads
+// Upload errors in plain Czech. A hub process started before the multi-file upload existed answers
+// 415 "Očekávám Content-Type: application/json." (or 404/405 for the new endpoints).
+function jbUploadError(e) {
+  const code = e && e.code;
+  if (code === "bad_content_type" || (e && e.status === 415)) return "Server běží ve starší verzi a nahrávání souborů nezná – restartuj hub (deploy/carvera-web-restart.sh).";
+  if (e && (e.status === 405 || (e.status === 404 && !code))) return "Server běží ve starší verzi (chybí tato funkce) – restartuj hub.";
+  return (e && e.message) || "Nahrání selhalo.";
+}
+// one file for one role of one board: role = front | back | outline | pth | npth
+async function jbUploadBoardFile(jobId, boardId, role, file, onProgress) {
+  const r = await apiUploadForm(jobUrl(jobId, `/boards/${encodeURIComponent(boardId)}/files/${encodeURIComponent(role)}`),
+    () => { const fd = new FormData(); fd.append("file", file, file.name); return fd; }, onProgress);
+  return jbUnwrap(r);
+}
+async function jbAddBoard(jobId, files, setStatus) {
+  setStatus && setStatus(`Nahrávám ${files.length} soubor${files.length === 1 ? "" : files.length < 5 ? "y" : "ů"}…`);
+  const r = await apiUploadForm(jobUrl(jobId, "/boards"), () => jbFormData(files), (p) => setStatus && setStatus(`Nahrávám… ${Math.round(p * 100)} %`));
+  return r && r.job && r.job.id ? r.job : r;
+}
+
+// ---------------------------------------------------------------- board helpers
+function jbBoards(j) { return j && Array.isArray(j.boards) ? j.boards : null; }
+function jbFiles(b) { return (b && b.files) || {}; }
+function jbHasInputs(j) {
+  const bs = jbBoards(j);
+  if (!bs) return Object.keys((j && j.inputs) || {}).length > 0;
+  return bs.some((b) => { const f = jbFiles(b); return f.front || f.back || f.outline || (f.drills || []).length; });
+}
+function jbHasBack(b) { return !!jbFiles(b).back; }
+function jbSizeText(b) {
+  const s = b && b.size;
+  if (!s || !(s.w > 0) || !(s.h > 0)) return "";
+  const f = (v) => (Math.round(v * 10) / 10).toLocaleString(LOCALE);
+  return `${f(s.w)} × ${f(s.h)} mm`;
+}
+function jbBoardSig(b) { return JSON.stringify([b.name, b.size, b.files, b.copies]); }
+function jbHash(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+// a copy looks exactly like its design: the same preview URL (one image in the browser cache)
+function jbPreviewUrl(jobId, b, layers, mirror) {
+  const q = new URLSearchParams();
+  if (layers) q.set("layers", layers.join(","));
+  q.set("mirror_back", mirror ? "1" : "0");
+  q.set("v", jbHash(JSON.stringify([b.size, b.files])));
+  return jobUrl(jobId, `/boards/${encodeURIComponent(b.copy_of || b.id)}/preview.svg?${q}`);
+}
+// copies of a design ({copy_of, copy_index}) have no files of their own: step 1 lists designs only
+function jbDesigns(j) { return (jbBoards(j) || []).filter((b) => !b.copy_of); }
+function jbPieces(b) { return Math.max(1, Math.round(+b.copies || 1)); }
+// "3 desky (1 návrh × 3)", "5 desek (2 návrhy)", "2 desky"
+function jbCountText(j) {
+  const all = (jbBoards(j) || []).length, d = jbDesigns(j);
+  const n = `${all} ${jbPlural(all, "deska", "desky", "desek")}`;
+  if (all === d.length) return n;
+  if (d.length === 1) return `${n} (1 návrh × ${all})`;
+  return `${n} (${d.length} ${jbPlural(d.length, "návrh", "návrhy", "návrhů")})`;
+}
+function jbUnwrap(r) { return r && r.job && typeof r.job === "object" && r.job.id ? r.job : r; }
+
+// ---------------------------------------------------------------- per-job UI state
+// open: step key -> true/false chosen by the user in this job (otherwise the step decides itself)
+// adding: the "add another board" chooser is open
+const JB = { jobId: null, cards: new Map(), layout: null, outPrev: null, outSel: 0, outSig: "", open: {}, adding: false, busy: false };
+function jbReset(jobId) {
+  JB.jobId = jobId;
+  JB.cards.clear();
+  JB.layout = null;
+  JB.outPrev = null; JB.outSel = 0; JB.outSig = "";
+  JB.open = {}; JB.adding = false;
+  $("boards").replaceChildren();
+  delete $("import-report").dataset.sig;
+  $("import-report").replaceChildren();
+  $("layout-host").replaceChildren();
+  $("outputs-box").replaceChildren();
+  $("outprev-box").replaceChildren();
+  jbSrcStatus("");
+}
+// job JSON from a mutation -> the app shows it (no extra GET)
+function jbApply(job) {
+  if (!job || !job.id || job.id !== selectedJobId) return;
+  currentJob = job;
+  renderJob(false);
+  refreshJobList();
+}
+async function jbPost(path, body) {
+  const id = JB.jobId;
+  return api("POST", jobUrl(id, path), body);
+}
+
+// ---------------------------------------------------------------- step 1: add boards (files / ZIP / folder / drop)
+function jbSrcStatus(text, kind) {
+  const s = $("src-status");
+  s.textContent = text || "";
+  s.classList.toggle("hidden", !text);
+  s.classList.toggle("err", kind === "err");
+  s.classList.toggle("ok", kind === "ok");
+}
+async function jbAddFiles(files) {
+  const j = currentJob;
+  const id = j && j.id;
+  if (!id || !files.length || JB.busy) return;
+  if (j.status === "generating") { jbSrcStatus("✗ Job se právě generuje – počkej na dokončení.", "err"); return; }
+  JB.busy = true;
+  $("ps-src").classList.add("busy");
+  try {
+    const job = jbUnwrap(await jbAddBoard(id, files, (t) => { if (JB.jobId === id) jbSrcStatus(t); }));
+    if (JB.jobId !== id) return;
+    const n = (job && Array.isArray(job.added_boards)) ? job.added_boards.length : 0;
+    jbSrcStatus(n ? `✓ Přidán${n === 1 ? "a 1 deska" : n < 5 ? `y ${n} desky` : `o ${n} desek`}.` : "Žádná nová deska – soubory jsou mezi nepoužitými.", n ? "ok" : "err");
+    JB.adding = false;
+    if (job && job.id) jbApply(job); else loadJob(id);
+    if (job && job.name_auto) setTimeout(() => maybeSuggestName(id), 400);
+  } catch (e) {
+    if (JB.jobId === id) jbSrcStatus("✗ " + jbUploadError(e), "err");
+  } finally { JB.busy = false; $("ps-src").classList.remove("busy"); }
+}
+
+// ---------------------------------------------------------------- render (called from renderJob)
+function jbRender(j, reset) {
+  const boards = jbBoards(j);
+  const v2 = !!boards;
+  if (reset || JB.jobId !== j.id) jbReset(j.id);
+  $("legacy-files").classList.toggle("hidden", v2);
+  const has = v2 && boards.length > 0;
+  // chooser: always for a job without boards, on demand ("Přidat další desku") otherwise
+  const pick = v2 && (!has || JB.adding);
+  $("src-pick").classList.toggle("hidden", !pick);
+  $("src-pick").classList.toggle("compact", has);
+  $("src-title").textContent = has ? "Další deska – jak přidáš její podklady?" : "Jak přidáš podklady z KiCadu?";
+  $("src-cancel-row").classList.toggle("hidden", !has);
+  $("src-more").classList.toggle("hidden", !has || JB.adding);
+  if (!v2) return;
+  jbRenderBoards(j);
+  jbRenderImport(j);
+  if (has) {
+    if (!JB.layout) {
+      JB.layout = cwLayoutEditor({
+        jobId: j.id,
+        previewUrl: (b) => jbPreviewUrl(j.id, b, ["outline", jbFiles(b).front || !jbFiles(b).back ? "front" : "back", "drills"], false),
+        post: (path, body) => jbPost(path, body),
+        onJob: (job) => jbApply(job),
+        onRemoveBoard: (b) => jbRemoveBoard(b),
+      });
+      $("layout-host").append(JB.layout.el);
+    }
+    JB.layout.update(j);
+  }
+  jbRenderDouble(j);
+}
+
+// import messages that the checklist shows live (they would go stale after a fix)
+const JB_LIVE_CODES = new Set(["import_front_missing", "import_outline_missing", "import_no_drill", "import_npth_missing",
+  "import_double_sided", "import_multiple_boards"]);
+function jbRenderImport(j) {
+  const rep = j.import_report || {};
+  // files kept in the job without a role (can still be assigned); older backends: the import report
+  const ignored = Array.isArray(j.unassigned) ? j.unassigned : (Array.isArray(rep.ignored) ? rep.ignored : []);
+  const msgs = (Array.isArray(rep.messages) ? rep.messages : []).filter((m) => !(m && JB_LIVE_CODES.has(m.code)));
+  const box = $("import-report");
+  const sig = JSON.stringify([ignored, msgs, (j.boards || []).map((b) => [b.id, b.name])]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const kids = [];
+  if (msgs.length) kids.push(el("ul", { class: "warnings" }, ...messageItems(msgs)));
+  if (ignored.length) {
+    const boards = j.boards || [];
+    const rows = ignored.map((x) => {
+      const name = String(x.name || "");
+      const roleSel = el("select", { "aria-label": `Použít soubor ${name} jako` });
+      roleSel.append(new Option("nepoužívat", ""));
+      for (const [v, t] of JB_ROLES) if (v !== "ignore") roleSel.append(new Option(t, v));
+      let boardSel = null;
+      if (boards.length > 1) {
+        boardSel = el("select", { "aria-label": `Deska pro soubor ${name}` });
+        boards.forEach((b, i) => boardSel.append(new Option(`${i + 1}. ${b.name}`, b.id)));
+      }
+      roleSel.onchange = async () => {
+        if (!roleSel.value || !boards.length) return;
+        const bid = boardSel ? boardSel.value : boards[0].id;
+        roleSel.disabled = true;
+        try { jbApply(jbUnwrap(await jbPost(`/boards/${encodeURIComponent(bid)}/roles`, { assignments: [jbAssignment(name, roleSel.value)] }))); }
+        catch (e) { roleSel.value = ""; roleSel.disabled = false; showBanner("Přiřazení souboru: " + e.message, "alarm", "roles"); }
+      };
+      return el("li", { class: "jb-unused" },
+        el("div", { class: "jb-unused-t" }, el("span", { class: "mono", text: name }), el("span", { class: "hint", text: String(x.reason || "") })),
+        el("div", { class: "jb-assign" }, roleSel, ...(boardSel ? [boardSel] : [])));
+    });
+    kids.push(el("details", { class: "jb-ignored" }, el("summary", { text: `Nepoužité soubory (${ignored.length})` }),
+      el("p", { class: "hint", text: "Soubory, které nejsou měď, obrys ani vrtání (maska, potisk …). Když se některý rozpoznal špatně, vyber, k čemu patří." }),
+      el("ul", { class: "jb-unused-list" }, ...rows)));
+  }
+  box.replaceChildren(...kids);
+}
+
+function jbAssignment(name, value) {
+  if (value.startsWith("drill:")) return { name, role: "drill", kind: value.slice(6) };
+  return { name, role: value };
+}
+function jbFileRows(b) {
+  const f = jbFiles(b), rows = [];
+  if (f.front) rows.push([f.front.name, "front"]);
+  if (f.back) rows.push([f.back.name, "back"]);
+  if (f.outline) rows.push([f.outline.name, "outline"]);
+  for (const d of f.drills || []) rows.push([d.name, jbDrillKind(d) === "npth" ? "drill:npth" : "drill:pth"]);
+  return rows;
+}
+function jbDrillKind(d) { const k = String(d.kind || "").toLowerCase(); return k === "npth" ? "npth" : k === "pth" ? "pth" : "mixed"; }
+
+// checklist rows of a board: [{key, label, files: [{name, role}], state: ok|miss|warn|opt, note, upload}]
+function jbChecklist(j, b) {
+  const f = jbFiles(b), dbl = !!j.double_sided;
+  const drills = f.drills || [];
+  const pth = drills.filter((d) => jbDrillKind(d) !== "npth"), npth = drills.filter((d) => jbDrillKind(d) === "npth");
+  const rows = [];
+  const fr = (rec, role) => (rec ? [{ name: rec.name, role }] : []);
+  rows.push({ key: "front", label: "Přední měď", files: fr(f.front, "front"), upload: "front",
+    state: f.front ? "ok" : (f.back && !dbl ? "warn" : "miss"),
+    note: f.front ? "" : (f.back && !dbl ? "chybí – frézuje se zadní měď" : "chybí – bez mědi nejde frézovat izolaci") });
+  if (dbl || f.back) {
+    // a back copper file in a single-sided job stops the generation (pcbcam refuses it)
+    rows.push({ key: "back", label: "Zadní měď", files: fr(f.back, "back"), upload: "back",
+      state: f.back ? (dbl ? "ok" : "fix") : "miss",
+      note: f.back ? (dbl ? "" : "Jednostranná deska: zadní měď nepoužij, nebo zapni oboustrannou desku v kroku 4.") : "chybí – potřebná pro oboustrannou desku",
+      ignore: f.back && !dbl ? f.back.name : null });
+  }
+  rows.push({ key: "outline", label: "Obrys", files: fr(f.outline, "outline"), upload: "outline",
+    state: f.outline ? "ok" : "warn", note: f.outline ? "" : "chybí – deska se nevyřízne a neznáme její rozměr" });
+  rows.push({ key: "pth", label: "Vrtání PTH", files: pth.map((d) => ({ name: d.name, role: jbDrillKind(d) === "mixed" ? "drill:mixed" : "drill:pth", mixed: jbDrillKind(d) === "mixed" })),
+    upload: "pth", state: pth.length ? "ok" : "opt", note: pth.length ? "" : "chybí (volitelné) – deska nemá pokovené díry?" });
+  rows.push({ key: "npth", label: "Vrtání NPTH", files: npth.map((d) => ({ name: d.name, role: "drill:npth" })),
+    upload: "npth", state: npth.length ? "ok" : "opt",
+    note: npth.length ? "" : (pth.some((d) => jbDrillKind(d) === "mixed") ? "v jednom souboru s PTH" : "chybí (volitelné) – jen pro montážní díry") });
+  if (!dbl && !f.back) rows.push({ key: "back", label: "Zadní měď", files: [], upload: "back", state: "opt", note: "jen pro oboustranné desky", minor: true });
+  return rows;
+}
+function jbBoardState(j, b) {
+  const rows = jbChecklist(j, b);
+  return rows.some((r) => r.state === "miss") ? "miss" : rows.some((r) => r.state === "fix") ? "fix" : "ok";
+}
+
+function jbRenderBoards(j) {
+  const boards = jbDesigns(j);
+  const host = $("boards");
+  for (const [id, c] of JB.cards) if (!boards.some((b) => b.id === id)) { c.card.remove(); JB.cards.delete(id); }
+  boards.forEach((b, i) => {
+    let c = JB.cards.get(b.id);
+    if (!c) { c = jbBuildCard(j, b); JB.cards.set(b.id, c); }
+    c.num.textContent = String(i + 1);
+    c.num.classList.toggle("hidden", boards.length < 2);
+    jbFillCount(c, j, b);
+    const sig = JSON.stringify([jbBoardSig(b), b.problems, !!j.double_sided, j.status === "generating"]);
+    if (c.sig !== sig) {
+      c.sig = sig;
+      c.board = b;
+      c.name.textContent = b.name || `Deska ${i + 1}`;
+      c.size.textContent = jbSizeText(b) || "rozměr neznámý";
+      c.size.className = "chip plain " + (jbSizeText(b) ? "info" : "off");
+      c.prev.setSize(jbSizeText(b));
+      c.prev.setUrlBuilder((layers, o) => jbPreviewUrl(j.id, b, layers, !!o.mirror_back));
+      jbFillChecklist(c, j, b);
+      const probs = (b.problems || []).map((p) => (typeof p === "string" ? { level: "warning", message: p } : p));
+      c.problems.replaceChildren(...messageItems(probs));
+    }
+    c.del.disabled = boards.length <= 1;
+    c.del.title = boards.length <= 1 ? "Poslední desku nejde odebrat – smaž celý job."
+      : jbPieces(b) > 1 ? "Odebrat desku i všechny její kopie z jobu" : "Odebrat desku z jobu";
+    host.append(c.card);
+  });
+}
+function jbBuildCard(j, b) {
+  const c = { board: b };
+  c.num = el("span", { class: "le-num-badge" });
+  c.name = el("b", { class: "jb-name" });
+  c.size = el("span", { class: "chip plain info" });
+  const ren = el("button", { type: "button", class: "btn ghost icon-btn sm", title: "Přejmenovat desku", "aria-label": "Přejmenovat desku" }, icon("edit"));
+  c.del = el("button", { type: "button", class: "btn ghost sm danger" }, icon("trash"), el("span", { class: "jb-del-t", text: "Odebrat" }));
+  ren.onclick = () => jbRename(c);
+  c.del.onclick = () => jbRemoveBoard(c.board);
+  // number of pieces of this design: [−] N [+]
+  const minus = el("button", { type: "button", class: "btn sm jb-cnt-b", "aria-label": "O kus méně", title: "O kus méně" }, "−");
+  const plus = el("button", { type: "button", class: "btn sm jb-cnt-b", "aria-label": "O kus víc", title: "O kus víc" }, "+");
+  c.cntIn = el("input", { type: "number", class: "jb-cnt-in", min: "1", max: "50", step: "1", inputmode: "numeric",
+    "aria-label": `Počet kusů desky ${b.name}` });
+  c.cntNote = el("span", { class: "hint jb-cnt-note" });
+  c.cntMsg = el("div", { class: "hint jb-cnt-msg hidden" });
+  minus.onclick = () => jbSetCount(c, jbPieces(c.board) - 1);
+  plus.onclick = () => jbSetCount(c, jbPieces(c.board) + 1);
+  c.cntIn.addEventListener("change", () => jbSetCount(c, Math.round(+c.cntIn.value)));
+  c.cntIn.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); c.cntIn.blur(); } });
+  c.cntMinus = minus; c.cntPlus = plus;
+  c.count = el("div", { class: "jb-count", title: "Kolik stejných desek se vyfrézuje z jednoho cuprextitu" },
+    el("span", { class: "jb-cnt-l", text: "Počet kusů" }), minus, c.cntIn, plus, c.cntNote);
+  const hasBack = jbHasBack(b);
+  c.prev = cwPreview({
+    url: (layers, o) => jbPreviewUrl(j.id, c.board, layers, !!o.mirror_back),
+    layers: [
+      { key: "outline", label: "Obrys", on: true, cls: "l-outline" },
+      { key: "front", label: "Přední měď", on: true, cls: "l-front" },
+      { key: "back", label: "Zadní měď", on: !jbFiles(b).front && hasBack, cls: "l-back" },
+      { key: "drills", label: "Díry", on: true, cls: "l-drill" },
+    ],
+    toggles: [{ key: "mirror_back", label: "Pohled zespodu", on: false }],
+    size: jbSizeText(b), alt: `Náhled desky ${b.name}`, height: "300px",
+  });
+  c.list = el("ul", { class: "jb-check", "aria-label": "Soubory desky" });
+  c.problems = el("ul", { class: "warnings jb-missing" });
+  c.card = el("div", { class: "jb-card" },
+    el("div", { class: "jb-head" }, c.num, c.name, c.size, el("span", { class: "spacer" }), c.count, ren, c.del),
+    c.cntMsg,
+    el("div", { class: "jb-body" },
+      el("div", { class: "jb-roles" }, c.list, c.problems),
+      el("div", { class: "jb-prev" }, c.prev.el)));
+  return c;
+}
+const JB_CK_ICON = { ok: "✓", miss: "!", fix: "!", warn: "!", opt: "–" };
+const JB_UPLOAD_ACCEPT = { front: ".gbr,.ger,.gtl,.gbl,.pho,.art", back: ".gbr,.ger,.gbl,.gtl,.pho,.art", outline: ".gbr,.ger,.gko,.gm1,.gml,.gm",
+  pth: ".drl,.xln,.exc,.txt", npth: ".drl,.xln,.exc,.txt" };
+function jbFillChecklist(c, j, b) {
+  const busy = j.status === "generating";
+  c.list.replaceChildren(...jbChecklist(j, b).map((r) => {
+    const st = el("span", { class: "ck-ic", "aria-hidden": "true", text: JB_CK_ICON[r.state] });
+    const files = r.files.map((x) => {
+      const sel = el("select", { class: "ck-role", "aria-label": `Role souboru ${x.name}`, title: "Soubor se rozpoznal špatně? Změň jeho roli." });
+      for (const [v, t] of JB_ROLES) sel.append(new Option(t, v));
+      if (x.mixed) sel.append(new Option("Vrtání PTH + NPTH", "drill:mixed"));
+      sel.value = x.role;
+      sel.disabled = busy;
+      sel.onchange = async () => {
+        const v = sel.value;
+        sel.disabled = true;
+        try { jbApply(jbUnwrap(await jbPost(`/boards/${encodeURIComponent(b.id)}/roles`, { assignments: [jbAssignment(x.name, v)] }))); }
+        catch (e) { sel.value = x.role; sel.disabled = false; showBanner("Změna role: " + e.message, "alarm", "roles"); }
+      };
+      return el("div", { class: "ck-file" }, el("span", { class: "mono ck-fn", title: x.name, text: x.name.split("/").pop() + (x.mixed ? " (PTH + NPTH)" : "") }), sel);
+    });
+    const note = el("span", { class: "ck-note", text: r.note || "" });
+    // replace / add just this file
+    const inp = el("input", { type: "file", class: "vh", accept: JB_UPLOAD_ACCEPT[r.upload] });
+    const upLab = el("label", { class: "btn ghost sm ck-up" + (busy ? " disabled" : "") }, r.files.length ? "změnit" : "nahrát", inp);
+    inp.disabled = busy;
+    inp.addEventListener("change", async () => {
+      const file = inp.files && inp.files[0];
+      inp.value = ""; // the same file can be picked again
+      if (!file) return;
+      note.textContent = `nahrávám ${file.name}…`;
+      row.classList.add("busy");
+      try {
+        const job = await jbUploadBoardFile(j.id, b.id, r.upload, file, (p) => { note.textContent = `nahrávám ${file.name}… ${Math.round(p * 100)} %`; });
+        if (job && job.id) jbApply(job); else loadJob(j.id);
+      } catch (e) {
+        row.classList.remove("busy");
+        row.classList.add("err");
+        note.textContent = "✗ " + jbUploadError(e);
+      }
+    });
+    const acts = [upLab];
+    if (r.ignore) {
+      const ign = el("button", { type: "button", class: "btn sm ck-ign", title: "Soubor přesunout mezi nepoužité" }, "nepoužít");
+      ign.disabled = busy;
+      ign.onclick = async () => {
+        ign.disabled = true;
+        try { jbApply(jbUnwrap(await jbPost(`/boards/${encodeURIComponent(b.id)}/roles`, { assignments: [{ name: r.ignore, role: "ignore" }] }))); }
+        catch (e) { ign.disabled = false; showBanner("Změna role: " + e.message, "alarm", "roles"); }
+      };
+      acts.unshift(ign);
+    }
+    const row = el("li", { class: `ck ck-${r.state}` + (r.minor ? " ck-minor" : "") }, st,
+      el("div", { class: "ck-main" }, el("b", { class: "ck-label", text: r.label }), ...files, note),
+      el("div", { class: "ck-act" }, ...acts));
+    return row;
+  }));
+}
+function jbFillCount(c, j, b) {
+  const n = jbPieces(b);
+  c.board = b;
+  const busy = j.status === "generating" || c.cntBusy;
+  if (document.activeElement !== c.cntIn) c.cntIn.value = String(n);
+  c.cntIn.disabled = busy;
+  c.cntMinus.disabled = busy || n <= 1;
+  c.cntPlus.disabled = busy || n >= 50;
+  c.cntNote.textContent = n > 1 ? `+ ${n - 1} ${jbPlural(n - 1, "kopie", "kopie", "kopií")}` : "";
+  const stock = j.stock && j.stock.w > 0 && j.stock.h > 0;
+  const stockSig = JSON.stringify(j.stock || null);
+  if (c.cntErr && c.cntErrStock !== undefined && c.cntErrStock !== stockSig) c.cntErr = ""; // stale after a stock change
+  const msg = c.cntErr || (n > 1 && !stock ? "Vyber rozměr cuprextitu v kroku 3 – kopie se pak rozmístí automaticky." : "");
+  c.cntMsg.textContent = msg;
+  c.cntMsg.classList.toggle("hidden", !msg);
+  c.cntMsg.classList.toggle("bad", !!c.cntErr);
+}
+async function jbSetCount(c, n) {
+  const b = c.board;
+  if (!b || !Number.isFinite(n)) { if (currentJob) jbFillCount(c, currentJob, b); return; }
+  n = Math.min(50, Math.max(1, n));
+  if (n === jbPieces(b) || c.cntBusy) { if (currentJob) jbFillCount(c, currentJob, b); return; }
+  c.cntBusy = true; c.cntErr = "";
+  if (currentJob) jbFillCount(c, currentJob, b);
+  try {
+    const r = await jbPost(`/boards/${encodeURIComponent(b.id)}/copies`, { count: n });
+    if (r && r.fits === false) {
+      const st = (jbUnwrap(r) || {}).stock;
+      const ov = (r.overflow || []).length;
+      c.cntErr = `Všechny kusy se na cuprextit${st ? ` ${st.w} × ${st.h} mm` : ""} nevejdou${ov ? ` (${ov} ${ov === 1 ? "deska leží" : ov < 5 ? "desky leží" : "desek leží"} vpravo mimo něj)` : ""} – v kroku 3 zvětši rozměr nebo kusy uber.`;
+      c.cntErrStock = JSON.stringify((jbUnwrap(r) || {}).stock || null);
+    }
+    if (n > 1) JB.open.layout = true; // show where the copies went
+    c.cntBusy = false;
+    jbApply(jbUnwrap(r));
+  } catch (e) {
+    c.cntBusy = false;
+    c.cntErr = "Počet kusů: " + e.message;
+    if (currentJob) jbFillCount(c, currentJob, b);
+  }
+}
+async function jbRename(c) {
+  const b = c.board;
+  const name = prompt("Nový název desky:", b.name || "");
+  if (name === null) return;
+  const n = name.trim();
+  if (!n || n === b.name) return;
+  try { jbApply(jbUnwrap(await jbPost(`/boards/${encodeURIComponent(b.id)}/rename`, { name: n }))); }
+  catch (e) { showBanner("Přejmenování desky: " + e.message, "alarm", "roles"); }
+}
+async function jbRemoveBoard(b) {
+  if (!b) return;
+  const n = jbPieces(b) - 1;
+  const q = b.copy_of ? `Odebrat kopii „${b.name}“? (Ubere jeden kus, soubory zůstanou u původní desky.)`
+    : n > 0 ? `Odebrat desku „${b.name}“ z jobu včetně jejích souborů a ${n} ${jbPlural(n, "kopie", "kopií", "kopií")}?`
+    : `Odebrat desku „${b.name}“ z jobu (včetně jejích souborů)?`;
+  if (!confirm(q)) return;
+  try {
+    const r = await api("DELETE", jobUrl(JB.jobId, `/boards/${encodeURIComponent(b.id)}`), {});
+    const job = jbUnwrap(r);
+    if (job && job.id) jbApply(job); else loadJob(JB.jobId);
+  } catch (e) { showBanner("Odebrání desky: " + e.message, "alarm", "roles"); }
+}
+
+// ---------------------------------------------------------------- steps: status, summary, open / closed
+const JB_STEP_KEYS = ["src", "tools", "layout", "opts", "gen", "send"];
+const JB_ST = { ok: ["✓ hotovo", "idle"], miss: ["! chybí", "alarm"], fix: ["! oprav", "alarm"], err: ["! chyba", "alarm"], warn: ["! zkontroluj", "tool"], lock: ["zamčené", "off"], run: ["generuje se…", "run"], opt: ["volitelné", "off"] };
+function jbPlural(n, one, few, many) { return n === 1 ? one : n >= 2 && n <= 4 ? few : many; }
+function jbToolName(role) {
+  const s = document.querySelector(`[data-tool-role="${role}"]`);
+  const t = s && s.value && library && library.tools.find((x) => x.id === s.value);
+  return t ? (Number.isInteger(t.number) ? `T${t.number} ${t.name}` : t.name) : "";
+}
+function jbSteps(j) {
+  const all = jbBoards(j) || [];
+  const boards = jbDesigns(j);
+  const has = jbHasInputs(j);
+  const bStates = boards.map((b) => jbBoardState(j, b));
+  const srcState = !boards.length ? (has ? "ok" : "miss") : bStates.includes("miss") ? "miss" : bStates.includes("fix") ? "fix" : "ok";
+  const gen = j.status === "generating";
+  const stock = j.stock && j.stock.w > 0 && j.stock.h > 0;
+  const layoutErr = (j.layout_messages || []).some((m) => m && m.level === "error");
+  const sent = (j.uploads || []).some((u) => u.status === "done");
+  const st = {}, sum = {};
+  // 1 sources
+  if (!boards.length && !has) { st.src = ""; sum.src = "Nahraj Gerbery a vrtání z KiCadu (ZIP, složka nebo soubory)."; }
+  else {
+    st.src = srcState;
+    const nFiles = boards.reduce((a, b) => a + jbFileRows(b).length, 0);
+    const names = boards.map((b) => b.name).join(", ");
+    sum.src = boards.length === 1
+      ? [names, jbSizeText(boards[0]), `${nFiles} ${jbPlural(nFiles, "soubor", "soubory", "souborů")}`,
+        all.length > 1 ? `${all.length} ${jbPlural(all.length, "kus", "kusy", "kusů")}` : ""].filter(Boolean).join(" · ")
+      : `${jbCountText(j)}: ${names}`;
+    if (srcState === "miss") sum.src = "Chybí soubor – " + sum.src;
+    else if (srcState === "fix") sum.src = "Zkontroluj soubory – " + sum.src;
+  }
+  const unlocked = has;
+  // 2 drills & tools
+  const sizes = j.drill_sizes || [];
+  if (!unlocked) { st.tools = "lock"; sum.tools = "Nejdřív nahraj podklady (krok 1)."; }
+  else {
+    const chosen = [...document.querySelectorAll("#drill-avail input:checked")].map((c) => c.value + " mm");
+    const iso = jbToolName("isolation");
+    st.tools = sizes.length && !chosen.length ? "miss" : "ok";
+    sum.tools = [sizes.length ? `${sizes.length} ${jbPlural(sizes.length, "průměr", "průměry", "průměrů")} děr` + (chosen.length ? `, vrtáky ${chosen.join(", ")}` : " – vyber vrtáky") : "bez děr",
+      iso ? `izolace ${iso}` : ""].filter(Boolean).join(" · ");
+  }
+  // 3 layout
+  const multi = all.length > 1;
+  if (!unlocked || !boards.length) { st.layout = "lock"; sum.layout = "Nejdřív nahraj podklady (krok 1)."; }
+  else if (multi || j.double_sided) {
+    st.layout = !stock || layoutErr ? "warn" : "ok";
+    sum.layout = stock ? `${jbCountText(j)} na cuprextitu ${j.stock.w} × ${j.stock.h} mm` + (layoutErr ? " – desky se překrývají nebo jsou mimo" : "")
+      : `Nastav rozměr cuprextitu a rozmísti ${multi ? "desky" : "desku"}.`;
+  } else {
+    st.layout = stock && layoutErr ? "warn" : "ok";
+    const sz = jbSizeText(boards[0]);
+    sum.layout = `1 deska${sz ? ", " + sz : ""}, počátek v levém dolním rohu` + (stock ? ` · cuprextit ${j.stock.w} × ${j.stock.h} mm` : "");
+  }
+  // 4 options
+  if (!unlocked) { st.opts = "lock"; sum.opts = "Nejdřív nahraj podklady (krok 1)."; }
+  else {
+    const dblBlocked = j.double_sided && (!boards.every(jbHasBack) || !stock);
+    st.opts = dblBlocked ? "miss" : "ok";
+    sum.opts = [j.double_sided ? `Oboustranná (otočení podle osy ${j.flip_axis === "y" ? "Y" : "X"})` : "Jednostranná",
+      $("opt-m118").checked ? "M118 zprávy" : "", $("opt-autoext").checked ? "Auto Ext. Out" : ""].filter(Boolean).join(" · ");
+  }
+  // 5 generate
+  if (!unlocked) { st.gen = "lock"; sum.gen = "Nejdřív nahraj podklady (krok 1)."; }
+  else if (gen) { st.gen = "run"; sum.gen = "pcb2gcode běží…"; }
+  else if (j.ready) {
+    st.gen = "ok";
+    const outs = jbOutputs(j) || [];
+    const t = j.stats && j.stats.est_time_s > 0 ? ` · odhad ${jbFmtDur(j.stats.est_time_s)}` : "";
+    sum.gen = (outs.length > 1 ? `${outs.length} soubory G-code` : "G-code vygenerován") + (multi ? ` · ${jbCountText(j)}` : "") + t;
+  } else if (j.status === "error") { st.gen = "err"; sum.gen = "Generování selhalo – podrobnosti uvnitř."; }
+  else { st.gen = ""; sum.gen = j.error ? "Vstupy se změnily – vygeneruj znovu." : "Připraveno ke generování."; }
+  // 6 send
+  if (!j.ready) { st.send = "lock"; sum.send = "Nejdřív vygeneruj G-code (krok 5)."; }
+  else {
+    st.send = sent ? "ok" : "";
+    const last = (j.uploads || []).slice(-1)[0];
+    sum.send = last ? `Naposledy ${fmtDate(last.ts)} – ${last.remote}` : "Zatím neodesláno.";
+  }
+  // which steps are open by default: the first unfinished one + what needs attention
+  const auto = {
+    src: st.src !== "ok" || JB.adding || (!j.ready && !gen),
+    tools: unlocked && !j.ready && !gen && st.tools !== "ok" ? true : unlocked && !j.ready && !j.error && j.status === "draft",
+    layout: unlocked && (multi || !!j.double_sided) && !j.ready,
+    opts: st.opts === "miss",
+    gen: unlocked,
+    send: !!j.ready,
+  };
+  for (const k of JB_STEP_KEYS) {
+    const card = $("ps-" + k), head = $(`ps-${k}-head`);
+    const s = st[k] || "";
+    const locked = s === "lock";
+    const open = !locked && (k in JB.open ? JB.open[k] : auto[k]);
+    card.classList.toggle("open", open);
+    card.classList.toggle("locked", locked);
+    card.dataset.state = s;
+    head.setAttribute("aria-expanded", open ? "true" : "false");
+    head.setAttribute("aria-disabled", locked ? "true" : "false");
+    $(`ps-${k}-sum`).textContent = sum[k] || "";
+    const badge = JB_ST[s];
+    $(`ps-${k}-st`).replaceChildren(...(badge ? [el("span", { class: "chip " + badge[1], text: badge[0] })] : []));
+  }
+  const gb = $("btn-generate"), gt = gb.lastChild;
+  if (gt && gt.nodeType === Node.TEXT_NODE) gt.textContent = j.ready || j.error ? "Vygenerovat znovu" : "Vygenerovat G-code";
+  $("layout-lead").textContent = multi
+    ? "Rozmísti desky na cuprextit: táhni je myší, nebo zvol „Rozmístit automaticky“."
+    : "Jedna deska: G-code má počátek v levém dolním rohu desky. Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde.";
+}
+function jbToggleStep(k) {
+  const card = $("ps-" + k);
+  if (card.classList.contains("locked")) return;
+  JB.open[k] = !card.classList.contains("open");
+  if (currentJob) jbSteps(currentJob);
+}
+
+// ---------------------------------------------------------------- double-sided
+function jbRenderDouble(j) {
+  const boards = jbDesigns(j);
+  const anyBack = boards.some(jbHasBack);
+  const allBack = boards.length && boards.every(jbHasBack);
+  const stock = j.stock && j.stock.w > 0 && j.stock.h > 0;
+  const cb = $("opt-double"), sel = $("opt-flip");
+  const on = !!j.double_sided;
+  if (document.activeElement !== cb) cb.checked = on;
+  if (document.activeElement !== sel) sel.value = j.flip_axis === "y" ? "y" : "x";
+  const noBack = boards.filter((b) => !jbHasBack(b)).map((b) => b.name);
+  const blocked = !anyBack ? "Žádná deska nemá zadní měď (B_Cu) – nahraj ji, nebo souboru přiřaď roli Zadní měď."
+    : !allBack ? `Oboustranná deska potřebuje zadní měď (B_Cu) u každé desky – chybí u: ${noBack.join(", ")}.`
+    : !stock ? "Nejdřív nastav rozměr cuprextitu v kroku 3 (Rozmístění na desce) – podle něj se umístí zarovnávací kolíky." : "";
+  cb.disabled = !!blocked && !on;
+  sel.disabled = !on;
+  const hint = $("double-hint");
+  hint.textContent = blocked;
+  hint.classList.toggle("bad", !!blocked && on);
+  $("double-how").classList.toggle("hidden", !on);
+}
+async function jbSetOptions(body) {
+  const id = JB.jobId;
+  try { jbApply(jbUnwrap(await api("POST", jobUrl(id, "/options"), body))); hideBanner("options"); }
+  catch (e) { showBanner("Oboustranná deska: " + e.message, "alarm", "options"); if (id === selectedJobId) loadJob(id); }
+}
+// called once from app.js (this file loads before app.js, so no DOM / helper access at load time)
+function jbInit() {
+  for (const k of JB_STEP_KEYS) $(`ps-${k}-head`).addEventListener("click", () => jbToggleStep(k));
+  for (const id of ["src-zip", "src-dir", "src-files"]) {
+    const inp = $(id);
+    inp.addEventListener("change", () => {
+      const files = jbCleanFiles(jbFilesFromInput(inp));
+      const picked = (inp.files || []).length;
+      inp.value = ""; // picking the same file / folder again must fire "change" again
+      if (!files.length) { jbSrcStatus(picked ? "✗ Ve výběru nejsou žádné použitelné soubory (jen skryté / systémové)." : "", "err"); return; }
+      jbAddFiles(files);
+    });
+  }
+  jbDropZone($("ps-src"), (files) => { if (!$("ps-src").classList.contains("locked")) jbAddFiles(files); });
+  $("btn-add-board").addEventListener("click", () => { JB.adding = true; JB.open.src = true; jbSrcStatus(""); if (currentJob) renderJob(false); $("src-pick").scrollIntoView({ block: "nearest" }); });
+  $("src-cancel").addEventListener("click", () => { JB.adding = false; jbSrcStatus(""); if (currentJob) renderJob(false); });
+  for (const id of ["opt-m118", "opt-autoext"]) $(id).addEventListener("change", () => { if (currentJob) jbSteps(currentJob); });
+  $("drill-avail").addEventListener("change", () => { if (currentJob) jbSteps(currentJob); });
+  document.querySelectorAll("[data-tool-role]").forEach((s) => s.addEventListener("change", () => { if (currentJob) jbSteps(currentJob); }));
+  $("opt-double").addEventListener("change", () => jbSetOptions({ double_sided: $("opt-double").checked, flip_axis: $("opt-flip").value }));
+  $("opt-flip").addEventListener("change", () => jbSetOptions({ flip_axis: $("opt-flip").value }));
+}
+
+// ---------------------------------------------------------------- outputs (after generation)
+function jbOutputs(j) { return j && Array.isArray(j.outputs) ? j.outputs.filter((o) => o && typeof o === "object") : null; }
+function jbSideLabel(o, i) { return JB_SIDE[String(o.side || "").toLowerCase()] || (o.side ? String(o.side) : ""); }
+function jbOutputTitle(o, i) { return String(o.title || jbSideLabel(o, i) || o.file || `Výstup ${i + 1}`); }
+function jbOutputDownload(j, i) { return jobUrl(j.id, `/outputs/${i}/gcode`); }
+function jbFmtDur(s) {
+  s = Math.max(0, Math.round(+s || 0));
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? `${h} h ${m} min` : `${Math.max(1, m)} min`;
+}
+function jbFmtLen(mm) {
+  if (!(mm >= 0)) return "–";
+  return mm >= 1000 ? `${(mm / 1000).toLocaleString(LOCALE, { maximumFractionDigits: 2 })} m` : `${Math.round(mm).toLocaleString(LOCALE)} mm`;
+}
+function jbStatsNode(stats) {
+  if (!stats || typeof stats !== "object") return null;
+  const tools = Array.isArray(stats.tools) ? stats.tools : [];
+  const kids = [];
+  const kv = [];
+  if (stats.est_time_s > 0) kv.push(["Odhad času", jbFmtDur(stats.est_time_s)]);
+  const total = tools.reduce((a, t) => a + (+t.cut_length_mm || 0), 0);
+  if (total > 0) kv.push(["Délka řezu celkem", jbFmtLen(total)]);
+  if (tools.length) kv.push(["Nástrojů", String(tools.length)]);
+  if (stats.tool_changes > 0) kv.push(["Výměn nástroje", String(stats.tool_changes)]);
+  if (kv.length) kids.push(el("div", { class: "jb-stats" }, ...kv.map(([k, v]) => el("div", { class: "stat" }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v })))));
+  if (tools.length) {
+    kids.push(el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" },
+      el("thead", {}, el("tr", {}, el("th", { text: "Tool" }), el("th", { text: "Název" }), el("th", { class: "num", text: "Délka řezu" }),
+        el("th", { class: "num", text: "Zanoření" }), el("th", { class: "num", text: "Čas" }))),
+      el("tbody", {}, ...tools.map((t) => el("tr", {},
+        el("td", {}, Number.isInteger(t.number) ? el("span", { class: "tno", text: `T${t.number}` }) : "–"),
+        el("td", {}, el("b", { text: String(t.name || "–") })),
+        el("td", { class: "num", text: +t.cut_length_mm > 0 ? jbFmtLen(+t.cut_length_mm) : "–" }),
+        el("td", { class: "num", text: t.plunges != null ? String(t.plunges) : "–" }),
+        el("td", { class: "num", text: (t.cut_time_s || t.est_time_s) > 0 ? jbFmtDur(t.cut_time_s || t.est_time_s) : "–" })))))));
+  }
+  return kids.length ? el("div", { class: "jb-statsbox" }, ...kids) : null;
+}
+// returns true when the outputs UI is used (the old single download / send button is hidden).
+// outputs-box (step 6): order + one row per output with download / send;
+// outprev-box (step 5): toolpath preview (tab per output) + statistics.
+function jbRenderOutputs(j) {
+  const outs = jbOutputs(j);
+  const box = $("outputs-box"), pbox = $("outprev-box");
+  const use = !!(j.ready && outs && outs.length);
+  box.classList.toggle("hidden", !use);
+  pbox.classList.toggle("hidden", !use);
+  if (!use) { box.replaceChildren(); pbox.replaceChildren(); JB.outSig = ""; JB.outPrev = null; return false; }
+  const sig = JSON.stringify([j.id, outs, j.stats, j.double_sided, j.flip_axis, j.result && j.result.finished]);
+  if (sig === JB.outSig) { jbUpdateSendButtons(); return true; }
+  JB.outSig = sig;
+  if (JB.outSel >= outs.length) JB.outSel = 0;
+  const kids = [];
+  if (j.double_sided && outs.length > 1) {
+    const axis = j.flip_axis === "y" ? "Y" : "X";
+    kids.push(el("ol", { class: "jb-order" },
+      el("li", {}, el("b", { text: "1. Horní strana" }), " – vyvrtají se díry a zarovnávací kolíky, vyfrézuje se horní měď."),
+      el("li", {}, el("b", { text: "2. Spodní strana" }), ` – desku otoč podle osy ${axis}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`)));
+  }
+  kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
+    const send = el("button", { type: "button", class: "btn primary sm js-send-output", "data-n": String(i) }, icon("send"), "Odeslat do Carvery");
+    send.onclick = () => sendJob(i);
+    const side = jbSideLabel(o, i);
+    return el("li", { class: "jb-out" },
+      el("span", { class: "le-num-badge", text: String(i + 1) }),
+      el("div", { class: "jb-out-body" },
+        el("div", {}, el("b", { text: jbOutputTitle(o, i) }), ...(side && side !== jbOutputTitle(o, i) ? [el("span", { class: "chip plain info jb-side", text: side })] : [])),
+        el("div", { class: "hint mono", text: String(o.sd_name || o.file || "") })),
+      el("div", { class: "btnrow" },
+        el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout"), send));
+  })));
+  box.replaceChildren(...kids);
+  // toolpath preview with one tab per output
+  const tabs = outs.length > 1 ? el("div", { class: "seg jb-outtabs", role: "tablist", "aria-label": "Náhled dráhy nástroje" },
+    ...outs.map((o, i) => el("button", { type: "button", role: "tab", class: i === JB.outSel ? "on" : "", "aria-selected": i === JB.outSel ? "true" : "false",
+      text: `${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}`, title: jbOutputTitle(o, i), onclick: () => { JB.outSel = i; JB.outSig = ""; jbRenderOutputs(currentJob); } }))) : null;
+  const v = jbHash(sig);
+  JB.outPrev = cwPreview({ url: () => jobUrl(j.id, `/outputs/${JB.outSel}/preview.svg?v=${v}`), alt: "Náhled dráhy nástroje", height: "360px" });
+  const nb = (jbBoards(j) || []).length;
+  const pk = [el("h4", { text: "Náhled dráhy nástroje" }), ...(nb > 1 ? [el("p", { class: "hint jb-outcount", text: `Na cuprextitu: ${jbCountText(j)} – výměn nástroje je stejně jako u jedné desky.` })] : []),
+    ...(tabs ? [tabs] : []), JB.outPrev.el];
+  const o = outs[JB.outSel] || {};
+  const st = jbStatsNode(o.stats || (outs.length === 1 || !o.stats ? j.stats : null));
+  if (st) pk.push(el("h4", { text: outs.length > 1 && o.stats ? `Statistika – ${jbOutputTitle(o, JB.outSel)}` : "Statistika" }), st);
+  pbox.replaceChildren(...pk);
+  jbUpdateSendButtons();
+  return true;
+}
+function jbUpdateSendButtons() {
+  const reason = sendBlockReason();
+  const ok = !!(currentJob && currentJob.ready && currentJob.id === selectedJobId);
+  document.querySelectorAll(".js-send-output").forEach((b) => { b.disabled = !!reason || !ok; b.title = reason; });
+}

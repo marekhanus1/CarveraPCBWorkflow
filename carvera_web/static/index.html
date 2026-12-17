@@ -7,6 +7,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Carvera Hub</title>
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/extra.css">
 <script src="/static/theme.js"></script>
 </head>
 <body>
@@ -48,6 +49,11 @@
   <symbol id="i-thumb" viewBox="0 0 24 24"><path d="M7 11v9H4v-9z"/><path d="M7 11l4-8a2.5 2.5 0 0 1 3 3l-1 4h5.5a2 2 0 0 1 2 2.3l-1.2 6.5a2 2 0 0 1-2 1.7H7"/></symbol>
   <symbol id="i-idea" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 15.5h.01M12 15.5h.01M15.5 15.5h.01M8.5 19h.01M12 19h3.5"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-14 5.3L4 15"/><path d="M4 20v-5h5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
   <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></symbol>
 </svg>
 
@@ -59,6 +65,8 @@
       <button class="tab active" data-view="status" aria-label="Stav"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg><span class="full">Stav</span><span class="short" aria-hidden="true">Stav</span><i class="dot st-off" id="nav-dot" aria-hidden="true"></i></button>
       <button class="tab" data-view="jobs" aria-label="Joby"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="full">Joby</span><span class="short" aria-hidden="true">Joby</span><em class="count hidden" id="nav-jobs-count"></em></button>
       <button class="tab" data-view="library" aria-label="Nástroje"><svg class="i" aria-hidden="true"><use href="#i-tool"/></svg><span class="full">Nástroje</span><span class="short" aria-hidden="true">Nástroje</span><em class="count hidden" id="nav-lib-count"></em></button>
+      <button class="tab" data-view="kalkulacka" aria-label="Kalkulačka V-bitu"><svg class="i" aria-hidden="true"><use href="#i-calc"/></svg><span class="full">Kalkulačka</span><span class="short" aria-hidden="true">V-bit</span></button>
+      <button class="tab" data-view="historie" aria-label="Historie a statistika"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg><span class="full">Historie</span><span class="short" aria-hidden="true">Historie</span></button>
       <button class="tab" data-view="chyby" aria-label="Chyby a nápady"><svg class="i" aria-hidden="true"><use href="#i-bug"/></svg><span class="full">Chyby a nápady</span><span class="short" aria-hidden="true">Chyby</span><em class="count hidden" id="nav-fb-count"></em></button>
     </nav>
     <div class="side-sep"></div>
@@ -245,7 +253,7 @@
                 <button type="button" data-filter="gcode" aria-pressed="false">G-code</button>
               </div>
               <div class="newjob">
-                <input id="new-job-name" type="text" placeholder="Název nového jobu" maxlength="80" aria-label="Název nového jobu">
+                <input id="new-job-name" type="text" placeholder="Název nového jobu (nepovinné)" maxlength="80" aria-label="Název nového jobu">
                 <div class="row">
                   <button type="button" id="btn-new-pcb" class="btn primary sm"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Nový PCB job</button>
                   <button type="button" id="btn-new-gcode" class="btn sm"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Nový G-code job</button>
@@ -267,53 +275,139 @@
                   <div class="hint dh-sd" id="job-sd">Soubor na SD: <span class="mono" id="job-sd-name">–</span></div>
                   <div class="hint mono" id="job-id"></div>
                   <div class="hint dh-who hidden" id="job-who"></div>
+                  <div class="hint dh-clone hidden" id="job-clone"></div>
                 </div>
                 <span id="job-status" class="chip">–</span>
                 <span class="spacer"></span>
+                <div class="dh-actions">
+                <button type="button" id="btn-repeat" class="btn sm" title="Zkopíruje job se stejnými soubory a nastavením a hned vygeneruje G-code"><svg class="i sm" aria-hidden="true"><use href="#i-repeat"/></svg>Opakovat</button>
+                <button type="button" id="btn-repeat-edit" class="btn sm ghost" title="Zkopíruje job a otevře kopii – můžeš změnit nastavení a pak vygenerovat"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg>Upravit a opakovat</button>
                 <button type="button" id="btn-delete" class="btn sm ghost danger"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg>Smazat</button>
+                </div>
               </div>
 
-              <!-- PCB inputs -->
-              <div id="pcb-inputs" class="hidden">
-                <ol class="steps" aria-label="Postup">
-                  <li class="step" id="step-1"><span class="n">1</span><span>Vstupy</span></li>
-                  <li class="step" id="step-2"><span class="n">2</span><span>Díry</span></li>
-                  <li class="step" id="step-3"><span class="n">3</span><span>Nástroje</span></li>
-                  <li class="step" id="step-4"><span class="n">4</span><span>Výsledek a odeslání</span></li>
-                </ol>
-                <div class="section first">
-                  <h3><span class="n">1</span>Vstupní soubory (KiCad)</h3>
-                  <div class="files">
-                    <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="fs-body"><span class="ft">Front Copper (F_Cu .gbr)</span><span class="fn in-state" data-state="front">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="front" accept=".gbr,.ger,.gtl,.gbl,.pho,.art"></label>
-                    <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-pcb"/></svg><span class="fs-body"><span class="ft">Edge Cuts (.gbr)</span><span class="fn in-state" data-state="outline">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="outline" accept=".gbr,.ger,.gko,.gm1,.gml,.gm"></label>
-                    <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-chip"/></svg><span class="fs-body"><span class="ft">Vrtání (.drl / .xln / .exc)</span><span class="fn in-state" data-state="drill">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="drill" accept=".drl,.xln,.exc"></label>
+              <!-- PCB job: numbered steps (each a collapsible card with a status and a one-line summary) -->
+              <div id="pcb-inputs" class="psteps hidden">
+                <section class="pstep" id="ps-src" data-step="src" aria-labelledby="ps-src-head">
+                  <button type="button" class="ps-head" id="ps-src-head" aria-expanded="false" aria-controls="ps-src-body">
+                    <span class="ps-n" aria-hidden="true">1</span>
+                    <span class="ps-tt"><b>Podklady z KiCadu</b><span class="ps-sum" id="ps-src-sum"></span></span>
+                    <span class="ps-st" id="ps-src-st"></span>
+                    <svg class="i sm ps-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                  </button>
+                  <div class="ps-body" id="ps-src-body">
+                    <div id="boards" class="jb-boards"></div>
+                    <div id="src-pick" class="src-pick">
+                      <div class="src-title" id="src-title">Jak přidáš podklady z KiCadu?</div>
+                      <div class="src-choices">
+                        <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-zip"/></svg><b>Nahrát ZIP</b><span>archiv s Gerbery a vrtáním</span><input type="file" id="src-zip" class="vh" accept=".zip,application/zip"></label>
+                        <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><b>Vybrat složku</b><span>složka, kam KiCad vykreslil Gerbery</span><input type="file" id="src-dir" class="vh" multiple webkitdirectory directory></label>
+                        <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><b>Vybrat soubory</b><span>F_Cu, Edge_Cuts, .drl … (víc najednou)</span><input type="file" id="src-files" class="vh" multiple accept=".gbr,.ger,.gtl,.gbl,.gko,.gm1,.gml,.gm,.gbo,.gto,.gbs,.gts,.gbp,.gtp,.pho,.art,.drl,.xln,.exc,.txt,.zip,.gbrjob"></label>
+                      </div>
+                      <div class="hint src-drop">nebo sem přetáhni soubory, ZIP nebo celou složku</div>
+                      <div class="src-cancel hidden" id="src-cancel-row"><button type="button" class="btn ghost sm" id="src-cancel">Zrušit</button></div>
+                    </div>
+                    <div class="dz-status hidden" id="src-status" role="status"></div>
+                    <div id="import-report" class="jb-import"></div>
+                    <div class="src-more" id="src-more"><button type="button" class="btn sm" id="btn-add-board"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Přidat další desku</button>
+                      <span class="hint">víc desek v jednom jobu – rozmístíš je v kroku 3</span></div>
+                    <div class="files hidden" id="legacy-files">
+                      <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span class="fs-body"><span class="ft">Přední měď (F_Cu .gbr)</span><span class="fn in-state" data-state="front">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="front" accept=".gbr,.ger,.gtl,.gbl,.pho,.art"></label>
+                      <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-pcb"/></svg><span class="fs-body"><span class="ft">Obrys (Edge_Cuts .gbr)</span><span class="fn in-state" data-state="outline">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="outline" accept=".gbr,.ger,.gko,.gm1,.gml,.gm"></label>
+                      <label class="fileslot"><svg class="i" aria-hidden="true"><use href="#i-chip"/></svg><span class="fs-body"><span class="ft">Vrtání (.drl / .xln / .exc)</span><span class="fn in-state" data-state="drill">–</span></span><span class="fs-pick">Vybrat</span><input type="file" class="vh" data-role="drill" accept=".drl,.xln,.exc"></label>
+                    </div>
                   </div>
-                </div>
+                </section>
 
-                <div class="section"><div class="two">
-                  <div>
-                    <h3><span class="n">2</span>Díry a dostupné vrtáky</h3>
-                    <div id="drill-none" class="hint">Po nahrání souboru vrtání se zde ukážou průměry děr.</div>
-                    <div id="drill-box" class="hidden">
-                      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Průměr díry</th><th class="num">Počet</th></tr></thead><tbody id="drill-sizes"></tbody></table></div>
-                      <div id="drill-avail" class="drills" role="group" aria-label="Dostupné vrtáky"></div>
-                      <p class="hint">Zaškrtni vrtáky, které máš. pcb2gcode zaokrouhlí díry na nejbližší dostupný vrták; díry ≥ min. průměr se frézují (milldrill).
-                        Otáčky, posuv a hloubku vrtání bere každý vrták ze své karty v knihovně nástrojů.</p>
+                <section class="pstep" id="ps-tools" data-step="tools" aria-labelledby="ps-tools-head">
+                  <button type="button" class="ps-head" id="ps-tools-head" aria-expanded="false" aria-controls="ps-tools-body">
+                    <span class="ps-n" aria-hidden="true">2</span>
+                    <span class="ps-tt"><b>Vrtáky a nástroje</b><span class="ps-sum" id="ps-tools-sum"></span></span>
+                    <span class="ps-st" id="ps-tools-st"></span>
+                    <svg class="i sm ps-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                  </button>
+                  <div class="ps-body" id="ps-tools-body"><div class="two">
+                    <div>
+                      <h4 class="ps-h">Díry a dostupné vrtáky</h4>
+                      <div id="drill-none" class="hint">Po nahrání souboru vrtání se zde ukážou průměry děr.</div>
+                      <div id="drill-box" class="hidden">
+                        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Průměr díry</th><th class="num">Počet</th></tr></thead><tbody id="drill-sizes"></tbody></table></div>
+                        <div id="drill-avail" class="drills" role="group" aria-label="Dostupné vrtáky"></div>
+                        <p class="hint">Zaškrtni vrtáky, které máš. Díry se zaokrouhlí na nejbližší dostupný vrták; větší díry se frézují.
+                          Otáčky, posuv a hloubku vrtání bere každý vrták ze své karty v knihovně nástrojů.</p>
+                      </div>
                     </div>
+                    <div>
+                      <h4 class="ps-h">Nástroje</h4>
+                      <div class="roles">
+                        <label class="f">Izolace <select data-tool-role="isolation"></select></label>
+                        <label class="f">Obrys <select data-tool-role="outline"></select></label>
+                        <label class="f">Frézované díry <select data-tool-role="milldrill"></select></label>
+                      </div>
+                    </div>
+                  </div></div>
+                </section>
+
+                <section class="pstep" id="ps-layout" data-step="layout" aria-labelledby="ps-layout-head">
+                  <button type="button" class="ps-head" id="ps-layout-head" aria-expanded="false" aria-controls="ps-layout-body">
+                    <span class="ps-n" aria-hidden="true">3</span>
+                    <span class="ps-tt"><b>Rozmístění na desce</b><span class="ps-sum" id="ps-layout-sum"></span></span>
+                    <span class="ps-st" id="ps-layout-st"></span>
+                    <svg class="i sm ps-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                  </button>
+                  <div class="ps-body" id="ps-layout-body">
+                    <p class="hint ps-lead" id="layout-lead"></p>
+                    <div id="layout-host"></div>
                   </div>
-                  <div>
-                    <h3><span class="n">3</span>Nástroje a volby</h3>
-                    <div class="roles">
-                      <label class="f">Izolace <select data-tool-role="isolation"></select></label>
-                      <label class="f">Obrys <select data-tool-role="outline"></select></label>
-                      <label class="f">Frézované díry <select data-tool-role="milldrill"></select></label>
+                </section>
+
+                <section class="pstep" id="ps-opts" data-step="opts" aria-labelledby="ps-opts-head">
+                  <button type="button" class="ps-head" id="ps-opts-head" aria-expanded="false" aria-controls="ps-opts-body">
+                    <span class="ps-n" aria-hidden="true">4</span>
+                    <span class="ps-tt"><b>Možnosti</b><span class="ps-sum" id="ps-opts-sum"></span></span>
+                    <span class="ps-st" id="ps-opts-st"></span>
+                    <svg class="i sm ps-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                  </button>
+                  <div class="ps-body" id="ps-opts-body">
+                    <div class="jb-double" id="double-section">
+                      <label class="check"><input type="checkbox" id="opt-double"><span>Oboustranná deska<small>Dva G-code soubory: horní a spodní strana.</small></span></label>
+                      <label class="f jb-flip">Jak desku otočíš
+                        <select id="opt-flip"><option value="x">Otočit podle osy X</option><option value="y">Otočit podle osy Y</option></select></label>
                     </div>
+                    <div class="hint" id="double-hint"></div>
+                    <ol class="hint jb-how hidden" id="double-how">
+                      <li>Nejdřív se vyvrtají zarovnávací kolíky (skrz desku do podložky) a díry, pak se vyfrézuje horní strana.</li>
+                      <li>Po první straně desku otoč podle zvolené osy a nasaď ji na kolíky. Work origin v Controlleru neměň.</li>
+                      <li>Spusť druhý soubor – vyfrézuje spodní stranu a obrys.</li>
+                    </ol>
                     <label class="check mt"><input type="checkbox" id="opt-m118" checked><span>M118 zprávy s názvem nástroje při výměně<small>konzole Controlleru</small></span></label>
                     <label class="check"><input type="checkbox" id="opt-autoext"><span>Auto Ext. Out (M331.3) – odsávání se zapíná a vypíná automaticky s frézou<small>Vyžaduje Community firmware ≥ 2.2.0c a odsávání připojené na relé Ext Out. Starší firmware řádek ignoruje, proto je výchozí vypnuto.</small></span></label>
+                  </div>
+                </section>
+
+                <section class="pstep" id="ps-gen" data-step="gen" aria-labelledby="ps-gen-head">
+                  <button type="button" class="ps-head" id="ps-gen-head" aria-expanded="false" aria-controls="ps-gen-body">
+                    <span class="ps-n" aria-hidden="true">5</span>
+                    <span class="ps-tt"><b>Generovat G-code</b><span class="ps-sum" id="ps-gen-sum"></span></span>
+                    <span class="ps-st" id="ps-gen-st"></span>
+                    <svg class="i sm ps-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                  </button>
+                  <div class="ps-body" id="ps-gen-body">
                     <div class="genrow"><button type="button" id="btn-generate" class="btn primary"><svg class="i sm" aria-hidden="true"><use href="#i-play"/></svg>Vygenerovat G-code</button>
                       <span id="gen-state"></span></div>
+                    <div id="ps-gen-slot"></div>
                   </div>
-                </div></div>
+                </section>
+
+                <section class="pstep" id="ps-send" data-step="send" aria-labelledby="ps-send-head">
+                  <button type="button" class="ps-head" id="ps-send-head" aria-expanded="false" aria-controls="ps-send-body">
+                    <span class="ps-n" aria-hidden="true">6</span>
+                    <span class="ps-tt"><b>Odeslat do Carvery</b><span class="ps-sum" id="ps-send-sum"></span></span>
+                    <span class="ps-st" id="ps-send-st"></span>
+                    <svg class="i sm ps-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+                  </button>
+                  <div class="ps-body" id="ps-send-body"><div id="ps-send-slot"></div></div>
+                </section>
               </div>
 
               <!-- G-code input -->
@@ -326,16 +420,18 @@
                 </div>
               </div>
 
+              <div id="job-tail">
               <div id="job-error" class="warn err hidden"></div>
 
               <div id="job-result" class="section hidden">
-                <h3><span class="n" id="result-n">4</span>Výsledek</h3>
+                <h3 id="result-h">Výsledek</h3>
                 <ul id="warnings" class="warnings"></ul>
                 <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th class="num">Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table></div>
                 <div id="sections-box" class="hidden">
                   <h4>Sekce programu</h4>
                   <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th class="num">Řádky</th></tr></thead><tbody id="sections-table"></tbody></table></div>
                 </div>
+                <div id="outprev-box" class="jb-outbox hidden"></div>
                 <div id="svgs" class="previews"></div>
                 <details id="stderr-box" class="stderr hidden"><summary>Výstup pcb2gcode (stderr)</summary><pre id="stderr"></pre></details>
                 <div class="downloads">
@@ -353,9 +449,11 @@
                     Úlohu pak spusť v Controlleru (origin, autolevel …). Lze jen když je stroj připojený a v Idle.
                     <b id="send-reason" class="send-reason hidden"></b></div>
                 </div>
+                <div id="outputs-box" class="jb-outbox hidden"></div>
                 <div id="send-msg" class="msg"></div>
                 <h4>Historie odeslání</h4>
                 <ul id="upload-history" class="log"></ul>
+              </div>
               </div>
             </div>
           </section>
@@ -388,6 +486,7 @@
                 <label class="f">Krok do hloubky [mm] <input name="stepdown_mm" inputmode="decimal"></label>
                 <label class="f">Hloubka [mm, záporná] <input name="depth_mm" inputmode="decimal"></label>
                 <label class="f">Úhel V-bitu [°] <input name="angle_deg" inputmode="decimal"></label>
+                <label class="f">Limit opotřebení (m) <input name="wear_limit_m" inputmode="decimal" placeholder="nepovinné" title="Délka řezu, po které je čas nástroj vyměnit – Historie pak ukazuje opotřebení v %"></label>
                 <label class="f full">Poznámka <input name="notes"></label>
                 <div class="full btnrow">
                   <button type="submit" class="btn primary" id="tool-save">Uložit</button>
@@ -410,6 +509,10 @@
           </div>
         </div>
       </main>
+
+      <!-- ======================= KALKULAČKA / HISTORIE (moduly CW_PAGES) ======================= -->
+      <main id="view-kalkulacka" class="view hidden" data-page="kalkulacka"></main>
+      <main id="view-historie" class="view hidden" data-page="historie"></main>
 
       <!-- ======================= CHYBY A NÁPADY ======================= -->
       <main id="view-chyby" class="view hidden">
@@ -553,6 +656,11 @@
   </form>
 </dialog>
 
+<script src="/static/preview.js"></script>
+<script src="/static/layout-editor.js"></script>
+<script src="/static/jobs-board.js"></script>
+<script src="/static/vbit.js"></script>
+<script src="/static/stats.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

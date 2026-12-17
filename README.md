@@ -8,7 +8,8 @@ Jádro je knihovna `pcbcam/` bez závislosti na Qt, takže ji může používat 
 příkazová řádka i webový server.
 
 - `carvera_web/` – webový hub běžící uvnitř Carvera Controller Community 2.3.0 (stav stroje, notifikace,
-  PCB/G-code joby, knihovna nástrojů, bugreporty) – viz [carvera_web/README.md](carvera_web/README.md).
+  PCB/G-code joby s náhledy, více deskami a oboustrannými deskami, knihovna nástrojů, Historie a statistika,
+  Kalkulačka V-bitu, Chyby a nápady) – viz [carvera_web/README.md](carvera_web/README.md).
 - `deploy/` – systemd `--user` jednotka, autostart a bezpečné start/stop/restart skripty – viz
   [deploy/README.md](deploy/README.md).
 
@@ -64,22 +65,68 @@ result = generate_job(
 result.gcode_path    # jobs/deska1/merged.nc
 result.tools         # [ToolInfo(number, name, category, diameter, library_id, operations)]
 result.sections      # operace s čísly řádků v merged.nc (pro sledování průběhu)
+result.messages      # [{"level": "warning"|"info", "code", "message"}] – bez duplicit, česky
+result.board         # {"reference": "outline", "bbox", "size", "offset"} – počátek a posun desky
 result.warnings, result.stdout, result.stderr, result.svg_paths, result.config_path
 result.to_dict()     # totéž jako JSON (uloží se i do job.json)
 ```
 
 - `generate_job(job_dir, front=None, outline=None, drill=None, back=None, *, tools=None, settings=None,
   options=None, drills_available=None, library=None, library_path=None, pcb2gcode_bin=None, timeout=600,
-  drill_tolerance=0.15) -> JobResult`
+  drill_tolerance=0.15, input_names=None) -> JobResult` (`input_names` = původní názvy souborů
+  `{"front": "deska-F_Cu.gbr", …}` pro kontrolu vrstev, výchozí jsou názvy vstupních souborů)
+- **Kontrola vstupů** (`pcbcam/validate.py`, `check_inputs`) běží před pcb2gcode. Nálezy mají úroveň
+  `error` (blokuje job → `ValidationError` se všemi nálezy v `e.messages`), `warning` nebo `info`:
+  - chyby: prázdný / nečitelný Gerber nebo Excellon, obrys bez čar nebo neuzavřený (volné konce),
+    špatná vrstva ve špatném poli podle Gerber X2 `%TF.FileFunction` (i KiCad `G04 #@! TF…`), jinak
+    podle přípony KiCadu (`-F_Cu`, `-B_Cu`, `-Edge_Cuts`, `-F_Mask`, `-F_Silkscreen`, `.gtl` …) – např.
+    B.Cu nebo maska v poli Přední měď, Gerber v poli Vrtání; díry mimo obrys (jiný počátek vrtání /
+    „Použít pomocný počátek“, nebo palce × mm – hláška napoví, co v KiCadu přepnout); nesmyslné
+    souřadnice (> 2000 mm) nebo průměry děr; deska větší než pracovní prostor Carvera Air (302 × 212 mm,
+    `soft_endstop` z `config_ca1.json` Controlleru);
+  - varování: díry bez mědi kolem (kromě NPTH), měď přes obrys, velmi malá deska, chybějící obrys,
+    Excellon s celočíselnými souřadnicemi bez formátu, soubor jen s PTH dírami (NPTH jsou v KiCadu
+    v samostatném `*-NPTH.drl` – nahraj vrtání exportované „PTH a NPTH v jednom souboru“);
+  - info: posun počátku, rozměr desky, přichycení děr na vrták.
+- **Počátek**: G-code vždy začíná v levém dolním rohu obrysu (X0 Y0; bez obrysu roh mědi a děr).
+  pcbcam spočítá posun z obrysu a předá ho pcb2gcode jako `x-offset`/`y-offset` – stejný posun pro
+  měď, obrys, vrtání i frézované díry (pcb2gcode sám souřadnice Gerberu nijak neposouvá; `zero-start`
+  posouvá podle vlastního okraje, proto je zakázaný). Uživatelské `x-offset`/`y-offset` se přičtou.
+- **Kontrola G-code** po sloučení: min X/Y ≥ −(poloměr frézy obrysu + 0,1 mm) – obrys se frézuje vně
+  hrany desky, nic jiného nesmí do záporu (bez obrysu je povoleno isolation-width + průměr V-bitu);
+  max X/Y ≤ 302 / 212 mm; vrtání uvnitř dráhy obrysu. Jinak `ValidationError` a `merged.nc` se smaže.
+- Hlášky pcb2gcode se překládají a slučují (např. `Info: bit 1 (0.9mm) is rounded to 1mm` = „Díry 0.9 mm
+  se vrtají vrtákem 1 mm“, kterou hlásí už pcbcam).
+- **Více vrtacích souborů**: `drill` může být seznam (KiCad `*-PTH.drl` + `*-NPTH.drl`), soubory se sloučí
+  (`excellon.merge_drill_files`, sjednocené jednotky a čísla nástrojů).
+- **Panel – více desek v jednom jobu**: `generate_job(job_dir, boards=[{"id", "name", "front", "back", "outline",
+  "drills": [...], "placement": {"x", "y", "rot"}}], stock={"w", "h"[, "t"]}, spacing=…)` (`pcbcam/panel.py`).
+  Každá deska projde pcb2gcode zvlášť (`<job>/_pcbcam_boards/bN/`), dráhy se posunou / otočí (0/90/180/270°)
+  na své místo na polotovaru a sloučí po nástrojích (jedna výměna nástroje na celý panel). `check_layout`
+  hlásí překryv desek, desku mimo polotovar nebo pracovní plochu jako chybu (`ValidationError`), malou mezeru
+  jako varování; `auto_arrange` desky rozmístí automaticky. Počátek X0 Y0 = levý dolní roh polotovaru.
+- **Oboustranná deska** (`double_sided=True`, `pcbcam/double.py`; nutné `back` a `stock`; `flip_axis` `"x"` =
+  otočení vlevo↔vpravo, `"y"` = nahoře↔dole): dva programy `<název>_A_top.nc` (díry pro zarovnávací kolíky
+  ⌀3 mm frézované šroubovicí skrz polotovar do podložky, hloubka −(tloušťka + 2 mm), vrtání, přední izolace)
+  a `<název>_B_bottom.nc` (po otočení desky na kolících: zrcadlená zadní měď a obrys). Po otočení se XY
+  nenuluje. Hlášky upozorní na délku břitu frézy pro kolíky. **Na skutečném stroji zatím neověřeno.**
+  Výstupy: `result.outputs` (`file`, `side` `top`/`bottom`, `title`, `tools`, `sections`).
+- **Import** (`pcbcam/importer.py`): `extract_zip(zip, dest)` (ochrana proti zip-slip a zip bombě),
+  `classify(paths)` → role souborů (F.Cu / B.Cu / Edge.Cuts / PTH / NPTH podle přípony KiCadu a Gerber X2)
+  a rozdělení do desek, ignorované soubory s důvodem.
+- **Náhledy** (`pcbcam/preview.py`): `board_info(files)` (rozměr), `board_svg(files, layers=…, mirror_back=…)`
+  (SVG desky z Gerberů a vrtání), `gcode_svg(path, stock=…)` (dráhy G-code po nástrojích), `gcode_stats(path)`
+  (odhad času, délka řezu po nástrojích, obálka).
 - Chyba pcb2gcode vyhodí `Pcb2GcodeError` (`returncode`, `stdout`, `stderr`, `command`), ostatní chyby
   jobu (`back`, díra mimo toleranci vrtáků, fréza pro díry větší než díra, …) `PcbCamError`,
   neplatná knihovna `ToolLibraryError`, neplatné nastavení `ValueError`.
 - Vrtání: díra se vrtá nejbližším vrtákem z `drills_available` jen v toleranci ±`drill_tolerance` mm
   (oběma směry), díry ≥ `min-milldrill-hole-diameter` se frézují, jinak chyba – díra se nikdy
-  nezmenší/nezvětší víc, než dovoluje tolerance. Posunutí v toleranci se vypíše do `warnings`.
+  nezmenší/nezvětší víc, než dovoluje tolerance. Posunutí v toleranci se vypíše jako `info`.
 - `settings` přijme jen povolené volby pcb2gcode (`pcbcam.settings.SETTING_VALIDATORS`, např. `zsafe`,
   `zchange`, `spinup-time`, `mirror-axis`, `milling-overlap`, `isolation-width`, `extra-passes`,
-  `zmilldrill`, `min-milldrill-hole-diameter`, `bridges`, `x-offset` …) s kontrolou rozsahu. Parametry
+  `zmilldrill`, `min-milldrill-hole-diameter`, `bridges`, `x-offset` …) s kontrolou rozsahu (`zero-start`
+  je zakázaný, počátek řeší pcbcam). Parametry
   nástrojů (`mill-feed`, `zwork`, `cutter-diameter` …) se berou jen z knihovny, volby jako `metric`,
   `nog64`, `nog81` jsou pevné a `preamble`, `postamble`, `nom6`, `al-*` apod. jsou zakázané.
 - Varování (`warnings`) mimo jiné při otáčkách nad 13000 ot/min (maximální otáčky Carvera Air,
@@ -94,13 +141,18 @@ Příkazová řádka (stejné parametry):
 
 ```sh
 .venv/bin/python -m pcbcam --job-dir jobs/deska1 --front F_Cu.gbr --outline Edge_Cuts.gbr --drill PTH.drl \
-    [--library tool_library.json] [--drills 0.8,1] [--drill-tolerance 0.15] [--tool isolation=vbit-0.2] \
-    [--set zsafe=2] [--no-m118] [--auto-ext-out] [-v]
+    [--drill NPTH.drl] [--library tool_library.json] [--drills 0.8,1] [--drill-tolerance 0.15] \
+    [--tool isolation=vbit-0.2] [--set zsafe=2] [--no-m118] [--auto-ext-out] [-v]
+# oboustranná deska / panel
+.venv/bin/python -m pcbcam --job-dir jobs/d2 --front F_Cu.gbr --back B_Cu.gbr --outline Edge_Cuts.gbr \
+    --drill PTH.drl --double-sided --stock 100,80[,1.6] [--flip-axis x|y]
+.venv/bin/python -m pcbcam --job-dir jobs/panel --boards boards.json --stock 150,100
 ```
 
 `--tool ROLE=ID` a `--set KEY=VALUE` lze opakovat, `--set` přijme jen povolené volby (viz výše).
-`--back` existuje, ale skončí chybou (oboustranné desky nejsou podporované). Výstup je JSON
-(`gcode`, `tools`, `warnings`), při chybě `error: …` na stderr a návratový kód 1.
+`--back` bez `--double-sided` skončí chybou. Výstup je JSON
+(`gcode`, `tools`, `board`, `messages`, `warnings`), nálezy se navíc vypíší na stderr jako
+`warning: …` / `info: …`; při chybě `error: …` na stderr a návratový kód 1.
 
 ## Knihovna nástrojů (`tool_library.json`)
 
@@ -132,6 +184,7 @@ Příkazová řádka (stejné parametry):
 | `depth_mm` | hloubka řezu [-5, 0) | `zwork`, `zcut`, `zdrill` |
 | `angle_deg` | volitelné, vrcholový úhel V-bitu (jen do hlavičky G-code) | |
 | `notes` | volitelná poznámka | |
+| `wear_limit_m` | volitelné, limit opotřebení – délka řezu v metrech (0, 100000], po které nástroj vyměnit; webový hub ukazuje v Historii opotřebení v % | |
 
 Číslo `number` musí trvale znamenat stejný fyzický nástroj: firmware přeskočí výměnu i změření délky,
 když je `T<n>` už v kleštině (aktivní nástroj přežije mezi úlohami). Nástroje bez čísla (starší soubory)
@@ -169,8 +222,8 @@ v `DEFAULT_SETTINGS` a v `tool_library.json`.
 ## Testy
 
 ```sh
-.venv/bin/python -m pytest tests -q                           # pcbcam + GUI (164 testů)
-carvera_web/.venv/bin/python -m pytest carvera_web/tests -q   # webový hub (306 testů, bez GUI a stroje)
+.venv/bin/python -m pytest tests -q                           # pcbcam + GUI (286 testů)
+carvera_web/.venv/bin/python -m pytest carvera_web/tests -q   # webový hub (522 testů, bez GUI a stroje)
 ```
 
 `tests/data/` obsahuje malou ručně napsanou testovací desku. Integrační test spouští skutečný pcb2gcode

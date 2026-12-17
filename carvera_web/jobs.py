@@ -20,7 +20,10 @@ run_in_executor). PCB generation runs outside the lock in a worker thread (statu
 from __future__ import annotations
 
 import hashlib
+import importlib
+import inspect
 import json
+import math
 import logging
 import os
 import re
@@ -30,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -49,8 +53,10 @@ from pcbcam import (  # noqa: E402
     PcbCamError,
     ToolLibrary,
     ToolLibraryError,
+    ValidationError,
     format_diameter,
     generate_job,
+    legacy_messages,
     parse_drill_sizes,
 )
 from pcbcam.tool_library import ROLES  # noqa: E402
@@ -63,6 +69,29 @@ DEFAULT_LIBRARY_PATH = str(pcbcam.DEFAULT_LIBRARY_PATH)
 
 JOB_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 SVG_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.svg$")
+SVG_SEP = "__"  # result["svgs"]: path parts below out/ joined by this (panel boards live in subdirectories)
+
+
+def _svg_names(paths, out_dir: Path) -> list[str]:
+    """Unique URL-safe names of the pcb2gcode SVGs (relative to out/, parts joined by SVG_SEP).
+    Panel / double-sided jobs write one set per board and side (_pcbcam_boards/bN[/back]/), so the
+    bare file name is not unique."""
+    names = []
+    bases = [out_dir, out_dir.resolve()]  # pcbcam resolves the job dir (symlinked jobs root)
+    for p in paths:
+        p = Path(str(p))
+        rel = p if not p.is_absolute() else Path(p.name)
+        if p.is_absolute():
+            for base in bases:
+                try:
+                    rel = p.relative_to(base)
+                    break
+                except ValueError:
+                    continue
+        n = SVG_SEP.join(rel.parts)
+        if SVG_NAME_RE.match(n) and n not in names:
+            names.append(n)
+    return names
 JOB_TYPES = ("pcb", "gcode")
 PCB_INPUTS = ("front", "outline", "drill")
 OPTION_KEYS = tuple(pcbcam.DEFAULT_OPTIONS)
@@ -71,6 +100,122 @@ MAX_LOG_CHARS = 20000
 STAGING_DIR = ".staging"
 STAGING_MAX_AGE = 6 * 3600  # s; a staged file older than this cannot still be in an upload
 LAST_UPLOAD_FILE = "last_upload.json"  # <jobs_root>/last_upload.json: who sent the last file to the SD card
+
+# ---- multi-board jobs (boards, layout, double-sided, previews, import of many files / ZIP / folder)
+BOARD_ID_RE = re.compile(r"^b\d{1,4}$")
+# file of a board, relative to <job>/input/: "front.gbr" (single-board jobs of older versions),
+# "b2/deska-F_Cu.gbr" (imported board) or "unassigned/x.gbr" (imported file without a role)
+INPUT_REL_RE = re.compile(r"^(?:(?:b\d{1,4}|unassigned)/)?[A-Za-z0-9_-][A-Za-z0-9._-]{0,150}$")
+BOARD_ROLES = ("front", "back", "outline")
+ASSIGN_ROLES = BOARD_ROLES + ("drill", "ignore")
+DRILL_KINDS = ("pth", "npth", "mixed")
+ROTATIONS = (0, 90, 180, 270)
+FLIP_AXES = ("x", "y")
+PREVIEW_LAYERS = ("outline", "front", "back", "drills")
+PREVIEW_DIR = ".preview"  # <job>/.preview/*.svg cache (hidden: not in the job ZIP, not cloned)
+IMPORT_PREFIX = ".import-"  # <jobs_root>/.import-*/: streamed multi-file uploads before classification
+MAX_IMPORT_FILES = 300  # files in one upload (a folder upload sends every file of the folder)
+MAX_IMPORT_BYTES = 100 * 2**20  # total bytes of one upload (incl. ZIPs)
+MAX_IMPORT_FILE_BYTES = core.MAX_GERBER_BYTES  # one Gerber / drill / other file
+MAX_IMPORT_ZIP_BYTES = 50 * 2**20  # one ZIP archive
+MAX_EXTRACTED_BYTES = 200 * 2**20  # everything extracted from the ZIPs of one upload
+MAX_BOARDS = 24  # different designs (boards with their own files) in one job
+MAX_COPIES = 50  # pieces of one design (the board + its copies)
+MAX_INSTANCES = 100  # boards on the stock in total (designs + copies)
+MAX_STOCK_MM = 1000.0
+MAX_POS_MM = 2000.0
+DEFAULT_SPACING_MM = 3.0
+# ignored files kept in the job (input/unassigned/) so the user can still give them a role
+KEEP_UNASSIGNED_EXT = core.GERBER_EXT + core.DRILL_EXT + (".gbs", ".gts", ".gto", ".gbo", ".gtp", ".gbp",
+                                                          ".gm2", ".gm3", ".gbx", ".g1", ".g2")
+_UNSAFE_SVG_RE = re.compile(r"<\s*script|<\s*foreignobject|<\s*iframe|<\s*embed|<\s*object|\bon[a-z]+\s*=|"
+                            r"javascript:|<!entity", re.I)
+
+
+def _pcbcam_module(name: str):
+    """pcbcam.<name> (importer / preview / panel) or None when this pcbcam version lacks it."""
+    try:
+        return importlib.import_module("pcbcam." + name)
+    except ImportError:
+        return None
+
+
+def _require_module(name: str):
+    mod = _pcbcam_module(name)
+    if mod is None:
+        raise core.ActionError("unsupported", "Tato verze pcbcam neumí %s (chybí pcbcam.%s)." % (
+            {"importer": "import více souborů", "preview": "náhledy", "panel": "rozmístění desek"}.get(name, name),
+            name), 501)
+    return mod
+
+
+def clean_display_name(name) -> str:
+    """Original file name as the user sent it (a folder upload sends `folder/sub/x.gbr`): "/"
+    separators, no control characters, no empty / "." / ".." parts, at most 200 characters."""
+    s = str(name or "")
+    if "%" in s:  # some clients percent-encode the file name (aiohttp: "a%2Fb.gbr")
+        s = urllib.parse.unquote(s)
+    s = re.sub(r"[\x00-\x1f\x7f]", "", s).replace("\\", "/")
+    parts = [p.strip() for p in s.split("/")]
+    parts = [p for p in parts if p and p not in (".", "..")]
+    return "/".join(parts)[-200:]
+
+
+def safe_basename(name: str, fallback: str = "file") -> str:
+    """ASCII-safe base name for storing a file on disk (keeps the extension, never hidden)."""
+    base = os.path.basename(str(name or "").replace("\\", "/"))
+    stem, ext = os.path.splitext(base)
+    stem = core._SAFE_NAME_RE.sub("_", core.transliterate(stem)).strip("._-")[:100] or fallback
+    ext = core._SAFE_NAME_RE.sub("", ext.lower())[:12]
+    if ext and not ext.startswith("."):
+        ext = "." + ext
+    return stem + (ext if ext != "." else "")
+
+
+def guess_drill_kind(name: str) -> str:
+    n = os.path.basename(str(name or "")).upper()
+    if "NPTH" in n:
+        return "npth"
+    if "PTH" in n:
+        return "pth"
+    return "mixed"
+
+
+def _num(v, field: str, lo: float, hi: float) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise core.ActionError("invalid_" + field, "Pole %s musí být číslo %g až %g." % (field, lo, hi), 400)
+    return round(float(v), 4)
+
+
+def validate_stock(stock) -> dict | None:
+    """{"w", "h"} [mm] of the blank PCB (copper-clad board) or None."""
+    if stock is None:
+        return None
+    if not isinstance(stock, dict) or set(stock) - {"w", "h"} or not {"w", "h"} <= set(stock):
+        raise core.ActionError("invalid_stock", "stock: {\"w\": mm, \"h\": mm} nebo null.", 400)
+    return {"w": _num(stock["w"], "stock", 1, MAX_STOCK_MM), "h": _num(stock["h"], "stock", 1, MAX_STOCK_MM)}
+
+
+def validate_placement(p) -> dict:
+    if not isinstance(p, dict) or set(p) - {"x", "y", "rot"}:
+        raise core.ActionError("invalid_placement", "Umístění desky: {\"x\", \"y\", \"rot\"}.", 400)
+    rot = p.get("rot", 0)
+    if isinstance(rot, float) and rot.is_integer():
+        rot = int(rot)
+    if isinstance(rot, bool) or rot not in ROTATIONS:
+        raise core.ActionError("invalid_placement", "Otočení desky: 0, 90, 180 nebo 270°.", 400)
+    return {"x": _num(p.get("x", 0), "placement", -MAX_POS_MM, MAX_POS_MM),
+            "y": _num(p.get("y", 0), "placement", -MAX_POS_MM, MAX_POS_MM), "rot": rot}
+
+
+def validate_spacing(v, default: float = DEFAULT_SPACING_MM) -> float:
+    return default if v is None else _num(v, "spacing", 0, 50)
+
+
+def _rotated_size(size: dict | None, rot: int) -> dict | None:
+    if not size:
+        return None
+    return {"w": size["h"], "h": size["w"]} if rot in (90, 270) else dict(size)
 
 
 def new_job_id(now: datetime | None = None) -> str:
@@ -249,7 +394,7 @@ class LibraryService:
 
 
 _NUMERIC_FIELDS = ("diameter_mm", "spindle_rpm", "feed_mm_min", "plunge_mm_min", "stepdown_mm", "depth_mm",
-                   "angle_deg")
+                   "angle_deg", "wear_limit_m")
 
 
 def _tool_fields() -> tuple:
@@ -326,7 +471,99 @@ def _validate_meta(meta, job_id: str) -> dict:
         meta["uploaded_at"] = None
     if isinstance(meta.get("created"), bool) or not isinstance(meta.get("created"), (int, float)):
         meta["created"] = 0
+    _validate_boards(meta)
     return meta
+
+
+def _rec_ok(rec) -> bool:
+    return (isinstance(rec, dict) and isinstance(rec.get("file"), str) and bool(INPUT_REL_RE.match(rec["file"]))
+            and ".." not in rec["file"] and isinstance(rec.get("name"), str))
+
+
+def _legacy_board(meta: dict) -> dict | None:
+    """Board 1 of a single-board job of an older version (inputs front / outline / drill)."""
+    inputs = meta.get("inputs") or {}
+    if not any(r in inputs for r in PCB_INPUTS):
+        return None
+
+    def rec(role):
+        i = inputs.get(role)
+        return {"name": i.get("original") or i["file"], "file": i["file"], "size": i.get("size")} if i else None
+
+    drill = rec("drill")
+    return {"id": "b1", "name": meta.get("name") or "Deska", "rev": int(meta.get("input_rev") or 0),
+            "files": {"front": rec("front"), "back": None, "outline": rec("outline"),
+                      "drills": [dict(drill, kind=guess_drill_kind(drill["name"]))] if drill else []},
+            "size": None, "placement": {"x": 0, "y": 0, "rot": 0}, "drill_sizes": meta.get("drill_sizes")}
+
+
+def _validate_boards(meta: dict) -> None:
+    """Fill / check the multi-board fields; a job of an older version gets its inputs as board 1
+    (in memory; persisted with the next write)."""
+    if meta["type"] != "pcb":
+        meta["boards"] = []
+    elif not isinstance(meta.get("boards"), list):
+        b = _legacy_board(meta)
+        meta["boards"] = [b] if b else []
+        meta["board_seq"] = 1 if b else 0
+    seen = set()
+    for b in meta["boards"]:
+        if not (isinstance(b, dict) and isinstance(b.get("id"), str) and BOARD_ID_RE.match(b["id"])
+                and b["id"] not in seen and isinstance(b.get("name"), str) and isinstance(b.get("files"), dict)):
+            raise _Corrupt("meta.json jobu má neplatné desky.")
+        seen.add(b["id"])
+        f = b["files"]
+        for r in BOARD_ROLES:
+            f.setdefault(r, None)
+            if f[r] is not None and not _rec_ok(f[r]):
+                raise _Corrupt("meta.json jobu má neplatný soubor desky %s." % b["id"])
+        f.setdefault("drills", [])
+        if not isinstance(f["drills"], list) or not all(_rec_ok(d) for d in f["drills"]):
+            raise _Corrupt("meta.json jobu má neplatné vrtací soubory desky %s." % b["id"])
+        try:
+            b["placement"] = validate_placement(b.get("placement") or {})
+        except core.ActionError:
+            b["placement"] = {"x": 0, "y": 0, "rot": 0}
+        if not (isinstance(b.get("size"), dict) and all(isinstance(b["size"].get(k), (int, float)) for k in "wh")):
+            b["size"] = None
+        b.setdefault("drill_sizes", None)
+        b["rev"] = int(b.get("rev") or 0)
+    # copies of a design ({"copy_of": board id, "copy_index": 2..}) own no files: they always use the
+    # files / size / drill sizes of their design; a copy without its design is dropped
+    designs = {b["id"] for b in meta["boards"] if not b.get("copy_of")}
+    kept = []
+    for b in meta["boards"]:
+        if b.get("copy_of") is not None:
+            ci = b.get("copy_index")
+            if b["copy_of"] not in designs or isinstance(ci, bool) or not isinstance(ci, int) or ci < 2:
+                continue
+            b["files"] = {"front": None, "back": None, "outline": None, "drills": []}
+            b["size"], b["drill_sizes"] = None, None
+        else:
+            b.pop("copy_of", None)
+            b.pop("copy_index", None)
+        kept.append(b)
+    meta["boards"] = kept
+    nums = [int(b["id"][1:]) for b in meta["boards"]]
+    meta["board_seq"] = max([int(meta.get("board_seq") or 0)] + nums)
+    un = meta.get("unassigned")
+    meta["unassigned"] = [u for u in un if _rec_ok(u)] if isinstance(un, list) else []
+    try:
+        meta["stock"] = validate_stock(meta.get("stock"))
+    except core.ActionError:
+        meta["stock"] = None
+    meta["double_sided"] = meta.get("double_sided") is True
+    meta["flip_axis"] = meta.get("flip_axis") if meta.get("flip_axis") in FLIP_AXES else "x"
+    if meta.get("spacing") is not None:
+        try:
+            meta["spacing"] = validate_spacing(meta["spacing"])
+        except core.ActionError:
+            meta["spacing"] = None
+    meta.setdefault("spacing", None)
+    if not isinstance(meta.get("cloned_from"), str) or not JOB_ID_RE.match(meta["cloned_from"]):
+        meta["cloned_from"] = None
+    if not isinstance(meta.get("import_report"), dict):
+        meta["import_report"] = None
 
 
 def _user_or_none(user) -> dict | None:
@@ -335,6 +572,170 @@ def _user_or_none(user) -> dict | None:
             and isinstance(user.get("team") or "", str):
         return {"name": user["name"], "team": user.get("team") or ""}
     return None
+
+
+def _call_classify(importer, paths: list, names: dict) -> dict:
+    """importer.classify(paths, original_names) -> {"boards", "ignored", "messages"}."""
+    try:
+        res = importer.classify(paths, original_names=names)
+    except ValueError as e:  # ImportProblem
+        raise core.ActionError("import_failed", str(e), 400) from None
+    if not isinstance(res, dict):
+        raise core.ActionError("import_failed", "Import nevrátil výsledek.", 500)
+    return res
+
+
+def _supports_boards() -> bool:
+    try:
+        return "boards" in inspect.signature(generate_job).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _call_generate_job(out_dir, boards: list[dict], *, stock, double_sided, flip_axis, spacing=None,
+                       output_name=None, **kw):
+    """pcbcam.generate_job for the job's boards; with a pcbcam without multi-board support only a
+    single one-sided board can be generated (front / outline / one drill file)."""
+    if _supports_boards():
+        extra = {"spacing": spacing} if spacing is not None else {}
+        return generate_job(out_dir, boards=boards, stock=stock, double_sided=double_sided,
+                            flip_axis=flip_axis, output_name=output_name, **extra, **kw)
+    if len(boards) != 1 or boards[0]["back"] or double_sided or len(boards[0]["drills"]) > 1:
+        raise PcbCamError("Tato verze pcbcam umí jen jednu jednostrannou desku s jedním vrtacím souborem.")
+    b = boards[0]
+    names = {r: b["input_names"].get(b[r]) for r in ("front", "outline") if b[r] and b["input_names"].get(b[r])}
+    if b["drills"]:
+        names["drill"] = b["input_names"].get(b["drills"][0])
+    return generate_job(out_dir, front=b["front"], outline=b["outline"],
+                        drill=b["drills"][0] if b["drills"] else None, input_names=names, **kw)
+
+
+def _gcode_stats(path) -> dict | None:
+    """{"est_time_s", "tools", "bounds"} of a G-code file (pcbcam.preview.gcode_stats) or None."""
+    preview = _pcbcam_module("preview")
+    if preview is None or not hasattr(preview, "gcode_stats"):
+        return None
+    try:
+        st = preview.gcode_stats(str(path))
+    except Exception as e:  # noqa: BLE001 - statistics are informative only
+        log.warning("gcode_stats(%s) failed: %s", os.path.basename(str(path)), e)
+        return None
+    return json.loads(json.dumps(st, default=str)) if isinstance(st, dict) else None
+
+
+def _merge_stats(stats: list) -> dict | None:
+    stats = [st for st in stats if isinstance(st, dict)]
+    if not stats:
+        return None
+    times = [st.get("est_time_s") for st in stats]
+    tools: dict = {}  # tools of all programs, summed per tool number
+    for st in stats:
+        for t in st.get("tools") or []:
+            if not isinstance(t, dict):
+                continue
+            key = t.get("number")
+            if key not in tools:
+                tools[key] = dict(t)
+                continue
+            acc = tools[key]
+            for k in ("cut_length_mm", "rapid_length_mm", "plunges", "cut_time_s"):
+                if isinstance(t.get(k), (int, float)) and isinstance(acc.get(k), (int, float)):
+                    acc[k] = round(acc[k] + t[k], 3)
+            acc["used"] = bool(acc.get("used")) or bool(t.get("used"))
+    tools = list(tools.values())
+    return {"est_time_s": round(sum(times), 1) if all(isinstance(t, (int, float)) for t in times) else None,
+            "tools": tools}
+
+
+def _drill_size_list(counts: dict) -> list[dict]:
+    return [{"diameter": d, "label": format_diameter(d), "count": c} for d, c in sorted(counts.items())]
+
+
+def _measure_board(files_abs: dict) -> tuple[dict | None, list | None, list[str]]:
+    """(size {"w","h"} | None, drill sizes | None, problems) of a board from its files on disk.
+    Slow (parses Gerbers): call without the store lock."""
+    problems = []
+    size = None
+    preview = _pcbcam_module("preview")
+    if preview is not None and hasattr(preview, "board_info") and _board_has_files({"files": files_abs}):
+        try:
+            info = preview.board_info(files_abs)
+            if isinstance(info, dict) and isinstance(info.get("w"), (int, float)) and isinstance(info.get("h"), (int, float)):
+                size = {"w": round(float(info["w"]), 3), "h": round(float(info["h"]), 3)}
+        except Exception as e:  # noqa: BLE001
+            problems.append("Rozměr desky nejde zjistit: %s" % e)
+    sizes = None
+    if files_abs.get("drills"):
+        counts: dict = {}
+        for d in files_abs["drills"]:
+            try:
+                for dia, c in parse_drill_sizes(d["path"]).items():
+                    counts[dia] = counts.get(dia, 0) + c
+            except (PcbCamError, ValueError, OSError) as e:
+                problems.append("Vrtací soubor %s nejde přečíst: %s" % (os.path.basename(str(d["path"])), e))
+        sizes = _drill_size_list(counts)
+    return size, sizes, problems
+
+
+def _public_rec(rec: dict | None, with_kind: bool = False) -> dict | None:
+    if rec is None:
+        return None
+    out = {"name": rec["name"], "size": rec.get("size")}
+    if with_kind:
+        out["kind"] = rec.get("kind") or guess_drill_kind(rec["name"])
+    return out
+
+
+def _copies(meta: dict, board_id: str) -> list[dict]:
+    """Copies of a design, by copy_index."""
+    return sorted((b for b in meta["boards"] if b.get("copy_of") == board_id), key=lambda b: b["copy_index"])
+
+
+def _resolved(meta: dict, b: dict) -> dict:
+    """A board as it is machined: a copy gets the name "<design> (N)" and the files, size, drill
+    sizes and problems of its design (its own id, placement and revision)."""
+    if not b.get("copy_of"):
+        return b
+    src = next((x for x in meta["boards"] if x["id"] == b["copy_of"]), None)
+    if src is None:
+        return b
+    return dict(b, name="%s (%d)" % (src["name"], b["copy_index"]), files=src["files"], size=src.get("size"),
+                drill_sizes=src.get("drill_sizes"), problems=src.get("problems") or [])
+
+
+def _public_board(b: dict, meta: dict | None = None) -> dict:
+    r = _resolved(meta, b) if meta is not None else b
+    f = r["files"]
+    out = {"id": b["id"], "name": r["name"],
+           "files": {"front": _public_rec(f.get("front")), "back": _public_rec(f.get("back")),
+                     "outline": _public_rec(f.get("outline")),
+                     "drills": [_public_rec(d, True) for d in f.get("drills") or []]},
+           "size": r.get("size"), "placement": dict(b["placement"]), "drill_sizes": r.get("drill_sizes"),
+           "problems": list(r.get("problems") or []), "rev": b.get("rev", 0)}
+    if b.get("copy_of"):
+        out.update(copy_of=b["copy_of"], copy_index=b["copy_index"])
+    elif meta is not None:
+        out["copies"] = 1 + len(_copies(meta, b["id"]))  # pieces of this design incl. the board itself
+    return out
+
+
+def _result_outputs(result) -> list[dict]:
+    """Outputs of a generation result; results of older versions have just merged.nc."""
+    if not isinstance(result, dict):
+        return []
+    outs = result.get("outputs")
+    if isinstance(outs, list) and outs:
+        return [o for o in outs if isinstance(o, dict) and isinstance(o.get("file"), str)
+                and re.match(r"^[A-Za-z0-9._-]+$", o["file"]) and not o["file"].startswith(".")]
+    g = result.get("gcode")
+    name = os.path.basename(g) if isinstance(g, str) and g else pcbcam.job.MERGED_NAME
+    return [{"file": name, "side": None, "title": "Program", "tools": result.get("tools") or [],
+             "size": result.get("gcode_size")}]
+
+
+def _board_has_files(b: dict) -> bool:
+    f = b["files"]
+    return any(f.get(r) for r in BOARD_ROLES) or bool(f.get("drills"))
 
 
 class JobStore:
@@ -355,6 +756,8 @@ class JobStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.library = library or LibraryService()
         self._lock = threading.RLock()
+        self._preview_locks: dict[str, threading.Lock] = {}  # preview file -> render lock (_cached_svg)
+        self._preview_locks_guard = threading.Lock()
         self._generating: set[str] = set()
         self._live_uploads: dict[str, float] = {}
         self._upload_final: dict[str, str] = {}
@@ -377,6 +780,8 @@ class JobStore:
                     shutil.rmtree(p, ignore_errors=True)
                 elif p.name.startswith(".zip-") and p.is_file():
                     p.unlink()
+                elif p.name.startswith(IMPORT_PREFIX) and p.is_dir() and not p.is_symlink():
+                    shutil.rmtree(p, ignore_errors=True)
             except OSError:
                 pass
 
@@ -433,6 +838,10 @@ class JobStore:
                 u = dict(u, status=self._upload_final.get(str(u.get("file") or ""), "unknown"))
             ups.append(u)
         m["uploads"] = ups
+        res = m.get("result")
+        if isinstance(res, dict) and not isinstance(res.get("messages"), list):
+            # results of older versions: plain string warnings (with pcb2gcode's duplicates)
+            m["result"] = dict(res, messages=legacy_messages(res.get("warnings") or []))
         return m
 
     # ---- staging area for files handed to the Controller ----------------------------
@@ -502,13 +911,19 @@ class JobStore:
                     mtime = (d / "meta.json").stat().st_mtime
                 except OSError:
                     continue
-                out.append({"id": d.name, "name": d.name, "type": None, "status": "corrupt", "created": mtime,
-                            "updated": mtime, "uploads": 0, "last_upload": None, "error": e.message,
-                            "created_by": None, "uploaded_by": None, "uploaded_at": None})
+                out.append({"id": d.name, "name": d.name, "type": None, "kind": None, "status": "corrupt",
+                            "created": mtime, "updated": mtime, "uploads": 0, "last_upload": None,
+                            "error": e.message, "created_by": None, "uploaded_by": None, "uploaded_at": None,
+                            "cloned_from": None, "double_sided": False, "board_count": 0, "est_time_s": None})
                 continue
+            stats = (m.get("result") or {}).get("stats") if isinstance(m.get("result"), dict) else None
             out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated",
-                                              "created_by", "uploaded_by", "uploaded_at")}
-                       | {"uploads": len(m.get("uploads", [])),
+                                              "created_by", "uploaded_by", "uploaded_at", "cloned_from",
+                                              "double_sided")}
+                       | {"uploads": len(m.get("uploads", [])), "kind": m.get("type"),
+                          "board_count": len(m.get("boards") or []),
+                          "design_count": len([b for b in m.get("boards") or [] if not b.get("copy_of")]),
+                          "est_time_s": stats.get("est_time_s") if isinstance(stats, dict) else None,
                           "last_upload": (m.get("uploads") or [{}])[-1].get("remote")})
         out.sort(key=lambda j: (j.get("created") or 0, j["id"]), reverse=True)
         return out
@@ -517,7 +932,36 @@ class JobStore:
         m = self._effective(meta)
         m["ready"] = bool(self.gcode_path_of(m))
         m["sd_stem"] = core.sd_stem(m["name"], fallback=m["id"])  # SD file name = <sd_stem>_<time>.nc
+        m["kind"] = m["type"]
+        m["boards"] = [_public_board(b, meta) for b in m.get("boards") or []]
+        m["unassigned"] = [{"name": u["name"], "reason": u.get("reason") or "", "size": u.get("size")}
+                           for u in m.get("unassigned") or []]
+        m.pop("board_seq", None)
+        m["outputs"] = self._public_outputs(m)
+        res = m.get("result") if isinstance(m.get("result"), dict) else None
+        m["stats"] = res.get("stats") if res and m["outputs"] else None
+        if m["type"] == "gcode" and m.get("ready"):
+            m["stats"] = m.get("gcode_stats")
         return m
+
+    def _public_outputs(self, m: dict) -> list[dict]:
+        """[{"index", "file", "side", "title", "sd_name", "size", "stats", "tools"}] – the programs to
+        download / send (a double-sided job has one per side). `sd_name` = SD file of the last send."""
+        if m["type"] == "gcode":
+            g = m["inputs"].get("gcode")
+            outs = [{"file": g["file"], "side": None, "title": g.get("original") or g["file"],
+                     "size": g.get("size"), "stats": m.get("gcode_stats"), "tools": m.get("gcode_tools") or []}] \
+                if g and m.get("ready") else []
+        else:
+            outs = [dict(o) for o in _result_outputs(m.get("result"))] if m.get("ready") else []
+        for i, o in enumerate(outs):
+            o["index"] = i
+            o["sd_name"] = None
+            for u in reversed(m.get("uploads") or []):
+                if int(u.get("output") or 0) == i and u.get("status") in ("uploading", "done", "unknown"):
+                    o["sd_name"] = u.get("file")
+                    break
+        return outs
 
     def find_job_by_sd_name(self, fname: str) -> str | None:
         """Job id that sent the SD file `fname` (basename), from the upload history index."""
@@ -619,7 +1063,7 @@ class JobStore:
         while the file was streaming (pcb2gcode must never see an input swapped under it)."""
         check_job_id(job_id)
         src = tmp if tmp is not None else dest
-        drill_sizes = gcode_tools = None
+        drill_sizes = gcode_tools = gcode_stats = None
         try:
             if role == "drill":
                 sizes = parse_drill_sizes(src)
@@ -627,6 +1071,7 @@ class JobStore:
                                for d, c in sorted(sizes.items())]
             if role == "gcode":
                 gcode_tools = parse_gcode_tools(src)
+                gcode_stats = _gcode_stats(src)
         except FileNotFoundError:
             raise core.ActionError("job_not_found", "Job mezitím někdo smazal – soubor se neuložil.", 404) from None
         except (PcbCamError, ValueError, OSError) as e:
@@ -646,12 +1091,10 @@ class JobStore:
                     raise core.ActionError("job_not_found", "Job mezitím někdo smazal – soubor se neuložil.", 404) from None
             meta["input_rev"] = int(meta.get("input_rev") or 0) + 1
             old = meta["inputs"].get(role)
-            if old and old.get("file") != dest.name:
-                try:
-                    (self.job_dir(job_id) / "input" / old["file"]).unlink()
-                except (OSError, KeyError):
-                    pass
             meta["inputs"][role] = {"file": dest.name, "original": original, "size": size, "ts": time.time()}
+            board_id = self._sync_legacy_input(meta, role, dest.name, original, size, drill_sizes)
+            if old and old.get("file") != dest.name and not self._file_referenced(meta, old["file"]):
+                self._unlink_input(job_id, old["file"])
             if meta.get("name_auto") and (suggested := core.suggest_job_name(original)):
                 meta["name"] = suggested  # still name_auto: the page offers to confirm / edit it
             extra = {}
@@ -660,6 +1103,7 @@ class JobStore:
                 extra["drill_sizes"] = drill_sizes
             if role == "gcode":
                 meta["gcode_tools"] = gcode_tools
+                meta["gcode_stats"] = gcode_stats
                 meta["status"] = "ready"
                 meta["error"] = None
             elif meta["type"] == "pcb":
@@ -668,7 +1112,34 @@ class JobStore:
                     meta["result"] = None
                 meta["status"] = "draft"
             self._write(meta)
-            return self._public(meta) | extra
+            pub = self._public(meta) | extra
+        if board_id:
+            pub = self._remeasure(job_id, board_id) | extra
+        return pub
+
+    def _sync_legacy_input(self, meta, role, fname, original, size, drill_sizes) -> str | None:
+        """The per-role upload (POST /files/{role}) of older pages fills board 1 (created if missing);
+        a file it replaces is deleted. Returns the board id (None for a G-code job)."""
+        if meta["type"] != "pcb" or role not in PCB_INPUTS:
+            return None
+        if not meta["boards"]:
+            meta["board_seq"] = int(meta.get("board_seq") or 0) + 1
+            meta["boards"].append({"id": "b%d" % meta["board_seq"], "name": meta["name"], "rev": 0,
+                                   "files": {"front": None, "back": None, "outline": None, "drills": []},
+                                   "size": None, "placement": {"x": 0, "y": 0, "rot": 0}, "drill_sizes": None})
+        b = meta["boards"][0]
+        rec = {"name": original, "file": fname, "size": size}
+        old = b["files"]["drills"] if role == "drill" else ([b["files"][role]] if b["files"].get(role) else [])
+        if role == "drill":
+            b["files"]["drills"] = [dict(rec, kind=guess_drill_kind(original))]
+            b["drill_sizes"] = drill_sizes
+        else:
+            b["files"][role] = rec
+        for o in old:
+            if o["file"] != fname and not self._file_referenced(meta, o["file"]):
+                self._unlink_input(meta["id"], o["file"])
+        self._touch_board(meta, b)
+        return b["id"]
 
     def drill_suggestion(self, job_id: str) -> dict:
         """Library drills and which hole sizes they match (for the "available drills" picker)."""
@@ -678,6 +1149,789 @@ class JobStore:
         sizes = [s["diameter"] for s in meta.get("drill_sizes") or []]
         default = [d for d in drills if any(abs(d - s) <= 5e-4 for s in sizes)] or drills
         return {"library_drills": drills, "default_available": default}
+
+
+    # ---- boards (multi-board jobs) -----------------------------------------------------------
+    @staticmethod
+    def _file_referenced(meta: dict, rel: str) -> bool:
+        for b in meta.get("boards") or []:
+            f = b["files"]
+            if any(f.get(r) and f[r]["file"] == rel for r in BOARD_ROLES) or any(d["file"] == rel for d in f["drills"]):
+                return True
+        if any(u["file"] == rel for u in meta.get("unassigned") or []):
+            return True
+        return any(isinstance(i, dict) and i.get("file") == rel for i in (meta.get("inputs") or {}).values())
+
+    def _unlink_input(self, job_id: str, rel: str) -> None:
+        if not isinstance(rel, str) or not INPUT_REL_RE.match(rel) or ".." in rel:
+            return
+        try:
+            (self.root / job_id / "input" / rel).unlink()
+        except OSError:
+            pass
+
+    @staticmethod
+    def _invalidate(meta: dict) -> None:
+        """Inputs / layout / options changed: the previous result is stale and a generation still
+        running (stale worker) is discarded when it finishes (input_rev)."""
+        meta["input_rev"] = int(meta.get("input_rev") or 0) + 1
+        if meta["type"] == "pcb":
+            meta["result"] = None
+            meta["status"] = "draft"
+
+    @staticmethod
+    def _job_drill_sizes(meta: dict) -> list | None:
+        counts, found = {}, False
+        for b in meta.get("boards") or []:
+            for d in b.get("drill_sizes") or []:
+                found = True
+                counts[d["diameter"]] = counts.get(d["diameter"], 0) + int(d.get("count") or 0)
+        return _drill_size_list(counts) if found else None
+
+    def _touch_board(self, meta: dict, b: dict) -> None:
+        b["rev"] = int(b.get("rev") or 0) + 1
+        for c in _copies(meta, b["id"]):  # copies follow their design
+            c["rev"] = int(c.get("rev") or 0) + 1
+        meta["drill_sizes"] = self._job_drill_sizes(meta)
+        self._invalidate(meta)
+
+    def _editable(self, meta: dict) -> None:
+        if meta["type"] != "pcb":
+            raise core.ActionError("invalid_type", "Desky, rozmístění a volby má jen PCB job.", 400)
+        if self._is_generating(meta):
+            raise core.ActionError("busy", "Job se právě generuje – počkej na dokončení.")
+
+    @staticmethod
+    def _board(meta: dict, board_id) -> dict:
+        if not isinstance(board_id, str) or not BOARD_ID_RE.match(board_id):
+            raise core.ActionError("invalid_board_id", "Neplatné ID desky.", 400)
+        for b in meta["boards"]:
+            if b["id"] == board_id:
+                return b
+        raise core.ActionError("board_not_found", "Deska v jobu neexistuje.", 404)
+
+    @classmethod
+    def _design(cls, meta: dict, board_id) -> dict:
+        """A board with its own files (not a copy) – for renaming, file changes and copies."""
+        b = cls._board(meta, board_id)
+        if b.get("copy_of"):
+            raise core.ActionError("board_is_copy", "Tohle je kopie desky – soubory, název a počet kusů se mění "
+                                                    "u původní desky.", 400)
+        return b
+
+    def _abs_files(self, job_id: str, b: dict) -> dict:
+        base = self.root / job_id / "input"
+        f = b["files"]
+        out = {r: (str(base / f[r]["file"]) if f.get(r) else None) for r in BOARD_ROLES}
+        out["drills"] = [{"path": str(base / d["file"]), "kind": d.get("kind") or guess_drill_kind(d["name"])}
+                         for d in f["drills"]]
+        return out
+
+    def _remeasure(self, job_id: str, board_id: str) -> dict:
+        """Size + drill sizes of a board from its files (parsing without the lock; blocking: worker
+        thread). Returns the public job."""
+        with self._lock:
+            meta = self._read(job_id)
+            b = self._board(meta, board_id)
+            rev, files = b["rev"], self._abs_files(job_id, b)
+        size, sizes, problems = _measure_board(files)
+        with self._lock:
+            meta = self._read(job_id)
+            b = next((x for x in meta["boards"] if x["id"] == board_id), None)
+            if b is not None and b["rev"] == rev:
+                b.update(size=size, drill_sizes=sizes, problems=problems)
+                meta["drill_sizes"] = self._job_drill_sizes(meta)
+                self._write(meta)
+            return self._public(meta)
+
+    def _next_placement(self, meta: dict, size: dict | None) -> dict:
+        """New board goes right of the boards already placed (the user / auto layout moves it)."""
+        if not meta["boards"]:
+            return {"x": 0, "y": 0, "rot": 0}
+        right = 0.0
+        for b in meta["boards"]:
+            sz = _rotated_size(_resolved(meta, b).get("size"), b["placement"]["rot"]) or {"w": 0, "h": 0}
+            right = max(right, b["placement"]["x"] + sz["w"])
+        return {"x": round(right + DEFAULT_SPACING_MM, 3), "y": 0, "rot": 0}
+
+    # ---- import of many files / ZIP / folder ------------------------------------------------
+    def new_import_dir(self) -> Path:
+        d = self.root / (IMPORT_PREFIX + secrets.token_hex(6))
+        d.mkdir()
+        return d
+
+    @staticmethod
+    def import_slot(import_dir: Path, index: int, display: str) -> Path:
+        d = Path(import_dir) / ("u%04d" % index)
+        d.mkdir()
+        return d / safe_basename(display)
+
+    @staticmethod
+    def remove_import_dir(import_dir) -> None:
+        d = Path(import_dir)
+        if d.name.startswith(IMPORT_PREFIX) and not d.is_symlink():
+            shutil.rmtree(d, ignore_errors=True)
+
+    def prepare_import(self, import_dir, items: list[dict]) -> dict:
+        """Extract ZIPs, classify every file (pcbcam.importer) and measure the boards found.
+        `items`: [{"path", "name", "size"}] streamed into `import_dir`. Blocking: worker thread.
+        Returns {"boards": [{"name", "files": {role: path|None}, "drills": [{"path", "kind"}],
+        "size", "drill_sizes", "problems"}], "ignored": [{"path"|None, "name", "reason"}], "messages", "names"}."""
+        importer = _require_module("importer")
+        root = Path(import_dir).resolve()
+        paths, names, ignored = [], {}, []
+        extracted = 0
+        for i, it in enumerate(items):
+            p = Path(it["path"]).resolve()
+            if p.suffix.lower() != ".zip":
+                paths.append(p)
+                names[str(p)] = it["name"]
+                continue
+            dest = root / ("z%04d" % i)
+            dest.mkdir()
+            try:
+                members = importer.extract_zip(p, dest)
+            except (ValueError, zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as e:
+                raise core.ActionError("invalid_zip", "ZIP %s: %s" % (it["name"], e), 400) from None
+            droot = dest.resolve()
+            for m in members or []:
+                mp = Path(m)
+                rp = (droot / mp).resolve() if not mp.is_absolute() else mp.resolve()
+                if droot not in rp.parents or mp.is_symlink() or not rp.is_file():
+                    raise core.ActionError("invalid_zip", "ZIP %s obsahuje nepovolenou cestu." % it["name"], 400)
+                extracted += rp.stat().st_size
+                if extracted > MAX_EXTRACTED_BYTES:
+                    raise core.ActionError("too_large", "Obsah ZIPů je větší než %d MB." % (MAX_EXTRACTED_BYTES // 2**20), 413)
+                paths.append(rp)
+                names[str(rp)] = clean_display_name(it["name"] + "/" + str(rp.relative_to(droot)))
+            if len(paths) > MAX_IMPORT_FILES * 4:
+                raise core.ActionError("too_many_files", "V ZIPech je víc než %d souborů." % (MAX_IMPORT_FILES * 4), 413)
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        res = _call_classify(importer, paths, names)
+
+        def inside(x) -> Path | None:
+            if x is None:
+                return None
+            rp = Path(x).resolve()
+            if root not in rp.parents or not rp.is_file():
+                raise core.ActionError("import_failed", "Import vrátil soubor mimo nahrané soubory.", 500)
+            return rp
+
+        boards, used = [], set()
+        for bd in res.get("boards") or []:
+            f = bd.get("files") or {}
+            pb = {"name": str(bd.get("name") or ""), "files": {r: inside(f.get(r)) for r in BOARD_ROLES},
+                  "drills": []}
+            for d in f.get("drills") or []:
+                dp = inside(d.get("path") if isinstance(d, dict) else d)
+                kind = d.get("kind") if isinstance(d, dict) else None
+                pb["drills"].append({"path": dp, "kind": kind if kind in DRILL_KINDS else guess_drill_kind(names.get(str(dp)))})
+            used.update(str(x) for x in pb["files"].values() if x)
+            used.update(str(d["path"]) for d in pb["drills"])
+            if not (any(pb["files"].values()) or pb["drills"]):
+                continue
+            pb["size"], pb["drill_sizes"], pb["problems"] = _measure_board(
+                {**{r: (str(v) if v else None) for r, v in pb["files"].items()},
+                 "drills": [{"path": str(d["path"]), "kind": d["kind"]} for d in pb["drills"]]})
+            boards.append(pb)
+        seen = set(used)
+        for ig in res.get("ignored") or []:
+            ip = ig.get("path") if isinstance(ig, dict) else ig
+            try:
+                rp = inside(ip)
+            except core.ActionError:
+                continue
+            if rp is None or str(rp) in seen:
+                continue
+            seen.add(str(rp))
+            ignored.append({"path": rp, "name": names.get(str(rp), rp.name),
+                            "reason": str((ig.get("reason") if isinstance(ig, dict) else "") or "Nerozpoznaný soubor")})
+        for p in paths:
+            if str(p) not in seen:
+                ignored.append({"path": p, "name": names.get(str(p), p.name), "reason": "Nerozpoznaný soubor"})
+        messages = json.loads(json.dumps(list(res.get("messages") or []), default=str))
+        return {"boards": boards, "ignored": ignored, "messages": messages, "names": names}
+
+    def create_from_import(self, name, prepared: dict, *, created_by: dict | None = None,
+                           auto_name: bool = False) -> dict:
+        """New PCB job with the boards found in an upload (prepare_import). Blocking: worker thread."""
+        if not prepared["boards"]:
+            reasons = "; ".join("%s: %s" % (i["name"], i["reason"]) for i in prepared["ignored"][:8])
+            raise core.ActionError("no_boards", "V nahraných souborech není žádná deska (Gerber / vrtání)."
+                                   + (" " + reasons if reasons else ""), 400)
+        if name is None or (isinstance(name, str) and not name.strip()):
+            name = prepared["boards"][0]["name"] or "Deska"
+            auto_name = True
+        job = self.create(name, "pcb", auto_name=auto_name, created_by=created_by)
+        try:
+            return self.apply_import(job["id"], prepared)
+        except BaseException:
+            try:
+                self.delete(job["id"])
+            except Exception:  # noqa: BLE001
+                log.warning("could not remove job %s after a failed import", job["id"])
+            raise
+
+    def apply_import(self, job_id: str, prepared: dict) -> dict:
+        """Move the classified files of an upload into the job as new boards (+ unassigned files)."""
+        with self._lock:
+            if not (self.root / check_job_id(job_id) / "meta.json").is_file():
+                raise core.ActionError("job_not_found", "Job neexistuje.", 404)
+            meta = self._read(job_id)
+            self._editable(meta)
+            designs = [b for b in meta["boards"] if not b.get("copy_of")]
+            if len(designs) + len(prepared["boards"]) > MAX_BOARDS:
+                raise core.ActionError("too_many_boards", "Job může mít nejvýš %d desek." % MAX_BOARDS, 400)
+            if not prepared["boards"] and not prepared["ignored"]:
+                raise core.ActionError("no_files", "Žádný soubor k importu.", 400)
+            inp = self.root / job_id / "input"
+            taken_names = {u["name"] for u in meta["unassigned"]}
+            for b in meta["boards"]:
+                taken_names.update(r["name"] for r in self._board_recs(b))
+            names = prepared.get("names") or {}
+
+            def uniq_name(n: str) -> str:
+                n = n or "soubor"
+                cand, i = n, 2
+                while cand in taken_names:
+                    cand = "%s (%d)" % (n, i)
+                    i += 1
+                taken_names.add(cand)
+                return cand
+
+            def take(path: Path, sub: str, extra=None) -> dict:
+                d = inp / sub
+                d.mkdir(exist_ok=True)
+                disp = uniq_name(names.get(str(path), path.name))
+                base = safe_basename(disp)
+                stem, ext = os.path.splitext(base)
+                dest, i = d / base, 2
+                while dest.exists():
+                    dest = d / ("%s_%d%s" % (stem, i, ext))
+                    i += 1
+                os.replace(path, dest)
+                rec = {"name": disp, "file": "%s/%s" % (sub, dest.name), "size": dest.stat().st_size}
+                return rec | (extra or {})
+
+            added = []
+            for pb in prepared["boards"]:
+                meta["board_seq"] = int(meta.get("board_seq") or 0) + 1
+                bid = "b%d" % meta["board_seq"]
+                files = {r: take(pb["files"][r], bid) if pb["files"].get(r) else None for r in BOARD_ROLES}
+                files["drills"] = [take(d["path"], bid, {"kind": d["kind"]}) for d in pb["drills"]]
+                try:
+                    bname = core.sanitize_job_name(pb.get("name") or "")
+                except core.ActionError:
+                    bname = "Deska %d" % (len(meta["boards"]) + 1)
+                b = {"id": bid, "name": bname, "rev": 1, "files": files, "size": pb.get("size"),
+                     "placement": self._next_placement(meta, pb.get("size")), "drill_sizes": pb.get("drill_sizes"),
+                     "problems": pb.get("problems") or []}
+                meta["boards"].append(b)
+                added.append(bid)
+            for ig in prepared["ignored"]:
+                p = ig.get("path")
+                if p is not None and Path(p).suffix.lower() in KEEP_UNASSIGNED_EXT and Path(p).is_file():
+                    meta["unassigned"].append(take(Path(p), "unassigned", {"reason": ig["reason"]}))
+            meta["import_report"] = {
+                "ignored": [{"name": i["name"], "reason": i["reason"]} for i in prepared["ignored"]][:500],
+                "messages": list(prepared.get("messages") or [])[:200],
+                "boards": added, "ts": time.time()}
+            if meta.get("name_auto") and added:
+                first = next(b for b in meta["boards"] if b["id"] == added[0])
+                meta["name"] = first["name"]
+            meta["drill_sizes"] = self._job_drill_sizes(meta)
+            self._invalidate(meta)
+            self._write(meta)
+            pub = self._public(meta)
+        pub["added_boards"] = added
+        return pub
+
+    @staticmethod
+    def _board_recs(b: dict) -> list[dict]:
+        f = b["files"]
+        return [f[r] for r in BOARD_ROLES if f.get(r)] + list(f["drills"])
+
+    def delete_board(self, job_id: str, board_id: str) -> dict:
+        with self._lock:
+            meta = self._read(job_id)
+            self._editable(meta)
+            b = self._board(meta, board_id)
+            meta["boards"].remove(b)
+            if b.get("copy_of"):  # the remaining copies keep their numbers 2, 3, ...
+                for i, c in enumerate(_copies(meta, b["copy_of"]), start=2):
+                    c["copy_index"] = i
+            else:  # a design takes its copies with it
+                meta["boards"] = [c for c in meta["boards"] if c.get("copy_of") != board_id]
+            recs = self._board_recs(b)
+            files = {r["file"] for r in recs}
+            meta["inputs"] = {k: v for k, v in meta["inputs"].items() if v.get("file") not in files}
+            meta["unassigned"] = [u for u in meta["unassigned"] if not u["file"].startswith(board_id + "/")]
+            gone = [f for f in files if not self._file_referenced(meta, f)]
+            meta["drill_sizes"] = self._job_drill_sizes(meta)
+            self._invalidate(meta)
+            self._write(meta)
+            pub = self._public(meta)
+        for f in gone:
+            self._unlink_input(job_id, f)
+        d = self.root / job_id / "input" / board_id
+        if d.is_dir() and not d.is_symlink() and not any(u["file"].startswith(board_id + "/") for u in meta["unassigned"]):
+            shutil.rmtree(d, ignore_errors=True)
+        self._drop_previews(job_id, "board-%s-" % board_id)
+        return pub
+
+    def rename_board(self, job_id: str, board_id: str, name) -> dict:
+        name = core.sanitize_job_name(name)
+        with self._lock:
+            meta = self._read(job_id)
+            self._editable(meta)
+            self._design(meta, board_id)["name"] = name
+            self._write(meta)
+            return self._public(meta)
+
+    def assign_roles(self, job_id: str, board_id: str, assignments) -> dict:
+        """Manual role fixes: [{"name": original name, "role": front|back|outline|drill|ignore,
+        "kind"?: pth|npth|mixed}]. A file is looked up in the board and among the unassigned files;
+        a file it pushes out of a role slot becomes unassigned. Blocking (re-measures the board)."""
+        if not isinstance(assignments, list) or not assignments or len(assignments) > 500:
+            raise core.ActionError("invalid_assignments", "assignments: neprázdný seznam {name, role}.", 400)
+        for a in assignments:
+            if not isinstance(a, dict) or not isinstance(a.get("name"), str) or a.get("role") not in ASSIGN_ROLES \
+                    or (a.get("kind") is not None and a.get("kind") not in DRILL_KINDS) or set(a) - {"name", "role", "kind"}:
+                raise core.ActionError("invalid_assignments",
+                                       "Přiřazení: {name, role: front|back|outline|drill|ignore, kind?: pth|npth|mixed}.", 400)
+        with self._lock:
+            meta = self._read(job_id)
+            self._editable(meta)
+            b = self._design(meta, board_id)
+            f = b["files"]
+
+            def pop(name: str) -> dict:
+                for r in BOARD_ROLES:
+                    if f.get(r) and f[r]["name"] == name:
+                        rec, f[r] = f[r], None
+                        return rec
+                for lst in (f["drills"], meta["unassigned"]):
+                    for rec in lst:
+                        if rec["name"] == name:
+                            lst.remove(rec)
+                            return rec
+                raise core.ActionError("file_not_found", "Soubor %s v desce ani mezi nepřiřazenými soubory není." % name, 400)
+
+            for a in assignments:
+                rec = pop(a["name"])
+                plain = {k: rec[k] for k in ("name", "file", "size") if k in rec}
+                role = a["role"]
+                if role in BOARD_ROLES:
+                    if f.get(role):
+                        meta["unassigned"].append(dict(f[role], reason="Nahrazeno ručním přiřazením"))
+                    f[role] = plain
+                elif role == "drill":
+                    f["drills"].append(dict(plain, kind=a.get("kind") or rec.get("kind") or guess_drill_kind(rec["name"])))
+                else:
+                    meta["unassigned"].append(dict(plain, reason="Ručně vyřazeno"))
+            if meta["boards"] and meta["boards"][0] is b:  # keep the legacy per-role view consistent
+                for role in PCB_INPUTS:
+                    i = meta["inputs"].get(role)
+                    cur = [f["drills"][0]] if role == "drill" and f["drills"] else ([f[role]] if role != "drill" and f.get(role) else [])
+                    if i and not any(c["file"] == i.get("file") for c in cur):
+                        del meta["inputs"][role]
+            self._touch_board(meta, b)
+            self._write(meta)
+        return self._remeasure(job_id, board_id)
+
+    BOARD_FILE_ROLES = ("front", "back", "outline", "pth", "npth")
+
+    def replace_board_file(self, job_id: str, board_id: str, role: str, src, original: str, size: int) -> dict:
+        """One file for one role of one board (POST /boards/{id}/files/{role}: "změnit" in the page).
+        role: front | back | outline | pth | npth. The file it replaces (and for pth / npth every
+        drill file of that kind, a "mixed" one for pth) becomes unassigned. `src` = streamed temp file
+        (moved into the job). Blocking (re-measures the board)."""
+        if role not in self.BOARD_FILE_ROLES:
+            raise core.ActionError("invalid_role", "Role souboru: front | back | outline | pth | npth", 400)
+        drill = role in ("pth", "npth")
+        exts = core.DRILL_EXT + (".txt",) if drill else tuple(e for e in KEEP_UNASSIGNED_EXT if e not in core.DRILL_EXT)
+        name = clean_display_name(original).split("/")[-1]
+        if not name or os.path.splitext(name)[1].lower() not in exts:
+            raise core.ActionError("invalid_file", "Soubor %s sem nepatří – očekávám %s." % (
+                name or "?", ", ".join(core.DRILL_EXT) if drill else "Gerber (.gbr, .gtl, .gko …)"), 400)
+        if size <= 0:
+            raise core.ActionError("empty_file", "Soubor je prázdný.", 400)
+        with self._lock:
+            if not (self.root / check_job_id(job_id) / "meta.json").is_file():
+                raise core.ActionError("job_not_found", "Job neexistuje.", 404)
+            meta = self._read(job_id)
+            self._editable(meta)
+            b = self._design(meta, board_id)
+            f = b["files"]
+            taken = {u["name"] for u in meta["unassigned"]}
+            for x in meta["boards"]:
+                taken.update(r["name"] for r in self._board_recs(x))
+            disp, i = name, 2
+            while disp in taken:
+                stem, ext = os.path.splitext(name)
+                disp, i = "%s (%d)%s" % (stem, i, ext), i + 1
+            d = self.root / job_id / "input" / b["id"]
+            d.mkdir(exist_ok=True)
+            base = safe_basename(disp)
+            stem, ext = os.path.splitext(base)
+            dest, i = d / base, 2
+            while dest.exists():
+                dest, i = d / ("%s_%d%s" % (stem, i, ext)), i + 1
+            os.replace(src, dest)
+            rec = {"name": disp, "file": "%s/%s" % (b["id"], dest.name), "size": size}
+            why = "Nahrazeno novým souborem"
+            if drill:
+                kinds = ("pth", "mixed") if role == "pth" else ("npth",)
+                keep = []
+                for x in f["drills"]:
+                    if (x.get("kind") or guess_drill_kind(x["name"])) in kinds:
+                        meta["unassigned"].append({k: x[k] for k in ("name", "file", "size") if k in x} | {"reason": why})
+                    else:
+                        keep.append(x)
+                f["drills"] = keep + [dict(rec, kind=role)]
+            else:
+                if f.get(role):
+                    meta["unassigned"].append(dict(f[role], reason=why))
+                f[role] = rec
+            if meta["boards"][0] is b:  # the legacy per-role view must not point at a replaced file
+                for r in PCB_INPUTS:
+                    inp = meta["inputs"].get(r)
+                    if inp and not any(c["file"] == inp.get("file") for c in self._board_recs(b)):
+                        del meta["inputs"][r]
+            self._touch_board(meta, b)
+            self._write(meta)
+        return self._remeasure(job_id, board_id)
+
+    # ---- layout / options -------------------------------------------------------------------
+    def _layout_input(self, meta: dict) -> list[dict]:
+        out = []
+        for b in meta["boards"]:
+            r = _resolved(meta, b)
+            p, sz = b["placement"], r.get("size")
+            out.append({"id": b["id"], "name": r["name"], "size": sz, "placement": dict(p),
+                        "w": sz["w"] if sz else None, "h": sz["h"] if sz else None,
+                        "x": p["x"], "y": p["y"], "rot": p["rot"]})
+        return out
+
+    def _layout_messages(self, meta: dict) -> list:
+        panel = _pcbcam_module("panel")
+        if panel is None or not hasattr(panel, "check_layout"):
+            return []
+        boards = [b for b in self._layout_input(meta) if b["size"]]
+        try:
+            msgs = panel.check_layout(boards, meta.get("stock"), spacing=meta.get("spacing") or 2.0)
+        except Exception as e:  # noqa: BLE001
+            log.warning("check_layout failed: %s", e)
+            return [{"level": "warning", "code": "layout_check_failed", "message": "Kontrola rozmístění selhala: %s" % e}]
+        return json.loads(json.dumps(list(msgs or []), default=str))
+
+    def set_layout(self, job_id: str, body: dict) -> dict:
+        """{"stock"?: {"w","h"}|null, "placements"?: {board_id: {"x","y","rot"}}, "spacing"?: mm}."""
+        if set(body) - {"stock", "placements", "spacing"}:
+            raise core.ActionError("invalid_layout", "Rozmístění: stock, placements, spacing.", 400)
+        placements = body.get("placements", {})
+        if not isinstance(placements, dict):
+            raise core.ActionError("invalid_layout", "placements: {id desky: {x, y, rot}}.", 400)
+        clean = {bid: validate_placement(p) for bid, p in placements.items()}
+        stock = validate_stock(body["stock"]) if "stock" in body else None
+        spacing = validate_spacing(body["spacing"]) if body.get("spacing") is not None else None
+        with self._lock:
+            meta = self._read(job_id)
+            self._editable(meta)
+            for bid, p in clean.items():
+                self._board(meta, bid)["placement"] = p
+            if "stock" in body:
+                meta["stock"] = stock
+            if spacing is not None:
+                meta["spacing"] = spacing
+            self._invalidate(meta)
+            self._write(meta)
+            pub = self._public(meta)
+        pub["layout_messages"] = self._layout_messages(meta)
+        return pub
+
+    def auto_layout(self, job_id: str, body: dict) -> dict:
+        """pcbcam.panel.auto_arrange over the boards with a known size; {"stock"?, "spacing"?, "allow_rotate"?}."""
+        panel = _require_module("panel")
+        if set(body) - {"stock", "spacing", "allow_rotate"}:
+            raise core.ActionError("invalid_layout", "Automatické rozmístění: stock, spacing, allow_rotate.", 400)
+        allow_rotate = core.validate_bool(body.get("allow_rotate", True), "allow_rotate")
+        stock_given = "stock" in body
+        stock = validate_stock(body.get("stock")) if stock_given else None
+        with self._lock:
+            meta = self._read(job_id)
+            self._editable(meta)
+            if stock_given:
+                meta["stock"] = stock
+            spacing = validate_spacing(body.get("spacing"), meta.get("spacing") or DEFAULT_SPACING_MM)
+            meta["spacing"] = spacing
+            sizes = self._sizes(meta)
+            if not sizes:
+                raise core.ActionError("no_sizes", "Rozměry desek nejsou známé – nahraj obrys (Edge.Cuts).", 400)
+            try:
+                res = panel.auto_arrange(sizes, meta["stock"], spacing=spacing, allow_rotate=allow_rotate)
+            except (ValueError, TypeError) as e:
+                raise core.ActionError("layout_failed", "Automatické rozmístění selhalo: %s" % e, 400) from None
+            fits = bool((res or {}).get("fits"))
+            if fits:  # does not fit: keep the previous placements (only stock / spacing change)
+                for bid, p in ((res or {}).get("placements") or {}).items():
+                    b = next((x for x in meta["boards"] if x["id"] == bid), None)
+                    if b is not None:
+                        b["placement"] = validate_placement({k: p.get(k, 0) for k in ("x", "y", "rot")})
+            self._invalidate(meta)
+            self._write(meta)
+            pub = self._public(meta)
+        pub["fits"] = fits
+        pub["overflow"] = list((res or {}).get("overflow") or [])
+        pub["layout_messages"] = self._layout_messages(meta)
+        return pub
+
+    @staticmethod
+    def _sizes(meta: dict) -> list[dict]:
+        out = []
+        for b in meta["boards"]:
+            sz = _resolved(meta, b).get("size")
+            if sz:
+                out.append({"id": b["id"], "w": sz["w"], "h": sz["h"]})
+        return out
+
+    def set_copies(self, job_id: str, board_id: str, count) -> dict:
+        """Number of pieces of one design (the board + its copies), 1..MAX_COPIES. New copies are
+        placed automatically: with a stock size every board is auto-arranged (if they do not fit, the
+        best layout is saved anyway with the boards that do not fit right of the stock, "fits" is false
+        and "overflow" lists them), without one they go in a row right of the last
+        board. Fewer pieces remove the highest-numbered copies. Returns the job + fits + layout_messages."""
+        if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COPIES:
+            raise core.ActionError("invalid_count", "Počet kusů: celé číslo 1 až %d." % MAX_COPIES, 400)
+        panel = _pcbcam_module("panel")
+        fits = None
+        overflow = []
+        with self._lock:
+            meta = self._read(job_id)
+            self._editable(meta)
+            b = self._design(meta, board_id)
+            copies = _copies(meta, board_id)
+            cur = 1 + len(copies)
+            if len(meta["boards"]) - cur + count > MAX_INSTANCES:
+                raise core.ActionError("too_many_boards", "Na jednom polotovaru může být nejvýš %d desek." % MAX_INSTANCES,
+                                       400)
+            if count < cur:
+                drop = {c["id"] for c in copies[count - 1:]}
+                meta["boards"] = [x for x in meta["boards"] if x["id"] not in drop]
+            elif count > cur:
+                for i in range(cur + 1, count + 1):
+                    meta["board_seq"] = int(meta.get("board_seq") or 0) + 1
+                    p = self._next_placement(meta, b.get("size"))
+                    p["rot"] = b["placement"]["rot"]
+                    meta["boards"].append({
+                        "id": "b%d" % meta["board_seq"], "name": "%s (%d)" % (b["name"], i), "copy_of": board_id,
+                        "copy_index": i, "rev": b["rev"], "size": None, "drill_sizes": None, "placement": p,
+                        "files": {"front": None, "back": None, "outline": None, "drills": []}})
+                sizes = self._sizes(meta)
+                if meta.get("stock") and sizes and panel is not None and hasattr(panel, "auto_arrange"):
+                    spacing = meta.get("spacing") or DEFAULT_SPACING_MM
+                    try:
+                        res = panel.auto_arrange(sizes, meta["stock"], spacing=spacing, allow_rotate=True)
+                    except (ValueError, TypeError) as e:
+                        log.warning("auto_arrange for copies failed: %s", e)
+                        res = None
+                    if res:
+                        for bid, p in (res.get("placements") or {}).items():
+                            x = next((y for y in meta["boards"] if y["id"] == bid), None)
+                            if x is not None:
+                                x["placement"] = validate_placement({k: p.get(k, 0) for k in ("x", "y", "rot")})
+                        fits = bool(res.get("fits"))
+                        overflow = list(res.get("overflow") or [])
+            if count != cur:
+                self._invalidate(meta)
+                self._write(meta)
+            pub = self._public(meta)
+        msgs = self._layout_messages(meta)
+        pub["layout_messages"] = msgs
+        pub["fits"] = fits if fits is not None else not any(m.get("level") == "error" for m in msgs)
+        pub["overflow"] = overflow
+        return pub
+
+    def set_options(self, job_id: str, body: dict) -> dict:
+        """{"double_sided"?: bool, "flip_axis"?: "x"|"y"}."""
+        if not body or set(body) - {"double_sided", "flip_axis"}:
+            raise core.ActionError("invalid_options", "Volby jobu: double_sided, flip_axis.", 400)
+        ds = core.validate_bool(body["double_sided"], "double_sided") if "double_sided" in body else None
+        fa = body.get("flip_axis")
+        if "flip_axis" in body and fa not in FLIP_AXES:
+            raise core.ActionError("invalid_flip_axis", "flip_axis: x | y.", 400)
+        with self._lock:
+            meta = self._read(job_id)
+            self._editable(meta)
+            if ds is not None:
+                meta["double_sided"] = ds
+            if fa is not None:
+                meta["flip_axis"] = fa
+            self._invalidate(meta)
+            self._write(meta)
+            return self._public(meta)
+
+    # ---- previews (cached SVG / JSON in <job>/.preview) ---------------------------------------
+    def _drop_previews(self, job_id: str, prefix: str, keep: Path | None = None) -> None:
+        d = self.root / job_id / PREVIEW_DIR
+        try:
+            for p in d.iterdir():
+                if p.name.startswith(prefix) and p != keep:
+                    p.unlink()
+        except OSError:
+            pass
+
+    @staticmethod
+    def _key_hash(value) -> str:
+        return hashlib.sha1(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+    def _cached_svg(self, job_id: str, prefix: str, key, render, variant=None) -> Path:
+        """<job>/.preview/<prefix><hash(key)>[-<hash(variant)>].svg, rendered once.
+        `key` = what makes older previews stale (board revision, files, output mtime …); `variant` =
+        views of the same data (layers, mirroring) that the page requests side by side. Only files of
+        an older `key` are removed, never another variant of the current one (concurrent requests for
+        several layer sets of one board must not delete each other's file before it is served).
+        Rendering of one file is serialised by a per-file lock (no duplicate work, no torn writes)."""
+        base = prefix + self._key_hash(key)
+        name = base + ("-" + self._key_hash(variant) if variant is not None else "") + ".svg"
+        d = self.job_dir(job_id) / PREVIEW_DIR
+        p = d / name
+        with self._preview_locks_guard:
+            lk = self._preview_locks.setdefault(str(p), threading.Lock())
+        with lk:
+            if p.is_file() and not p.is_symlink():
+                return p
+            try:
+                svg = render()
+            except core.ActionError:
+                raise
+            except (PcbCamError, ValueError, OSError) as e:
+                raise core.ActionError("preview_failed", "Náhled nejde vytvořit: %s" % e, 422) from None
+            if not isinstance(svg, str) or _UNSAFE_SVG_RE.search(svg):
+                raise core.ActionError("preview_unsafe", "Náhled obsahuje nepovolený obsah.", 500)
+            try:
+                d.mkdir(exist_ok=True)
+                fd, tmp = tempfile.mkstemp(prefix=".svg-", suffix=".tmp", dir=d)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(svg)
+                os.replace(tmp, p)
+            except FileNotFoundError:
+                raise core.ActionError("job_not_found", "Job mezitím někdo smazal.", 404) from None
+        self._drop_stale_previews(job_id, prefix, base)
+        return p
+
+    def _drop_stale_previews(self, job_id: str, prefix: str, current: str) -> None:
+        """Remove <prefix>*.svg previews that do not belong to the current key (`current` = name stem)."""
+        d = self.root / job_id / PREVIEW_DIR
+        try:
+            for p in d.iterdir():
+                n = p.name
+                if n.startswith(prefix) and n.endswith(".svg") and not (n == current + ".svg" or n.startswith(current + "-")):
+                    with self._preview_locks_guard:
+                        self._preview_locks.pop(str(p), None)
+                    try:
+                        p.unlink()
+                    except FileNotFoundError:
+                        pass
+        except OSError:
+            pass
+
+    @staticmethod
+    def parse_layers(value) -> list[str]:
+        if value is None or value == "":
+            return list(PREVIEW_LAYERS)
+        layers = [x.strip() for x in str(value).split(",") if x.strip()]
+        if not layers or set(layers) - set(PREVIEW_LAYERS) or len(set(layers)) != len(layers):
+            raise core.ActionError("invalid_layers", "layers: čárkou oddělené %s." % ", ".join(PREVIEW_LAYERS), 400)
+        return layers
+
+    def board_preview(self, job_id: str, board_id: str, layers=None, mirror_back: bool = False) -> Path:
+        """Cached SVG of one board (pcbcam.preview.board_svg). Blocking: worker thread."""
+        preview = _require_module("preview")
+        layers = self.parse_layers(layers) if not isinstance(layers, list) else layers
+        with self._lock:
+            meta = self._read(job_id)
+            b = self._board(meta, board_id)
+            if b.get("copy_of"):  # a copy looks exactly like its design: one cached preview
+                b = self._board(meta, b["copy_of"])
+            files = self._abs_files(job_id, b)
+            key = [b["rev"], b["files"]]
+        if not _board_has_files(b):
+            raise core.ActionError("no_inputs", "Deska nemá žádný soubor.", 404)
+        return self._cached_svg(job_id, "board-%s-" % b["id"], key, lambda: preview.board_svg(
+            files, layers=layers, normalize=True, mirror_back=bool(mirror_back)),
+            variant=[layers, bool(mirror_back)])
+
+    def board_info(self, job_id: str, board_id: str) -> dict:
+        preview = _require_module("preview")
+        with self._lock:
+            meta = self._read(job_id)
+            b = _resolved(meta, self._board(meta, board_id))
+            files = self._abs_files(job_id, b)
+        if not _board_has_files(b):
+            raise core.ActionError("no_inputs", "Deska nemá žádný soubor.", 404)
+        try:
+            info = preview.board_info(files)
+        except (PcbCamError, ValueError, OSError) as e:
+            raise core.ActionError("preview_failed", "Rozměr desky nejde zjistit: %s" % e, 422) from None
+        return json.loads(json.dumps(info, default=str))
+
+    def output_preview(self, job_id: str, output: int) -> Path:
+        """Cached SVG of a generated program (pcbcam.preview.gcode_svg, with the stock outline)."""
+        preview = _require_module("preview")
+        with self._lock:
+            meta = self._read(job_id)
+            path = self.gcode_path_of(meta, output)
+            if path is None:
+                raise core.ActionError("no_gcode", "Výstup č. %d neexistuje (job není vygenerovaný)." % (output + 1), 404)
+            st = path.stat()
+            key = [path.name, st.st_size, st.st_mtime_ns, meta.get("stock"), meta.get("generate_finished")]
+            stock = meta.get("stock")
+        return self._cached_svg(job_id, "output-%d-" % output, key, lambda: preview.gcode_svg(str(path), stock=stock))
+
+    # ---- repeat (clone) ---------------------------------------------------------------------
+    def clone(self, job_id: str, *, name=None, created_by: dict | None = None, params=None) -> dict:
+        """New job with the inputs, boards, layout, options and generation parameters of `job_id`
+        (`params` overrides tools / drills_available / options). Blocking: worker thread."""
+        with self._lock:
+            src = self._read(job_id)
+        if params is not None and not isinstance(params, dict):
+            raise core.ActionError("invalid_params", "params: {tools, drills_available, options}.", 400)
+        sel = src.get("selection") or None
+        if params:
+            base = {k: v for k, v in (sel or {}).items() if k in ("tools", "drills_available", "options")}
+            sel = self.validate_generate(base | params)
+        new_name = core.sanitize_job_name(name) if name is not None else src["name"]
+        job = self.create(new_name, src["type"], created_by=created_by)
+        nid = job["id"]
+        try:
+            sdir, ddir = self.root / job_id / "input", self.root / nid / "input"
+            for p in sorted(sdir.rglob("*")) if sdir.is_dir() else []:
+                rel = p.relative_to(sdir)
+                if p.is_symlink() or not p.is_file() or any(x.startswith(".") for x in rel.parts):
+                    continue
+                (ddir / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(p, ddir / rel)
+            with self._lock:
+                meta = self._read(nid)
+                for k in ("inputs", "drill_sizes", "gcode_tools", "gcode_stats", "boards", "board_seq", "unassigned",
+                          "stock", "double_sided", "flip_axis", "spacing", "import_report"):
+                    if k in src:
+                        meta[k] = json.loads(json.dumps(src[k]))
+                meta["selection"] = sel
+                meta["cloned_from"] = job_id
+                meta["status"] = "ready" if src["type"] == "gcode" and meta["inputs"].get("gcode") else "draft"
+                self._write(meta)
+                return self._public(meta)
+        except BaseException:
+            try:
+                self.delete(nid)
+            except Exception:  # noqa: BLE001
+                log.warning("could not remove half-cloned job %s", nid)
+            raise
 
     # ---- generation ---------------------------------------------------------------------
     def validate_generate(self, body: dict) -> dict:
@@ -713,7 +1967,7 @@ class JobStore:
                 raise core.ActionError("invalid_type", "Generovat lze jen PCB job.", 400)
             if self._is_generating(meta):
                 raise core.ActionError("busy", "Job se už generuje.")
-            if not any(r in meta["inputs"] for r in PCB_INPUTS):
+            if not any(_board_has_files(b) for b in meta["boards"]):
                 raise core.ActionError("no_inputs", "Nahraj aspoň jeden vstupní soubor (Gerber / vrtání).", 400)
             meta.update(status="generating", selection=selection, error=None, result=None,
                         generate_started=time.time(), generate_input_rev=int(meta.get("input_rev") or 0))
@@ -762,18 +2016,38 @@ class JobStore:
             meta = self._read(job_id)
             d = self.job_dir(job_id)
         sel = meta["selection"] or {}
-        inp = {r: str(d / "input" / meta["inputs"][r]["file"]) for r in PCB_INPUTS if r in meta["inputs"]}
+        boards = []
+        for b in meta["boards"]:
+            b = _resolved(meta, b)  # a copy: the files of its design at its own placement
+            if not _board_has_files(b):
+                continue
+            f = self._abs_files(job_id, b)
+            # original upload names (KiCad suffixes -F_Cu / -Edge_Cuts help to spot a file in the wrong slot)
+            names = {}  # {absolute path: original name}
+            for r in BOARD_ROLES:
+                if b["files"].get(r):
+                    names[f[r]] = b["files"][r]["name"]
+            for rec, fd in zip(b["files"]["drills"], f["drills"]):
+                names[fd["path"]] = rec["name"]
+            boards.append({"id": b["id"], "name": b["name"], "front": f["front"], "back": f["back"],
+                           "outline": f["outline"], "drills": [fd["path"] for fd in f["drills"]],
+                           "drill_kinds": [fd["kind"] for fd in f["drills"]], "input_names": names,
+                           "placement": dict(b["placement"])})
         error = None
         result = None
         try:
-            res = generate_job(
-                d / "out",
-                front=inp.get("front"), outline=inp.get("outline"), drill=inp.get("drill"),
+            res = _call_generate_job(
+                d / "out", boards, stock=meta.get("stock"), double_sided=meta.get("double_sided", False),
+                flip_axis=meta.get("flip_axis", "x"), spacing=meta.get("spacing"),
+                output_name=core.sd_stem(meta["name"], fallback="deska"),
                 tools=sel.get("tools") or None, options=sel.get("options"),
-                drills_available=sel.get("drills_available"),
-                library_path=str(self.library.path),
+                drills_available=sel.get("drills_available"), library_path=str(self.library.path),
             )
-            result = self._result_summary(res)
+            result = self._result_summary(res, d / "out")
+        except ValidationError as e:
+            # input / G-code checks failed: the job stays "error" (cannot be sent) with every finding
+            error = {"code": "validation", "message": str(e)[:MAX_LOG_CHARS], "stderr": "",
+                     "messages": e.messages}
         except Pcb2GcodeError as e:
             error = {"code": "pcb2gcode", "message": str(e)[:MAX_LOG_CHARS],
                      "stderr": (e.stderr or "")[-MAX_LOG_CHARS:], "returncode": e.returncode}
@@ -801,34 +2075,59 @@ class JobStore:
             self._generating.discard(job_id)
             return self._public(meta)
 
-    def _result_summary(self, res) -> dict:
-        d = res.to_dict()
+    def _result_summary(self, res, out_dir: Path) -> dict:
+        """JSON-safe summary of a JobResult, with the outputs (one program per side) and their
+        statistics (pcbcam.preview.gcode_stats). Blocking: runs in the generation worker."""
+        d = json.loads(json.dumps(res.to_dict(), default=str))
+        outs = d.get("outputs") or [{"file": d.get("gcode_path"), "side": None, "title": "Program"}]
+        outputs = []
+        for o in outs:
+            f = Path(str(o.get("file") or ""))
+            path = f if f.is_absolute() else out_dir / f
+            if not f.name or not path.is_file():
+                continue
+            outputs.append({"file": path.name, "side": o.get("side"),  # None | "top" | "bottom"
+                            "title": o.get("title") or "Program",
+                            "tools": o.get("tools") if o.get("tools") is not None else d.get("tools"),
+                            "size": path.stat().st_size, "stats": _gcode_stats(path)})
+        if not outputs:
+            raise PcbCamError("Generování nevytvořilo žádný G-code.")
         return {
-            "tools": d["tools"],
-            "sections": d["sections"],
-            "warnings": d["warnings"],
-            "stderr": (d["stderr"] or "")[-MAX_LOG_CHARS:],
-            "svgs": [Path(p).name for p in d["svg_paths"]],
-            "options": d["options"],
-            "gcode": "out/" + Path(d["gcode_path"]).name,
-            "gcode_size": os.path.getsize(d["gcode_path"]) if os.path.exists(d["gcode_path"]) else 0,
+            "tools": d.get("tools") or [],
+            "sections": d.get("sections") or [],
+            "warnings": d.get("warnings") or [],
+            "messages": d.get("messages") or [],
+            "board": d.get("board") or {},
+            "boards": d.get("boards"),
+            "layout_ok": d.get("layout_ok"),
+            "stderr": (d.get("stderr") or "")[-MAX_LOG_CHARS:],
+            "svgs": _svg_names(d.get("svg_paths") or [], out_dir),
+            "options": d.get("options") or {},
+            "outputs": outputs,
+            "stats": _merge_stats([o["stats"] for o in outputs]),
+            "gcode": "out/" + outputs[0]["file"],
+            "gcode_size": outputs[0]["size"],
         }
 
     # ---- files for download ---------------------------------------------------------------
-    def gcode_path_of(self, meta: dict) -> Path | None:
+    def gcode_path_of(self, meta: dict, output: int = 0) -> Path | None:
         d = self.root / meta["id"]
+        p = None
         if meta["type"] == "gcode":
             g = meta["inputs"].get("gcode")
-            p = d / "input" / g["file"] if g else None
-        else:
-            p = d / "out" / pcbcam.job.MERGED_NAME if meta.get("status") == "ready" and meta.get("result") else None
-        return p if p is not None and p.is_file() else None
+            p = d / "input" / g["file"] if g and output == 0 else None
+        elif meta.get("status") == "ready" and meta.get("result"):
+            outs = _result_outputs(meta["result"])
+            if 0 <= output < len(outs):
+                p = d / "out" / outs[output]["file"]
+        return p if p is not None and p.is_file() and not p.is_symlink() else None
 
-    def gcode_path(self, job_id: str) -> Path:
+    def gcode_path(self, job_id: str, output: int = 0) -> Path:
         with self._lock:
-            p = self.gcode_path_of(self._read(job_id))
+            p = self.gcode_path_of(self._read(job_id), output)
         if p is None:
-            raise core.ActionError("no_gcode", "Job zatím nemá G-code.", 404)
+            raise core.ActionError("no_gcode", "Job zatím nemá G-code." if output == 0 else
+                                   "Job nemá výstup č. %d." % (output + 1), 404)
         return p
 
     def tools_json_path(self, job_id: str) -> Path:
@@ -838,12 +2137,19 @@ class JobStore:
         return p
 
     def svg_path(self, job_id: str, name: str) -> Path:
+        """`name` from result["svgs"]: a file in out/, or a file in a subdirectory of out/
+        (panel / double-sided: _pcbcam_boards/b1/back/x.svg) with the parts joined by "__"."""
         if not SVG_NAME_RE.match(name or ""):
             raise core.ActionError("invalid_name", "Neplatný název SVG.", 400)
         out = self.job_dir(job_id) / "out"
-        if not out.is_dir() or name not in os.listdir(out):
+        parts = [name] if out.is_dir() and name in os.listdir(out) else name.split(SVG_SEP)
+        if any(not x or x.startswith(".") or x in ("..", ".") for x in parts):
             raise core.ActionError("not_found", "SVG neexistuje.", 404)
-        p = out / name
+        p = out
+        for x in parts:
+            if not p.is_dir() or p.is_symlink() or x not in os.listdir(p):
+                raise core.ActionError("not_found", "SVG neexistuje.", 404)
+            p = p / x
         if p.is_symlink() or not p.is_file():
             raise core.ActionError("not_found", "SVG neexistuje.", 404)
         return p
@@ -882,7 +2188,7 @@ class JobStore:
             p.unlink()
 
     # ---- sending to the machine -----------------------------------------------------------
-    def stage_for_sd(self, job_id: str) -> tuple[Path, str, dict]:
+    def stage_for_sd(self, job_id: str, output: int = 0) -> tuple[Path, str, dict]:
         """Copy the job's G-code to .staging/<name>_<YYYYMMDD-HHMMSS>.nc – the file handed to the
         Controller. The name is unique across ALL jobs (in-memory index of every name ever sent)
         and the staging dir. No full copy is kept in the job: the history entry gets size + sha256.
@@ -890,15 +2196,21 @@ class JobStore:
         thread). Returns (staged path, name, {"size", "sha256"})."""
         with self._lock:
             meta = self._read(job_id)
-            src = self.gcode_path_of(meta)
+            src = self.gcode_path_of(meta, output)
             if src is None:
-                raise core.ActionError("no_gcode", "Job zatím nemá G-code – nejdřív ho vygeneruj / nahraj.", 409)
+                raise core.ActionError("no_gcode", "Job zatím nemá G-code – nejdřív ho vygeneruj / nahraj."
+                                       if output == 0 else "Job nemá výstup č. %d." % (output + 1), 409)
             staging = self.staging_dir
             staging.mkdir(exist_ok=True)
             self._sweep_staging()
             listing = os.listdir(staging)
             taken = self._sd_names | set(listing) | {n[:-3] for n in listing if n.endswith(".lz")}
-            name = core.sd_upload_name(meta["name"], taken=taken, fallback=job_id)
+            base = meta["name"]
+            outs = _result_outputs(meta.get("result")) if meta["type"] == "pcb" else []
+            if len(outs) > 1:  # double-sided: <name>_top_<time>.nc / <name>_bottom_<time>.nc
+                side = str(outs[output].get("side") or output + 1)
+                base = "%s %s" % (core.sd_stem(base, fallback=job_id)[:32], side)
+            name = core.sd_upload_name(base, taken=taken, fallback=job_id)
             dest = staging / name
             fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # reserve on disk
             self._sd_names.add(name)

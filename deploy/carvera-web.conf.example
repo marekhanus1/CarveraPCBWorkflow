@@ -11,3 +11,5 @@ CARVERA_WEB_HOST=127.0.0.1
 #CARVERA_WEB_OPEN_URL=http://localhost:8765
 # Kam se ukládají položky „Chyby a nápady“ (výchozí carvera_web/feedback). Připraveno pro budoucí přesun.
 #CARVERA_WEB_FEEDBACK_DIR=/home/uzivatel/carvera-feedback
+# Kam se ukládá historie běhů stroje (history.jsonl, záložka Historie a statistika; výchozí carvera_web/history).
+#CARVERA_WEB_HISTORY_DIR=/home/uzivatel/carvera-history

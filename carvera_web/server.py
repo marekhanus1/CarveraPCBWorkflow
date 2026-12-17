@@ -20,7 +20,8 @@ import time
 
 from aiohttp import web
 
-from . import core, feedback, logsetup, security
+from . import core, feedback, history, logsetup, security
+from . import jobs as jobs_mod
 from .bugreport import BugReportStore
 from .feedback import FeedbackError, FeedbackStore
 from .jobs import DEFAULT_JOBS_DIR, JobStore, LibraryService  # noqa: F401  (re-exported)
@@ -198,13 +199,236 @@ async def list_jobs(request):
     return _json(await _io(request, request.app[JOBS_KEY].list))
 
 
-@body_kind("json")
+@body_kind("json", "multipart")
 @handle_errors
 async def create_job(request):
+    """JSON {"name", "type", "auto_name"} -> empty job; multipart (fields name / type / auto_name +
+    repeatable `files`: Gerbers, drill files, ZIPs, a whole folder) -> PCB job with the boards found."""
+    store: JobStore = request.app[JOBS_KEY]
+    if request.content_type == "multipart/form-data":
+        fields, imp, items = await _read_import(request, store)
+        try:
+            auto = core.validate_bool(fields.get("auto_name", "false") or "false", "auto_name")
+            if not items:  # no files: same as the JSON variant
+                job = store.create(fields.get("name"), fields.get("type") or "pcb", auto_name=auto,
+                                   created_by=request_user(request))
+                return _json(job, status=201)
+            if (fields.get("type") or "pcb") != "pcb":
+                raise core.ActionError("invalid_type", "Soubory desek lze nahrát jen do PCB jobu.", 400)
+            prepared = await _io(request, store.prepare_import, imp, items)
+            job = await _io(request, functools.partial(store.create_from_import, fields.get("name"), prepared,
+                                                       created_by=request_user(request), auto_name=auto))
+        finally:
+            await _io(request, store.remove_import_dir, imp)
+        return _json(job, status=201)
     body = await _body(request)
     auto = core.validate_bool(body.get("auto_name", False), "auto_name")
-    job = request.app[JOBS_KEY].create(body.get("name"), body.get("type", "pcb"), auto_name=auto,
-                                       created_by=request_user(request))
+    job = store.create(body.get("name"), body.get("type", "pcb"), auto_name=auto, created_by=request_user(request))
+    return _json(job, status=201)
+
+
+IMPORT_FIELDS = ("name", "type", "auto_name")
+
+
+async def _read_import(request, store: JobStore):
+    """Stream a multipart upload into a fresh <jobs>/.import-* dir. Returns (fields, dir, items):
+    items = [{"path", "name" (original, with the folder path of a folder upload), "size"}]. Limits:
+    MAX_IMPORT_FILES files, MAX_IMPORT_BYTES in total, one file / ZIP size. Hidden and empty files
+    are skipped. The caller removes the dir (store.remove_import_dir)."""
+    try:
+        reader = await request.multipart()
+    except (ValueError, AssertionError):
+        raise core.ActionError("invalid_upload", "Neplatný multipart požadavek.", 400) from None
+    fields: dict = {}
+    items: list = []
+    total = 0
+    imp = await _io(request, store.new_import_dir)
+    try:
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if not hasattr(part, "filename"):  # nested multipart
+                await part.release()
+                continue
+            if part.filename is None:
+                if part.name in IMPORT_FIELDS:
+                    raw = await part.read_chunk(2048)
+                    fields[part.name] = raw.decode("utf-8", "replace").strip()
+                await part.release()
+                continue
+            if part.name not in ("files", "file"):
+                await part.release()
+                continue
+            name = jobs_mod.clean_display_name(part.filename)
+            if not name or any(x.startswith(".") for x in name.split("/")) or name.endswith("~"):
+                await part.release()  # hidden files (.git, .DS_Store), editor backups
+                continue
+            if len(items) >= jobs_mod.MAX_IMPORT_FILES:
+                raise core.ActionError("too_many_files", "Najednou lze nahrát nejvýš %d souborů." % jobs_mod.MAX_IMPORT_FILES, 413)
+            limit = jobs_mod.MAX_IMPORT_ZIP_BYTES if name.lower().endswith(".zip") else jobs_mod.MAX_IMPORT_FILE_BYTES
+            dest = await _io(request, store.import_slot, imp, len(items), name)
+            size = 0
+            with open(dest, "wb") as f:
+                while True:
+                    chunk = await part.read_chunk(256 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    total += len(chunk)
+                    if size > limit:
+                        raise core.ActionError("too_large", "Soubor %s je větší než %d MB." % (name, limit // 2**20), 413)
+                    if total > jobs_mod.MAX_IMPORT_BYTES:
+                        raise core.ActionError("too_large", "Nahrávané soubory mají dohromady víc než %d MB."
+                                               % (jobs_mod.MAX_IMPORT_BYTES // 2**20), 413)
+                    f.write(chunk)
+            if size == 0:
+                os.remove(dest)
+                continue
+            items.append({"path": str(dest), "name": name, "size": size})
+    except BaseException:
+        await _io(request, store.remove_import_dir, imp)
+        raise
+    return fields, imp, items
+
+
+@body_kind("multipart")
+@handle_errors
+async def add_boards(request):
+    """POST /api/jobs/{id}/boards (multipart `files`): add the boards found in the upload."""
+    store: JobStore = request.app[JOBS_KEY]
+    job_id = request.match_info["job_id"]
+    store.get(job_id)  # 404 / 400 before reading the upload
+    _fields, imp, items = await _read_import(request, store)
+    try:
+        if not items:
+            raise core.ActionError("no_files", "Chybí soubory (pole 'files').", 400)
+        prepared = await _io(request, store.prepare_import, imp, items)
+        job = await _io(request, store.apply_import, job_id, prepared)
+    finally:
+        await _io(request, store.remove_import_dir, imp)
+    return _json(job, status=201)
+
+
+@body_kind("json")
+@handle_errors
+async def delete_board(request):
+    m = request.match_info
+    return _json(await _io(request, request.app[JOBS_KEY].delete_board, m["job_id"], m["board_id"]))
+
+
+@body_kind("json")
+@handle_errors
+async def rename_board(request):
+    m = request.match_info
+    body = await _body(request)
+    return _json(request.app[JOBS_KEY].rename_board(m["job_id"], m["board_id"], body.get("name")))
+
+
+@body_kind("json")
+@handle_errors
+async def set_board_copies(request):
+    """POST /api/jobs/{id}/boards/{board_id}/copies {"count": N}: pieces of one design in the job."""
+    m = request.match_info
+    body = await _body(request)
+    return _json(await _io(request, request.app[JOBS_KEY].set_copies, m["job_id"], m["board_id"], body.get("count")))
+
+
+@body_kind("json")
+@handle_errors
+async def assign_roles(request):
+    m = request.match_info
+    body = await _body(request)
+    return _json(await _io(request, request.app[JOBS_KEY].assign_roles, m["job_id"], m["board_id"],
+                           body.get("assignments")))
+
+
+@body_kind("json")
+@handle_errors
+async def set_layout(request):
+    body = await _body(request)
+    return _json(await _io(request, request.app[JOBS_KEY].set_layout, request.match_info["job_id"], body))
+
+
+@body_kind("json")
+@handle_errors
+async def auto_layout(request):
+    body = await _body(request)
+    return _json(await _io(request, request.app[JOBS_KEY].auto_layout, request.match_info["job_id"], body))
+
+
+@body_kind("json")
+@handle_errors
+async def set_options(request):
+    body = await _body(request)
+    return _json(request.app[JOBS_KEY].set_options(request.match_info["job_id"], body))
+
+
+def _svg_response(path):
+    # Built from untrusted Gerbers / G-code: shown via <img>; strict CSP + sandbox + nosniff anyway.
+    return web.FileResponse(path, headers={
+        "Content-Type": "image/svg+xml",
+        "Content-Security-Policy": SVG_CSP,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "inline",
+        "Cache-Control": "no-store",
+    })
+
+
+def _int_param(value, field: str, default: int = 0, hi: int = 99) -> int:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise core.ActionError("invalid_" + field, "%s: celé číslo 0–%d." % (field, hi), 400)
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise core.ActionError("invalid_" + field, "%s: celé číslo 0–%d." % (field, hi), 400) from None
+    if not 0 <= n <= hi or (isinstance(value, float) and not value.is_integer()):
+        raise core.ActionError("invalid_" + field, "%s: celé číslo 0–%d." % (field, hi), 400)
+    return n
+
+
+@handle_errors
+async def board_preview(request):
+    m, q = request.match_info, request.query
+    store: JobStore = request.app[JOBS_KEY]
+    layers = store.parse_layers(q.get("layers"))
+    mirror = core.validate_bool(q.get("mirror_back", "0"), "mirror_back")
+    path = await _io(request, functools.partial(store.board_preview, m["job_id"], m["board_id"], layers, mirror))
+    return _svg_response(path)
+
+
+@handle_errors
+async def board_info(request):
+    m = request.match_info
+    return _json(await _io(request, request.app[JOBS_KEY].board_info, m["job_id"], m["board_id"]))
+
+
+@handle_errors
+async def output_preview(request):
+    n = _int_param(request.match_info["n"], "output")
+    path = await _io(request, request.app[JOBS_KEY].output_preview, request.match_info["job_id"], n)
+    return _svg_response(path)
+
+
+@body_kind("json")
+@handle_errors
+async def clone_job(request):
+    """POST /api/jobs/{id}/clone {"generate"?: bool, "params"?: {...}, "name"?} -> new job (201)."""
+    store: JobStore = request.app[JOBS_KEY]
+    body = await _body(request)
+    if set(body) - {"generate", "params", "name"}:
+        raise core.ActionError("invalid_clone", "Opakování jobu: generate, params, name.", 400)
+    gen = core.validate_bool(body.get("generate", False), "generate")
+    job = await _io(request, functools.partial(store.clone, request.match_info["job_id"], name=body.get("name"),
+                                               created_by=request_user(request), params=body.get("params")))
+    if gen and job["type"] == "pcb":
+        selection = job.get("selection") or store.validate_generate({})
+        try:
+            job = _start_generation(request, job["id"], selection)
+        except core.ActionError as e:  # the copy exists; tell why it is not generating
+            job = dict(store.get(job["id"]), generate_error=e.to_dict())
     return _json(job, status=201)
 
 
@@ -218,6 +442,28 @@ async def get_job(request):
 async def rename_job(request):
     body = await _body(request)
     return _json(request.app[JOBS_KEY].rename(request.match_info["job_id"], body.get("name")))
+
+
+@body_kind("multipart")
+@handle_errors
+async def upload_board_file(request):
+    """POST /api/jobs/{id}/boards/{board_id}/files/{role} (multipart `file`): replace / add the file of
+    one role (front | back | outline | pth | npth) of one board."""
+    store: JobStore = request.app[JOBS_KEY]
+    m = request.match_info
+    store.get(m["job_id"])  # 404 / 400 before reading the upload
+    if m["role"] not in store.BOARD_FILE_ROLES:
+        raise core.ActionError("invalid_role", "Role souboru: front | back | outline | pth | npth", 400)
+    _fields, imp, items = await _read_import(request, store)
+    try:
+        if len(items) != 1:
+            raise core.ActionError("invalid_upload", "Nahraj právě jeden soubor (pole 'file').", 400)
+        it = items[0]
+        job = await _io(request, store.replace_board_file, m["job_id"], m["board_id"], m["role"],
+                        it["path"], it["name"], it["size"])
+    finally:
+        await _io(request, store.remove_import_dir, imp)
+    return _json(job)
 
 
 @body_kind("json")
@@ -288,6 +534,12 @@ async def generate(request):
     store: JobStore = request.app[JOBS_KEY]
     job_id = request.match_info["job_id"]
     selection = store.validate_generate(await _body(request))
+    return _json(_start_generation(request, job_id, selection), status=202)
+
+
+def _start_generation(request, job_id: str, selection: dict) -> dict:
+    """begin_generate + background pcbcam worker; returns the job ("generating")."""
+    store: JobStore = request.app[JOBS_KEY]
     job = store.begin_generate(job_id, selection)
     st = request.app[STATE_KEY]
     hub = request.app[HUB_KEY]
@@ -306,7 +558,7 @@ async def generate(request):
     task = loop.create_task(_bg())
     st["tasks"].add(task)
     task.add_done_callback(st["tasks"].discard)
-    return _json(job, status=202)
+    return job
 
 
 def _download_name(job: dict, ext: str) -> str:
@@ -323,10 +575,15 @@ def _attachment(path, filename, content_type="application/octet-stream"):
 
 @handle_errors
 async def download_gcode(request):
+    """GET /api/jobs/{id}/gcode[?output=n] and /api/jobs/{id}/outputs/{n}/gcode."""
     store = request.app[JOBS_KEY]
     job_id = request.match_info["job_id"]
+    n = _int_param(request.match_info.get("n", request.query.get("output")), "output")
     job = store.get(job_id)
-    return _attachment(store.gcode_path(job_id), _download_name(job, ".nc"), "text/plain; charset=utf-8")
+    suffix = ""
+    if len(job.get("outputs") or []) > 1 and n < len(job["outputs"]):
+        suffix = "_" + str(job["outputs"][n].get("side") or n + 1)
+    return _attachment(store.gcode_path(job_id, n), _download_name(job, suffix + ".nc"), "text/plain; charset=utf-8")
 
 
 @handle_errors
@@ -386,15 +643,17 @@ async def send_to_carvera(request):
     adapter = request.app[ADAPTER_KEY]
     st = request.app[STATE_KEY]
     job_id = request.match_info["job_id"]
-    store.gcode_path(job_id)  # 404 if there is nothing to send
+    body = await _body(request)
+    output = _int_param(body.get("output"), "output")
+    store.gcode_path(job_id, output)  # 404 if there is nothing to send
     core.check_upload_guard(hub.snapshot())  # fast pre-check; adapter re-checks on the Kivy thread
     lock: asyncio.Lock = st["send_lock"]
     if lock.locked():
         raise core.ActionError("upload_in_progress", "Už probíhá jiné odesílání, počkej.")
     async with lock:
-        dest, name, info = await _io(request, store.stage_for_sd, job_id)
+        dest, name, info = await _io(request, store.stage_for_sd, job_id, output)
         entry = {"ts": time.time(), "file": name, "remote": "/sd/gcodes/" + name, "status": "uploading",
-                 "size": info["size"], "sha256": info["sha256"]}
+                 "size": info["size"], "sha256": info["sha256"], "output": output}
         try:
             store.record_upload(job_id, entry)
         except BaseException:
@@ -416,7 +675,7 @@ async def send_to_carvera(request):
         log.exception("could not record who uploaded %s", name)
     hub.publish_event("upload_started", job_id=job_id, file=name, remote=entry["remote"],
                       by=user)
-    res.update(ok=True, file=name, remote=entry["remote"],
+    res.update(ok=True, file=name, remote=entry["remote"], output=output,
                message="Soubor %s se nahrává do Carvery; po dokončení bude vybraný v Controlleru — spusť úlohu tam." % name)
     return _json(res)
 
@@ -636,6 +895,20 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_get("/api/jobs/{job_id}/tools.json", download_tools)
     r.add_get("/api/jobs/{job_id}/zip", download_zip)
     r.add_get("/api/jobs/{job_id}/svg/{name}", get_svg)
+    r.add_post("/api/jobs/{job_id}/boards", add_boards)
+    r.add_delete("/api/jobs/{job_id}/boards/{board_id}", delete_board)
+    r.add_post("/api/jobs/{job_id}/boards/{board_id}/roles", assign_roles)
+    r.add_post("/api/jobs/{job_id}/boards/{board_id}/rename", rename_board)
+    r.add_post("/api/jobs/{job_id}/boards/{board_id}/copies", set_board_copies)
+    r.add_post("/api/jobs/{job_id}/boards/{board_id}/files/{role}", upload_board_file)
+    r.add_get("/api/jobs/{job_id}/boards/{board_id}/preview.svg", board_preview)
+    r.add_get("/api/jobs/{job_id}/boards/{board_id}/info", board_info)
+    r.add_post("/api/jobs/{job_id}/layout", set_layout)
+    r.add_post("/api/jobs/{job_id}/layout/auto", auto_layout)
+    r.add_post("/api/jobs/{job_id}/options", set_options)
+    r.add_get("/api/jobs/{job_id}/outputs/{n}/preview.svg", output_preview)
+    r.add_get("/api/jobs/{job_id}/outputs/{n}/gcode", download_gcode)
+    r.add_post("/api/jobs/{job_id}/clone", clone_job)
     r.add_get("/api/library", get_library)
     r.add_post("/api/library/tools", add_tool)
     r.add_put("/api/library/tools/{tool_id}", update_tool)
@@ -652,6 +925,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_get("/api/teams", get_teams)
     if hasattr(adapter, "set_scenario"):
         r.add_post("/api/fake/scenario", post_fake_scenario)
+    history.setup_routes(app)  # GET /api/history, /api/stats (reads HUB_KEY / JOBS_KEY)
     r.add_static("/static/", STATIC_DIR)
 
     async def _static_no_cache(request, response):

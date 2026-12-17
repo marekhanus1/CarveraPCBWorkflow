@@ -312,3 +312,71 @@ def test_no_control_endpoints(tmp_path):
             assert r.status in (404, 405)
 
     run(main())
+
+
+# ---- input checks / message levels (pcbcam.validate) --------------------------------------------
+
+VDATA = DATA / "validate"
+
+
+@needs_pcb2gcode
+def test_wrong_layer_upload_fails_cleanly_and_cannot_be_sent(tmp_path):
+    async def main():
+        async with Env(tmp_path, fake=True) as env:
+            job = await env.call("POST", "/api/jobs", {"name": "wrong", "type": "pcb"}, expect=201)
+            jid = job["id"]
+            # the content is the front copper, but the KiCad name says B.Cu (no X2 attributes)
+            await env.upload(jid, "front", DATA / "test-F_Cu.gbr", filename="deska-B_Cu.gbr")
+            await env.upload(jid, "outline", DATA / "test-Edge_Cuts.gbr")
+            await env.call("POST", "/api/jobs/%s/generate" % jid, {}, expect=202)
+            j = await env.wait_generated(jid)
+            assert j["status"] == "error" and j["ready"] is False and j["result"] is None
+            err = j["error"]
+            assert err["code"] == "validation" and "B.Cu" in err["message"]
+            assert [m["code"] for m in err["messages"] if m["level"] == "error"] == ["front_wrong_layer"]
+            env.set_idle_connected()
+            await env.call("POST", "/api/jobs/%s/send" % jid, {}, expect=404)
+
+    run(main())
+
+
+@needs_pcb2gcode
+def test_offset_board_result_has_levels_without_duplicates(tmp_path):
+    async def main():
+        async with Env(tmp_path, fake=True) as env:
+            job = await env.call("POST", "/api/jobs", {"name": "posun", "type": "pcb"}, expect=201)
+            jid = job["id"]
+            for role, name in (("front", "test-F_Cu.gbr"), ("outline", "test-Edge_Cuts.gbr"), ("drill", "test-PTH.drl")):
+                await env.upload(jid, role, VDATA / "offset" / name)
+            await env.call("POST", "/api/jobs/%s/generate" % jid,
+                           {"drills_available": [0.8, 1.0], "options": {"m118_tool_messages": True}}, expect=202)
+            j = await env.wait_generated(jid)
+            assert j["status"] == "ready", j["error"]
+            msgs = j["result"]["messages"]
+            texts = [m["message"] for m in msgs]
+            assert len(texts) == len(set(texts))
+            assert {m["level"] for m in msgs} <= {"warning", "info"}
+            assert any(m["code"] == "origin_shifted" and m["level"] == "info" for m in msgs)
+            assert not [t for t in texts if "is rounded" in t or t.startswith("Info:")]
+            assert j["result"]["board"]["offset"] == [37.3, 12.1]
+
+    run(main())
+
+
+def test_legacy_string_warnings_are_served_as_messages(tmp_path):
+    async def main():
+        async with Env(tmp_path, fake=True) as env:
+            job = await env.call("POST", "/api/jobs", {"name": "stary", "type": "pcb"}, expect=201)
+            jid = job["id"]
+            meta = env.store._read(jid)
+            meta["result"] = {"tools": [], "sections": [], "svgs": [], "stderr": "", "warnings": [
+                "Díry 0.9 mm se vrtají vrtákem 1 mm", "Info: bit 1 (0.9mm) is rounded to 1mm",
+                "T99 (Drill 1.3 mm) is not in the tool library"]}
+            env.store._write(meta)
+            j = await env.call("GET", "/api/jobs/" + jid)
+            assert [(m["level"], m["message"]) for m in j["result"]["messages"]] == [
+                ("info", "Díry 0.9 mm se vrtají vrtákem 1 mm"),
+                ("warning", "T99 (Drill 1.3 mm) is not in the tool library")]
+            assert len(j["result"]["warnings"]) == 3  # stored data untouched
+
+    run(main())

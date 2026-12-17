@@ -290,3 +290,129 @@ def test_feedback_gets_and_teams_have_security_headers(tmp_path, fake):
                 assert r.status == 403
 
     run(main())
+
+
+# ---- multi-board jobs: every new endpoint behind the middleware ----------------------------------
+JOB_JSON_POSTS = [
+    ("POST", "/api/jobs/{id}/boards/b1/roles", {"assignments": [{"name": "test-F_Cu.gbr", "role": "ignore"}]}),
+    ("POST", "/api/jobs/{id}/boards/b1/rename", {"name": "evil"}),
+    ("POST", "/api/jobs/{id}/boards/b1/copies", {"count": 3}),
+    ("POST", "/api/jobs/{id}/layout", {"stock": {"w": 10, "h": 10}}),
+    ("POST", "/api/jobs/{id}/layout/auto", {}),
+    ("POST", "/api/jobs/{id}/options", {"double_sided": True}),
+    ("POST", "/api/jobs/{id}/clone", {}),
+    ("DELETE", "/api/jobs/{id}/boards/b1", {}),
+]
+
+
+def _test_files():
+    from .helpers import DATA
+
+    return [(DATA / n).read_bytes() for n in ("test-F_Cu.gbr", "test-Edge_Cuts.gbr", "test-PTH.drl")], \
+        ["test-F_Cu.gbr", "test-Edge_Cuts.gbr", "test-PTH.drl"]
+
+
+def _form():
+    from aiohttp import FormData
+
+    fd = FormData(default_to_multipart=True)
+    for data, name in zip(*_test_files()):
+        fd.add_field("files", data, filename=name)
+    return fd
+
+
+@BOTH
+@pytest.mark.parametrize("method,path,body", JOB_JSON_POSTS)
+def test_board_layout_clone_endpoints_behind_security(tmp_path, fake, method, path, body):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            job = await env.post_files("/api/jobs", list(zip(*_test_files())))
+            p = path.format(id=job["id"])
+            data = json.dumps(body)
+            before = (env.store.root / job["id"] / "meta.json").read_text()
+            for h, status, err in (
+                    (env.headers(Origin="http://evil.example"), 403, "bad_origin"),
+                    ({k: v for k, v in env.headers().items() if k != "Origin"}, 403, "missing_origin"),
+                    (env.headers(**{"X-CSRF-Token": "wrong"}), 403, "bad_csrf"),
+                    (env.headers(**{"Content-Type": "text/plain"}), 415, "bad_content_type"),
+                    (env.headers(**{"Content-Type": "multipart/form-data; boundary=x"}), 415, "bad_content_type"),
+                    (env.headers(Host="evil.example:%d" % env.port), 403, "bad_host")):
+                r = await env.client.request(method, p, data=data, headers=h)
+                assert r.status == status and (await r.json())["error"] == err, (p, h)
+            assert (env.store.root / job["id"] / "meta.json").read_text() == before
+            assert len(env.store.list()) == 1
+            r = await env.client.request(method, p, data=data, headers=env.headers())
+            assert r.status in (200, 201), await r.text()
+
+    run(main())
+
+
+@BOTH
+@pytest.mark.parametrize("target", ["create", "boards", "board_file"])
+def test_multipart_file_uploads_behind_security(tmp_path, fake, target):
+    """POST /api/jobs (multipart) and POST /api/jobs/{id}/boards: cross-site / no CSRF -> 403,
+    JSON or text/plain to the multipart-only endpoint -> 415; nothing is stored."""
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            jid = (await env.call("POST", "/api/jobs", {"name": "x", "type": "pcb"}, expect=201))["id"]
+            if target == "board_file":  # needs a board: create it from files
+                jid = (await env.post_files("/api/jobs", list(zip(*_test_files()))))["id"]
+            p = {"create": "/api/jobs", "boards": "/api/jobs/%s/boards" % jid,
+                 "board_file": "/api/jobs/%s/boards/b1/files/front" % jid}[target]
+            before = json.dumps(env.store.get(jid)["boards"], sort_keys=True)
+            njobs = len(env.store.list())
+            for h, status in ((env.headers(json_body=False, Origin="http://evil.example"), 403),
+                              ({k: v for k, v in env.headers(json_body=False).items() if k != "Origin"}, 403),
+                              (env.headers(json_body=False, **{"X-CSRF-Token": ""}), 403),
+                              (env.headers(json_body=False, Host="evil.example:%d" % env.port), 403)):
+                r = await env.client.post(p, data=_form(), headers=h)
+                assert r.status == status, (p, h)
+            r = await env.client.post(p, data="x", headers=env.headers(**{"Content-Type": "text/plain"}))
+            assert r.status == 415
+            if target != "create":
+                r = await env.client.post(p, data="{}", headers=env.headers())  # JSON to a multipart endpoint
+                assert r.status == 415
+            assert len(env.store.list()) == njobs and json.dumps(env.store.get(jid)["boards"], sort_keys=True) == before
+            assert not [x for x in env.store.root.iterdir() if x.name.startswith(".import-")]
+            if target == "board_file":
+                from aiohttp import FormData
+
+                fd = FormData(default_to_multipart=True)
+                fd.add_field("file", _test_files()[0][0], filename="new-F_Cu.gbr")
+                r = await env.client.post(p, data=fd, headers=env.headers(json_body=False))
+                assert r.status == 200, await r.text()
+            else:
+                r = await env.client.post(p, data=_form(), headers=env.headers(json_body=False))
+                assert r.status == 201, await r.text()
+
+    run(main())
+
+
+@BOTH
+def test_preview_and_info_gets_security_headers(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            job = await env.post_files("/api/jobs", list(zip(*_test_files())))
+            for path in ("/api/jobs/%s/boards/b1/preview.svg" % job["id"], "/api/jobs/%s/boards/b1/info" % job["id"]):
+                r = await env.client.get(path)
+                assert r.status == 200 and r.headers["X-Content-Type-Options"] == "nosniff", path
+                r = await env.client.get(path, headers={"Host": "evil.example"})
+                assert r.status == 403, path
+            r = await env.client.get("/api/jobs/%s/boards/b1/preview.svg" % job["id"])
+            assert r.headers["Content-Security-Policy"].startswith("default-src 'none'")
+            for path in ("/api/jobs/%s/boards/b1/preview.svg" % job["id"], "/api/jobs/%s/outputs/0/preview.svg" % job["id"]):
+                r = await env.client.post(path, data="{}", headers=env.headers())
+                assert r.status == 405, path
+
+    run(main())
+
+
+def test_body_kind_accepts_several_kinds():
+    @security.body_kind("json", "multipart")
+    async def h(request):
+        pass
+
+    assert h.body_kind == ("json", "multipart")
+    with pytest.raises(ValueError):
+        security.body_kind("text")
