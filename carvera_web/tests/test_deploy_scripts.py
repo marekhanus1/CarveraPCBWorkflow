@@ -751,6 +751,18 @@ exit 0
 """
 
 
+# host-independent python3: version 3.13, venv/ensurepip importable, sysconfig include dir = $STUB_PYINC
+SYS_PY_STUB = r"""#!/bin/bash
+echo "python3 $*" >> "$STUB_LOG"
+case "$*" in
+  *sys.version_info*) echo 3.13 ;;
+  *sysconfig*) echo "$STUB_PYINC" ;;
+  "-m venv"*) exit 1 ;;
+esac
+exit 0
+"""
+
+
 def _exe(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -772,6 +784,10 @@ def inst(tmp_path):
     home.mkdir()
     bin_dir = tmp_path / "bin"
     log = tmp_path / "stub.log"
+    pyinc = tmp_path / "include" / "python3.13"
+    pyinc.mkdir(parents=True)
+    (pyinc / "Python.h").write_text("/* stub */\n")
+    _exe(bin_dir / "python3", SYS_PY_STUB)
     _exe(bin_dir / "pcb2gcode", "#!/bin/bash\necho 3.0.4\necho 'Git commit: stub'\n")
     _exe(bin_dir / "sudo", '#!/bin/bash\necho "sudo $*" >> "$STUB_LOG"\nexit 1\n')
     _exe(bin_dir / "systemctl", '#!/bin/bash\necho "systemctl $*" >> "$STUB_LOG"\nexit 0\n')
@@ -784,7 +800,7 @@ def inst(tmp_path):
     e = {k: v for k, v in os.environ.items()
          if not k.startswith(("CARVERA_", "XDG_CONFIG", "KIVY_")) and k not in ("PCB2GCODE",)}
     e.update(PATH="%s:%s" % (bin_dir, os.environ.get("PATH", "")), HOME=str(home), LC_ALL="C.UTF-8",
-             STUB_LOG=str(log), STUB_GROUPS="tester", STUB_GETENT="", DISPLAY=":99",
+             STUB_LOG=str(log), STUB_GROUPS="tester", STUB_GETENT="", DISPLAY=":99", STUB_PYINC=str(pyinc),
              CARVERA_INSTALL_LDCONFIG=str(bin_dir / "fake-ldconfig"), **NO_SD)
 
     def run(*args, **extra):
@@ -801,7 +817,7 @@ def inst(tmp_path):
         for v in (repo / "carvera_web" / ".venv", repo / ".venv"):
             _exe(v / "bin" / "python", VENV_PY_STUB)
 
-    return {"repo": repo, "home": home, "run": run, "log": stub_log, "fake_venvs": fake_venvs}
+    return {"repo": repo, "home": home, "run": run, "log": stub_log, "fake_venvs": fake_venvs, "pyinc": pyinc}
 
 
 def _tree(*roots):
@@ -829,7 +845,8 @@ def test_install_check_reports_missing_and_changes_nothing(inst):
     assert "autostart starého Controlleru" in out and "carvera-controller.desktop" in out, out
     assert "init: NENÍ systemd" in out and "pcb2gcode 3.0.4" in out, out
     assert before == after  # nothing created / modified
-    assert inst["log"]() == ""  # no sudo, no systemctl
+    assert "hlavičky Pythonu (%s/Python.h)" % inst["pyinc"] in out, out
+    assert "sudo" not in inst["log"]() and "systemctl" not in inst["log"]()
 
 
 def test_install_check_relogin_hint_and_missing_pcb2gcode(inst):
@@ -890,3 +907,40 @@ def test_install_refuses_root(inst, tmp_path):
     _exe(bin_dir / "id", "#!/bin/bash\necho 0\n")
     rc, out = inst["run"]("--check", PATH="%s:%s" % (bin_dir, os.environ["PATH"]))
     assert rc == 1 and "nespouštěj jako root" in out, out
+
+
+def test_install_check_reports_missing_python_dev(inst, tmp_path):
+    noinc = tmp_path / "noinc"
+    noinc.mkdir()
+    rc, out = inst["run"]("--check", STUB_GROUPS="tester dialout", STUB_PYINC=noinc)
+    assert rc == 1, out
+    assert "[CHYBÍ]  hlavičky Pythonu %s/Python.h (balíček python3-dev)" % noinc in out, out
+    assert "pyquicklz" in out
+    assert re.search(r"sudo apt install .*python3-dev", out), out
+    # Controller already installed in the web venv: only informational
+    inst["fake_venvs"]()
+    rc, out = inst["run"]("--check", STUB_GROUPS="tester dialout", STUB_PYINC=noinc)
+    assert rc == 0, out
+    assert "[CHYBÍ]  hlavičky" not in out and "potřeba jen při přeinstalaci" in out, out
+
+
+def test_install_mode_without_python_dev_fails_before_pip_but_writes_conf(inst, tmp_path):
+    repo = inst["repo"]
+    rc, out = inst["run"](STUB_GROUPS="tester dialout", STUB_PYINC=tmp_path / "missing")
+    assert rc == 1, out
+    assert "sudo apt install python3-dev" in out and "spusť deploy/install.sh znovu" in out, out
+    calls = inst["log"]()
+    assert "pip install" not in calls and "-m venv" not in calls, calls
+    assert (repo / "deploy" / "carvera-web.conf").exists()  # conf does not depend on pip
+
+
+def test_install_pip_failure_keeps_conf_and_says_rerun(inst):
+    repo = inst["repo"]
+    inst["fake_venvs"]()
+    _exe(repo / "carvera_web" / ".venv" / "bin" / "python",
+         VENV_PY_STUB.replace('"-m pip install"*) exit 0 ;;', '"-m pip install"*) exit 1 ;;')
+                     .replace("*carvera-controller-community*) echo 2.3.0 ;;", ""))
+    rc, out = inst["run"](STUB_GROUPS="tester dialout")
+    assert rc == 1, out
+    assert "pip install do" in out and "selhal" in out and "idempotentní" in out, out
+    assert (repo / "deploy" / "carvera-web.conf").exists()

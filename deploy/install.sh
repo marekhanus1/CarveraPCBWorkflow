@@ -132,11 +132,18 @@ check_system() {
 }
 
 PY_OK=0
+PYDEV_OK=0
+# web_controller_version: Controller version installed in carvera_web/.venv (empty if none / broken venv)
+web_controller_version() {
+    venv_ok "$WEB_VENV" || return 0
+    "$WEB_VENV/bin/python" -c 'import aiohttp, importlib.metadata as m; print(m.version("carvera-controller-community"))' \
+        2>/dev/null || true
+}
 check_python() {
     head_ "Python"
     local v
     if ! command -v python3 >/dev/null 2>&1; then
-        miss "python3"; need_apt python3 python3-venv; return 0
+        miss "python3"; need_apt python3 python3-venv python3-dev; return 0
     fi
     v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
     case "$v" in
@@ -148,6 +155,18 @@ check_python() {
         ok "python3 -m venv (ensurepip)"; PY_OK=1
     else
         miss "modul venv/ensurepip (balíček python3-venv)"; need_apt python3-venv
+    fi
+    # Controller 2.3.0 needs pyquicklz, which has no wheel for Python 3.13 -> pip builds it (needs Python.h)
+    local inc
+    inc="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["include"])' 2>/dev/null || true)"
+    if [[ -n "$inc" && -f "$inc/Python.h" ]]; then
+        ok "hlavičky Pythonu ($inc/Python.h) – pro sestavení pyquicklz"; PYDEV_OK=1
+    elif [[ "$(web_controller_version)" == "$CONTROLLER_VERSION" ]]; then
+        info "chybí ${inc:-?}/Python.h (balíček python3-dev) – Controller už je nainstalovaný, potřeba jen při přeinstalaci"
+        need_apt python3-dev
+    else
+        miss "hlavičky Pythonu ${inc:-?}/Python.h (balíček python3-dev) – pip ze zdrojů sestavuje pyquicklz (Controller $CONTROLLER_VERSION)"
+        need_apt python3-dev
     fi
 }
 
@@ -179,6 +198,7 @@ check_pcb2gcode() {
     local v
     if ! command -v "$PCB2GCODE_BIN" >/dev/null 2>&1 && [[ ! -x "$PCB2GCODE_BIN" ]]; then
         miss "$PCB2GCODE_BIN není v PATH – v Debianu 13 není balíček, sestav ze zdrojů (deploy/INSTALL.md, krok 3)"
+        info "  balíčky pro sestavení: sudo apt install cmake pkgconf libboost-program-options-dev gerbv libgtk2.0-dev librsvg2-dev libgeos-dev libgeos++-dev"
         return 0
     fi
     v="$("$PCB2GCODE_BIN" --version 2>/dev/null | head -n 1 || true)"
@@ -317,7 +337,7 @@ check_venvs() {
     head_ "Python prostředí (venv)"
     local v
     if venv_ok "$WEB_VENV"; then
-        v="$("$WEB_VENV/bin/python" -c 'import aiohttp, importlib.metadata as m; print(m.version("carvera-controller-community"))' 2>/dev/null || true)"
+        v="$(web_controller_version)"
         if [[ "$v" == "$CONTROLLER_VERSION" ]]; then ok "carvera_web/.venv: Controller $v + aiohttp"
         else miss "carvera_web/.venv: Controller ${v:-chybí} (potřeba $CONTROLLER_VERSION) – spusť deploy/install.sh"
         fi
@@ -385,7 +405,11 @@ summary() {
 pip_install() {
     local venv="$1"; shift
     echo "  $venv/bin/python -m pip install $*"
-    "$venv/bin/python" -m pip install --disable-pip-version-check "$@"
+    if ! "$venv/bin/python" -m pip install --disable-pip-version-check "$@"; then
+        echo "install.sh: pip install do $venv selhal (výpis výše). Oprav příčinu (internet, chybějící" >&2
+        echo "            systémový balíček) a spusť deploy/install.sh znovu – je idempotentní." >&2
+        exit 1
+    fi
 }
 
 make_venv() {
@@ -466,13 +490,7 @@ do_install() {
         summary
         exit 1
     fi
-    make_venv "$WEB_VENV" "carvera_web/.venv"
-    pip_install "$WEB_VENV" -r "$REPO_ROOT/carvera_web/requirements.txt" -c "$REPO_ROOT/deploy/constraints-web.txt"
-    if [[ "$WITH_GUI" == 1 ]]; then
-        make_venv "$GUI_VENV" ".venv"
-        pip_install "$GUI_VENV" -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-dev.txt" \
-            -c "$REPO_ROOT/deploy/constraints-gui.txt"
-    fi
+    # conf + tool library first: they must not depend on pip succeeding
     if [[ -f "$CONF" ]]; then
         echo "  deploy/carvera-web.conf existuje – neměním"
     else
@@ -486,6 +504,19 @@ do_install() {
         echo "  tool_library.json obnoven z gitu (výchozí knihovna nástrojů)"
     else
         echo "  POZOR: tool_library.json chybí a v gitu není – knihovnu nastav na webu (záložka Nástroje)" >&2
+    fi
+    if [[ "$PYDEV_OK" != 1 && "$(web_controller_version)" != "$CONTROLLER_VERSION" ]]; then
+        echo "install.sh: chybí hlavičky Pythonu (Python.h) – Controller $CONTROLLER_VERSION potřebuje sestavit pyquicklz." >&2
+        echo "            Nainstaluj: sudo apt install python3-dev  a spusť deploy/install.sh znovu." >&2
+        summary
+        exit 1
+    fi
+    make_venv "$WEB_VENV" "carvera_web/.venv"
+    pip_install "$WEB_VENV" -r "$REPO_ROOT/carvera_web/requirements.txt" -c "$REPO_ROOT/deploy/constraints-web.txt"
+    if [[ "$WITH_GUI" == 1 ]]; then
+        make_venv "$GUI_VENV" ".venv"
+        pip_install "$GUI_VENV" -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-dev.txt" \
+            -c "$REPO_ROOT/deploy/constraints-gui.txt"
     fi
     if [[ "$WANT_AUTOSTART" == 1 ]]; then install_autostart; fi
     if [[ "$WANT_SYSTEMD" == 1 ]]; then install_systemd; fi

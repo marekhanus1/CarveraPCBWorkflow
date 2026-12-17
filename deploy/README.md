@@ -13,13 +13,13 @@ uživatele – ne jako systémová služba.
 | `carvera-web.desktop` | varianta A: XDG autostart (GNOME po přihlášení) |
 | `carvera-web.service` | varianta B: systemd `--user` jednotka (restart po pádu, journald) |
 | `carvera-web.conf.example` | vzor lokální konfigurace (port, host); kopie `carvera-web.conf` je v `.gitignore` |
-| `install.sh` | instalace / kontrola prostředí (`--check`, venvy, conf, `--autostart`, `--systemd`) – nic nespouští |
+| `install.sh` | instalace / kontrola prostředí (`--check`, `python3-dev`, venvy, conf, `--autostart`, `--systemd`) – nic nespouští, idempotentní |
 | `INSTALL.md` | **návod pro notebook u Carvery (MX Linux / Debian 13, i bez systemd)** |
 | `constraints-web.txt`, `constraints-gui.txt` | přesné verze pip balíčků ověřené na vývojovém notebooku |
 
 Nová instalace (jiný notebook): postupuj podle [`INSTALL.md`](INSTALL.md).
 
-## Host bez systemd (MX Linux se sysvinit)
+## Host bez systemd (např. MX Linux nabootovaný se sysvinit)
 
 Skripty zjistí, zda je systemd init (`/run/systemd/system` existuje, jako `sd_booted(3)`). Pokud ne,
 **systemctl vůbec nevolají**, vypíšou „systemd neběží jako init … pracuji přímo s procesem (PID soubor)“
@@ -53,7 +53,9 @@ systemctl --user enable --now carvera-web.service
 ```
 
 Jednotka předpokládá repozitář v `~/Documents/CarveraPCB/CarveraPCBWorkflow` (`%h/...`); jinak uprav cesty
-v `carvera-web.service`. Kdyby okno Controlleru nenaběhlo (`cannot open display`), zkontroluj
+v `carvera-web.service` (`install.sh --systemd` je přepíše sám). `pcb2gcode` v `~/.local/bin` systemd user
+manager v `PATH` nevidí – dej `PCB2GCODE=/home/<uživatel>/.local/bin/pcb2gcode` do `deploy/carvera-web.conf`
+(`EnvironmentFile`). Kdyby okno Controlleru nenaběhlo (`cannot open display`), zkontroluj
 `systemctl --user show-environment | grep -E 'DISPLAY|XAUTH'` a případně jednou za přihlášení
 `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY`.
 
@@ -184,7 +186,7 @@ Kontrola skriptů: `shellcheck deploy/*.sh` (bez `-x` i s ním; `# shellcheck so
 testy `carvera_web/tests/test_deploy_scripts.py` a `test_logsetup_pidfile.py` (fake/dummy servery na
 volných portech, `systemctl` nahrazený stubem, launcher nahrazený fake serverem – stroje se nedotknou;
 host bez systemd simuluje `CARVERA_WEB_SYSTEMD_RUNDIR`; `install.sh` se testuje v kopii repozitáře
-s falešným `HOME` a stuby `sudo`/`systemctl`/`id`/venv pythonu). Bez shellcheck v `PATH` se jeho test
+s falešným `HOME` a stuby `sudo`/`systemctl`/`id`/`python3`/venv pythonu). Bez shellcheck v `PATH` se jeho test
 přeskočí; jinak `SHELLCHECK=/cesta/shellcheck` (např. z `pip install shellcheck-py` ve vlastním venvu).
 
 ## Logy

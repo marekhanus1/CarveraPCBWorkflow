@@ -33,13 +33,17 @@ Přehled kroků:
 
 ```bash
 sudo apt update
-sudo apt install git curl python3 python3-venv \
+sudo apt install git curl python3 python3-venv python3-dev \
     libgl1 libmtdev1t64 libhidapi-hidraw0 xclip \
     libegl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
     libxcb-render-util0 libxcb-shape0 libxcb-xkb1
 ```
 
-- `python3` + `python3-venv`: Debian 13 má Python 3.13 (vývoj probíhá na 3.13.5).
+- `python3` + `python3-venv`: Debian 13 má Python 3.13 (vývoj probíhá na 3.13.5). `python3-venv` na čerstvém
+  MX Linuxu 25.1 **chybí** (bez něj není `ensurepip`/pip a `install.sh` nevytvoří venv) – nevynechávej ho.
+- `python3-dev` (hlavičky `Python.h`): **povinný** – závislost Controlleru 2.3.0 `pyquicklz` nemá wheel pro
+  Python 3.13 a pip ji sestavuje ze zdrojů (bez `python3-dev` skončí chybou překladače `Python.h: No such file`).
+  `install.sh` to zkontroluje předem.
 - `libgl1`: okno Controlleru (Kivy). Ostatní Kivy knihovny (SDL2 …) jsou přibalené v pip balíčku.
 - `libmtdev1t64`, `xclip`: doporučené (bez nich jen varování v logu / nefunkční schránka),
   `libhidapi-hidraw0`: jen pro USB pendant WHB04.
@@ -58,32 +62,76 @@ cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
 git log -1 --oneline        # pro kontrolu: poslední commit větve feature/web-hub
 ```
 
-Cesta je stejná jako na vývojovém notebooku (dokumentace s ní počítá), ale funguje jakákoli cesta
-**bez mezer a diakritiky**. Všechny další příkazy spouštěj z tohoto adresáře.
+Cesta je stejná jako na vývojovém notebooku (dokumentace ji používá v příkladech), ale funguje jakákoli
+cesta **bez mezer a diakritiky** (např. `~/CarveraPCBWorkflow`); `install.sh --autostart` / `--systemd`
+cesty přepíše na skutečné umístění. Všechny další příkazy spouštěj z tohoto adresáře.
 
 ## 3. pcb2gcode
 
 Potřeba jen pro PCB joby (Gerber → G-code); obecné G-code joby fungují i bez něj.
 **Debian 13 balíček `pcb2gcode` nemá** (`apt-cache policy pcb2gcode` nic nenajde), proto ze zdrojů.
 Na vývojovém notebooku (Debian 13, Boost 1.83, GEOS 3.13, gerbv 2.10) běží `pcb2gcode 3.0.4`,
-přesně commit `4004ea18` (= `v3.0.4-20-g4004ea18`), sestavený takto:
+přesně commit `4004ea18` (= `v3.0.4-20-g4004ea18`). Postup ověřený na čerstvém MX Linuxu 25.1 (Debian 13 trixie):
+
+Balíčky (na čerstvém MX Linuxu 25.1 jsou `build-essential`, `git`, `curl` už nainstalované; tento řádek
+pokrývá i Python z kroku 1):
 
 ```bash
-sudo apt install build-essential cmake pkgconf git libboost-program-options-dev \
-    gerbv libgtk2.0-dev librsvg2-dev libgeos-dev
-git clone https://github.com/pcb2gcode/pcb2gcode.git ~/src/pcb2gcode
-cd ~/src/pcb2gcode
-git checkout 4004ea18            # ověřená verze; čistý tag v3.0.4 by měl fungovat taky – ověř
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
-sudo cmake --install build       # -> /usr/local/bin/pcb2gcode
-cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
-pcb2gcode --version              # první řádek musí být 3.0.4
+sudo apt update && sudo apt install python3-venv python3-dev cmake pkgconf libboost-program-options-dev \
+    gerbv libgtk2.0-dev librsvg2-dev libgeos-dev libgeos++-dev
+# jinde navíc: sudo apt install build-essential git
 ```
 
-(`gerbv` dodává knihovnu `libgerbv` včetně `libgerbv.pc`, `libgeos-dev` zapne podporu GEOS.)
-Pokud `cmake` hlásí chybějící balíček, doinstaluj odpovídající `…-dev` a zopakuj.
-Jiná cesta k binárce: proměnná `PCB2GCODE=/cesta/pcb2gcode`.
+- `libgeos-dev` dodává `geos-config` (zapne podporu GEOS), `libgeos++-dev` C++ hlavičky
+  (`geos/operation/buffer/BufferOp.h` …) – **samotné `libgeos-dev` nestačí**, překlad pak selže.
+- Balíček `libgerbv-dev` v Debianu 13 není – `gerbv` dodává `libgerbv` včetně `libgerbv.pc`.
+- `libboost-test-dev` je potřeba jen pro sestavení testů pcb2gcode (níže vypnuté `-DBUILD_TESTING=OFF`).
+
+**Oprava `libgerbv.pc` (Debian 13 trixie / MX 25.1):** `/usr/lib/x86_64-linux-gnu/pkgconfig/libgerbv.pc` má
+prázdné pole `Version:`, takže `cmake` odmítne požadavek `libgerbv>=2.1.0`. Bez sudo – opravená kopie
+v `~/src/pkgconfig-fix` s verzí z balíčku `gerbv` (např. `2.10.0`), kterou `cmake` dostane přes `PKG_CONFIG_PATH`:
+
+```bash
+mkdir -p ~/src/pkgconfig-fix && sed "s/^Version:.*/Version: $(dpkg-query -W -f='${Version}' gerbv | sed 's/^[0-9]*://; s/-.*//')/" \
+    /usr/lib/x86_64-linux-gnu/pkgconfig/libgerbv.pc > ~/src/pkgconfig-fix/libgerbv.pc
+grep '^Version' ~/src/pkgconfig-fix/libgerbv.pc   # musí ukázat např. Version: 2.10.0
+```
+
+(Pokud tam `Version:` vyplněné je, kopie nevadí – je stejná.) Sestavení (doporučeno, bez sudo, do `~/.local`):
+
+```bash
+git clone https://github.com/pcb2gcode/pcb2gcode.git ~/src/pcb2gcode
+cd ~/src/pcb2gcode && git checkout 4004ea18 && rm -rf build && \
+    PKG_CONFIG_PATH=$HOME/src/pkgconfig-fix cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_TESTING=OFF -DPCB2GCODE_COMPILE_WARNING_AS_ERROR=OFF -DCMAKE_INSTALL_PREFIX=$HOME/.local && \
+    cmake --build build -j4 && cmake --install build      # -> ~/.local/bin/pcb2gcode
+~/.local/bin/pcb2gcode --version                         # první řádek musí být 3.0.4
+cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
+```
+
+- `4004ea18` je ověřená verze; čistý tag `v3.0.4` by měl fungovat taky – ověř.
+- `-DBUILD_TESTING=OFF`: bez testů pcb2gcode (jinak je potřeba `libboost-test-dev` / unit_test_framework).
+- `-DPCB2GCODE_COMPILE_WARNING_AS_ERROR=OFF`: GCC v trixie hlásí falešné `maybe-uninitialized` z Boost.Geometry
+  ve `wkt_to_svg.cpp`, které by s `-Werror` zastavilo překlad.
+- Pokud `cmake` hlásí chybějící balíček, doinstaluj odpovídající `…-dev` a zopakuj (`rm -rf build` vyčistí
+  výsledky předchozího pokusu).
+
+**Varianta do `/usr/local`** (pak je `pcb2gcode` v `PATH` všude a `PCB2GCODE` v conf netřeba): stejný `cmake`
+bez `-DCMAKE_INSTALL_PREFIX=$HOME/.local` a místo `cmake --install build` spusť `sudo cmake --install build`
+(→ `/usr/local/bin/pcb2gcode`).
+
+**Po instalaci do `~/.local`:** web `~/.local/bin` v `PATH` nenajde: user manager systemd `--user` ho v `PATH` nemá a v přihlašovací
+relaci je jen tehdy, když adresář existoval už při přihlášení. Proto zadej plnou cestu do
+`deploy/carvera-web.conf` (načte ji `deploy/common.sh` přes `set -a` i systemd jednotka přes
+`EnvironmentFile`; hodnota musí být absolutní, bez `$HOME` a bez uvozovek; soubor vznikne v kroku 6
+z `carvera-web.conf.example`):
+
+```bash
+echo 'PCB2GCODE=/home/<uživatel>/.local/bin/pcb2gcode' >> deploy/carvera-web.conf
+```
+
+Při ručním spuštění `deploy/install.sh --check` ji exportuj také:
+`PCB2GCODE=$HOME/.local/bin/pcb2gcode deploy/install.sh --check`.
 
 ## 4. Přístup k sériovému portu (dialout)
 
@@ -143,13 +191,15 @@ deploy/install.sh --check     # jen kontrola, nic nemění; exit 1 = něco povin
 deploy/install.sh             # instalace
 ```
 
-`install.sh` (idempotentní, lze spouštět opakovaně):
+`install.sh` (idempotentní, lze spouštět opakovaně – když skončí chybou, např. selže `pip` bez internetu nebo
+chybí `python3-dev`, oprav příčinu a spusť ho znovu):
 
 - vytvoří `carvera_web/.venv` (Controller 2.3.0 + aiohttp) a `.venv` (pcbcam + PyQt6 GUI + pytest)
   a nainstaluje do nich balíčky v **přesných verzích** ověřených na vývojovém notebooku
   (`deploy/constraints-web.txt`, `deploy/constraints-gui.txt`; potřebuje internet),
 - vytvoří `deploy/carvera-web.conf` z `carvera-web.conf.example`, jen pokud chybí (jinak ho nemění),
-- obnoví `tool_library.json` z gitu, jen pokud chybí,
+- obnoví `tool_library.json` z gitu, jen pokud chybí (obojí ještě před `pip`, takže to vznikne i při jeho selhání),
+- před `pip` ověří `python3-dev` (`Python.h`, kvůli sestavení `pyquicklz`) – bez něj skončí srozumitelnou chybou,
 - zkontroluje pcb2gcode, skupinu dialout, systémové knihovny, běžící starý Controller a jeho autostart,
 - **nikdy** nespouští launcher ani Controller, nesahá na `/dev/ttyUSB*` a nepoužívá `sudo`
   (chybějící systémové balíčky vypíše jako `sudo apt install …`).
@@ -175,8 +225,8 @@ deploy/carvera-web-start.sh
 
 Co čekat:
 
-- Skript vypíše „systemd neběží jako init … pracuji přímo s procesem (PID soubor)“ – na MX Linuxu
-  se sysvinit je to v pořádku. Spustí launcher na pozadí (`setsid nohup`, výstup do
+- Na systému se sysvinit skript vypíše „systemd neběží jako init … pracuji přímo s procesem (PID soubor)“
+  – to je v pořádku (se systemd jako init se použije `systemctl --user`, pokud je jednotka nainstalovaná). Spustí launcher na pozadí (`setsid nohup`, výstup do
   `carvera_web/logs/launcher.out`) a počká, až web odpoví: `běží: PID …, http://127.0.0.1:8765`.
 - Otevře se **normální okno Controlleru 2.3.0**. Pokud je v `~/.kivy/config.ini` zapnutý
   `auto_reconnect_enabled` a poslední spojení bylo USB ke Carveře, Controller se **sám připojí ke
@@ -184,7 +234,8 @@ Co čekat:
 - Všechno ovládání stroje dál děláš **v okně Controlleru**. Zavření okna Controlleru ukončí i web.
 - Nejde to? `tail -n 50 carvera_web/logs/launcher.out` a `carvera_web/logs/carvera_web.log`.
   „python launcheru … neexistuje“ = nedoběhl krok 6. „není dostupná grafická relace“ = spouštíš
-  mimo plochu (např. přes SSH bez přihlášeného uživatele na notebooku).
+  mimo plochu (např. přes SSH bez přihlášeného uživatele na notebooku). Tip k SSH: jméno uživatele
+  rozlišuje velikost písmen (např. `Trilab`, ne `trilab`).
 
 Web: na notebooku otevři **http://localhost:8765** a klikni **Povolit notifikace** (odemkne i zvuk).
 Ověření:
@@ -230,13 +281,15 @@ GNOME, KDE … a **nepotřebuje systemd**. Po příštím přihlášení se hub 
 v *Relace a spouštění → Automatické spouštění aplikací* jako „Carvera Web Hub“). Po pádu se sám
 nerestartuje – spusť `deploy/carvera-web-start.sh`.
 
-**systemd varianta** (`deploy/install.sh --systemd`) jen pokud notebook bootuje se systemd (v MX Linuxu
-volitelně v menu GRUB). Skript to pozná a jinak odmítne. Jednotku jen povolí, nespustí. Použij vždy jen
+**systemd varianta** (`deploy/install.sh --systemd`) jen pokud notebook bootuje se systemd (`/run/systemd/system`
+existuje; MX-25.1 Xfce na cílovém notebooku systemd jako init používá). Skript to pozná a jinak odmítne. Jednotku jen povolí, nespustí. Použij vždy jen
 **jednu** variantu (autostart, nebo systemd). Podrobnosti: `deploy/README.md`.
 
-MX Linux standardně startuje se **sysvinit**: `systemctl --user` tam nefunguje a skripty
-`deploy/carvera-web-*.sh` to poznají samy (žádná chyba, jen informační řádek) – start/stop/restart jdou
-přes PID soubor `carvera_web/run/launcher.pid`.
+MX Linux umí bootovat se **sysvinit i se systemd** (volba v zaváděcím menu; instalace MX-25 na cílovém
+notebooku běží se systemd). Skripty `deploy/carvera-web-*.sh` rozdíl poznají samy
+(`/run/systemd/system`). Se sysvinit `systemctl --user` nefunguje a start/stop/restart jdou přes PID soubor
+`carvera_web/run/launcher.pid` (jen informační řádek, žádná chyba); se systemd lze použít jednotku
+(`--systemd`) i autostart.
 
 ## 10. Každodenní provoz, restart, aktualizace
 
@@ -313,4 +366,4 @@ cp -a ~/.kivy.zaloha-RRRR-MM-DD ~/.kivy
 
 Pak znovu povol autostart starého Controlleru (odstraň `Hidden=true`, krok 5) a spusť ho. Pokud už byl
 mezitím upgradovaný firmware, ověř, že ho starý Controller 2.1.0 podporuje. Repozitář (venvy jsou uvnitř)
-lze smazat celý; `pcb2gcode` odstraníš `sudo xargs rm < ~/src/pcb2gcode/build/install_manifest.txt`.
+lze smazat celý; `pcb2gcode` odstraníš `xargs rm < ~/src/pcb2gcode/build/install_manifest.txt` (varianta `/usr/local` přes `sudo xargs rm …`).
