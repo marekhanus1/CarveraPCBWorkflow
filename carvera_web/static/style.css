@@ -369,7 +369,7 @@ details.stderr summary { cursor: pointer; color: var(--muted); font-size: 12.5px
 .sendbox .hint { color: var(--fg); opacity: .8; }
 .sendbox.blocked { background: var(--hover); border-color: var(--line-strong); }
 .sendbox .send-reason { display: block; margin-top: 6px; color: var(--st-alarm-fg); opacity: 1; }
-#job-detail { scroll-margin-top: 76px; }
+#job-detail, .pstep { scroll-margin-top: 90px; } /* N4: clear the sticky top bar after a jump */
 .job-detail h4 { margin: 18px 0 8px; font-size: 14px; }
 
 /* ---------- library ---------- */
@@ -814,8 +814,8 @@ body.offline #banner { opacity: .6; }
 .ck-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .ck-label { font-size: 13.5px; }
 .ck-file { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ck-fn { font-size: 12px; color: var(--st-idle-fg); word-break: break-all; }
-.ck-role { min-height: 28px; padding: 2px 6px; font-size: 12px; width: auto; max-width: 100%; }
+.ck-fn { font-size: 12px; color: var(--st-idle-fg); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* N8: full name in title */
+.ck-role { min-height: 28px; padding: 2px 6px; font-size: 12px; width: auto; max-width: 100%; min-width: 9.5em; flex: none; }
 .ck-note { font-size: 12.5px; color: var(--muted); }
 .ck-note:empty { display: none; }
 .ck-miss .ck-note, .ck-fix .ck-note, .ck.err .ck-note { color: var(--st-alarm-fg); font-weight: 600; }
@@ -888,9 +888,9 @@ body.offline #banner { opacity: .6; }
 }
 /* ST-17: fake scenario buttons wrap instead of sticking out of the card on a phone */
 #fake-btns .btn { white-space: normal; height: auto; min-height: 32px; max-width: 100%; text-align: left; padding-top: 4px; padding-bottom: 4px; }
-/* LH-07: tool library as cards on a phone – name, type, Ø and the Upravit / Smazat buttons visible
-   without horizontal scrolling; the internal ID stays in the edit form */
-@media (max-width: 600px) {
+/* LH-07: tool library as cards on a phone and a narrow tablet (≤ 960 px, N2) – name, type, Ø and the
+   Upravit / Smazat buttons visible without horizontal scrolling; the internal ID stays in the edit form */
+@media (max-width: 960px) {
   table.tbl.lib-table thead { display: none; }
   table.tbl.lib-table, table.tbl.lib-table tbody { display: block; width: 100%; }
   .tbl-wrap:has(> .lib-table) { overflow-x: visible; }
@@ -906,6 +906,7 @@ body.offline #banner { opacity: .6; }
   table.tbl.lib-table td.c-meta { order: 5; font-size: 12.5px; color: var(--muted); }
   table.tbl.lib-table td.c-rpm, table.tbl.lib-table td.c-feed, table.tbl.lib-table td.c-depth { display: block; }
   table.tbl.lib-table td.c-meta:has(.muted-dash) { display: none; }
+  table.tbl.lib-table td.hide-sm:not(.c-meta) { display: none; } /* N1: zanoření / krok have no label in a card */
   table.tbl.lib-table td.c-dia::before { content: "Ø "; }
   table.tbl.lib-table td.c-dia::after { content: " mm"; }
   table.tbl.lib-table td.c-rpm::before, table.tbl.lib-table td.c-feed::before, table.tbl.lib-table td.c-depth::before { content: "· "; }
@@ -917,3 +918,26 @@ body.offline #banner { opacity: .6; }
 /* LH-08: form fields pre-filled from Kalkulačka V-bitu (not saved yet) */
 #tool-form label.prefill input, #tool-form label.prefill select { border-color: var(--accent); background: var(--accent-50); }
 #tool-form label.prefill::after { content: "z kalkulačky"; font-size: 11px; font-weight: 600; color: var(--accent-fg); }
+
+/* ---------- validation round: layout-only fixes (N4, N7, N8, JQ-04) ---------- */
+/* job meta line ("<id> · vytvořeno <datum>"): wrap at spaces, not inside the date */
+#job-id { word-break: normal; overflow-wrap: anywhere; }
+/* N8: a narrow checklist column (two-column board card, ~1250 px) – the action buttons ("Frézovat obě strany",
+   "změnit") move under the file instead of squeezing the file name and role select */
+.ck { flex-wrap: wrap; }
+.ck-main { flex: 1 1 12em; }
+.ck-act { margin-left: auto; }
+/* JQ-04: finished (✓) collapsed steps a little tighter, so "Odeslat do Carvery" of a done job fits a 1280×800 screen */
+.pstep[data-state="ok"]:not(.open) .ps-head { padding-top: 10px; padding-bottom: 10px; }
+@media (max-width: 720px) {
+  /* ST N7: in the Tool state the long state chip gives way (ellipsis), the short page title stays readable */
+  .topbar .titles { flex: none; }
+  .topbar #state { display: inline-block; flex: 0 1 auto; min-width: 0; max-width: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+  .topbar #state::before { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+  /* JQ-04: less height above "Odeslat do Carvery" – job icon beside the name, collapsed steps on one row */
+  .detail-head .dh-text { flex: 1 1 calc(100% - 64px); }
+  .pstep[data-state="ok"]:not(.open) .ps-head { flex-wrap: nowrap; }
+  .pstep[data-state="ok"]:not(.open) .ps-tt { flex: 1 1 0; }
+  .pstep[data-state="ok"]:not(.open) .ps-st { order: 0; margin-left: 0; }
+  .pstep[data-state="ok"]:not(.open) .ps-chev { order: 0; }
+}
