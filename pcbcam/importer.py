@@ -13,6 +13,9 @@ Role detection order for every file:
   3. the file name (KiCad suffixes -F_Cu, -B_Cu, -Edge_Cuts, -PTH.drl, -NPTH.drl; Protel
      extensions .gtl/.gbl/.gko/.gm1/.drl/.xln/.txt ...),
   4. content sniffing (Excellon M48 header, Gerber %FS).
+Before all that, files whose extension is never CAM input (`NON_CAM_SUFFIXES`: 3D models, KiCad
+project files, PDFs, pictures, BOM / position files, nested archives ...) are ignored by name with
+a short reason and no message; `extract_zip()` does not even unpack them.
 
 Boards are grouped by the KiCad project prefix (file name before -F_Cu etc., else TF.ProjectId)
 and, when the same prefix appears in several folders with clashing roles, by folder.
@@ -51,13 +54,24 @@ def _is_junk(parts) -> bool:
     return bool(parts) and parts[-1].lower() in _JUNK_FILES
 
 
-def extract_zip(zip_path, dest_dir, *, max_files: int = 200, max_total_bytes: int = 50 * 1024 * 1024) -> list[Path]:
+MAX_ENTRIES_FACTOR = 20  # entries (incl. skipped non-CAM files) allowed = max_files * this
+
+
+def extract_zip(zip_path, dest_dir, *, max_files: int = 200, max_total_bytes: int = 50 * 1024 * 1024,
+                skipped: list | None = None) -> list[Path]:
     """Extract `zip_path` into `dest_dir` and return the extracted files (sorted).
 
     Refuses (ImportProblem) archives with absolute paths, `..` components, symlinks, encrypted
     members, more than `max_files` files or more than `max_total_bytes` uncompressed (checked
     both from the directory and while writing, so a lying header does not help). __MACOSX,
-    hidden files/folders and Thumbs.db are skipped silently. Directory structure is kept."""
+    hidden files/folders and Thumbs.db are skipped silently. Directory structure is kept.
+
+    Members that are obviously not CAM files by name (`NON_CAM_SUFFIXES`: 3D models, KiCad
+    project files, PDFs, pictures, BOM / position files, nested archives ...) are not extracted
+    at all and do not count against `max_files` / `max_total_bytes` (the path checks above still
+    apply to them). When `skipped` is a list, one {"name": path in the ZIP, "size": bytes,
+    "reason_key", "reason": Czech text} is appended to it for each such member; pass it on to
+    `classify(..., skipped=...)` to show them among the ignored files."""
     dest = Path(dest_dir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     try:
@@ -68,8 +82,12 @@ def extract_zip(zip_path, dest_dir, *, max_files: int = 200, max_total_bytes: in
         raise ImportProblem(f"ZIP archiv nelze otevřít: {e}") from None
     out: list[Path] = []
     with zf:
-        members = []
-        for info in zf.infolist():
+        members, not_cam = [], []
+        infos = zf.infolist()
+        if len(infos) > max_files * MAX_ENTRIES_FACTOR:
+            raise ImportProblem(f"ZIP obsahuje příliš mnoho souborů ({len(infos)}). "
+                                f"Zabal jen výrobní výstupy (Gerbery a vrtání).")
+        for info in infos:
             name = info.filename.replace("\\", "/")
             if info.is_dir() or name.endswith("/"):
                 continue
@@ -82,6 +100,11 @@ def extract_zip(zip_path, dest_dir, *, max_files: int = 200, max_total_bytes: in
             if any(p == ".." for p in parts):
                 raise ImportProblem(f"ZIP obsahuje cestu mimo archiv {name!r} – archiv odmítnut.")
             if not parts or _is_junk(parts):
+                continue
+            key = non_cam_reason(parts[-1])
+            if key:  # 3D model, KiCad project, PDF ... – listed, never written to disk
+                not_cam.append({"name": "/".join(parts), "size": info.file_size, "reason_key": key,
+                                "reason": IGNORE_REASONS.get(key, key)})
                 continue
             if info.flag_bits & 0x1:
                 raise ImportProblem("ZIP je zaheslovaný – nahraj nezaheslovaný archiv.")
@@ -116,6 +139,8 @@ def extract_zip(zip_path, dest_dir, *, max_files: int = 200, max_total_bytes: in
             except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, NotImplementedError) as e:
                 raise ImportProblem(f"Soubor {info.filename!r} v ZIPu nelze rozbalit ({e}).") from None
             out.append(target)
+    if skipped is not None:
+        skipped.extend(sorted(not_cam, key=lambda d: d["name"]))
     return sorted(out)
 
 
@@ -142,14 +167,64 @@ _NAME_RULES = [
 ]
 _NAME_RULES = [(re.compile(rx, re.I), role) for rx, role in _NAME_RULES]
 
+# Extensions that are never CAM input (Gerber / Excellon) -> ignore reason key. Files with these
+# extensions are recognised by name alone: extract_zip() does not even unpack them (a 40 MB STEP
+# model must not make a normal KiCad project ZIP fail) and classify() lists them as ignored with a
+# short, friendly reason. Deliberately NOT here: .txt / .nc / .tap / .drl / .xln / .gbr / .ger /
+# Protel extensions (.gtl, .g1 ...) and files without extension – those can be Gerber/Excellon.
 _IGNORE_EXT = {
-    ".gbrjob": "job", ".csv": "pos", ".pos": "pos", ".rpt": "report", ".kicad_pcb": "source", ".kicad_sch": "source",
-    ".kicad_pro": "source", ".kicad_prl": "source", ".kicad_dru": "source", ".pro": "source", ".sch": "source",
-    ".brd": "source", ".pdf": "doc", ".png": "doc", ".jpg": "doc", ".jpeg": "doc", ".svg": "doc", ".md": "doc",
-    ".html": "doc", ".htm": "doc", ".zip": "archive", ".7z": "archive", ".rar": "archive", ".step": "3d",
-    ".stp": "3d", ".wrl": "3d", ".ipc": "netlist", ".d356": "netlist", ".net": "netlist", ".xml": "bom",
-    ".bak": "backup", ".lck": "backup", ".log": "doc", ".json": "job", ".ngc": "gcode", ".gcode": "gcode",
+    # 3D models / mechanical CAD
+    ".step": "3d", ".stp": "3d", ".wrl": "3d", ".vrml": "3d", ".stl": "3d", ".3mf": "3d", ".obj": "3d",
+    ".iges": "3d", ".igs": "3d", ".x_t": "3d", ".fcstd": "3d", ".f3d": "3d", ".f3z": "3d", ".glb": "3d",
+    ".gltf": "3d", ".u3d": "3d",
+    # KiCad (and other EDA) project / source files
+    ".kicad_pcb": "source", ".kicad_sch": "source", ".kicad_pro": "source", ".kicad_prl": "source",
+    ".kicad_dru": "source", ".kicad_wks": "source", ".kicad_jobset": "source", ".pro": "source",
+    ".sch": "source", ".brd": "source", ".dsn": "source", ".ses": "source",
+    ".kicad_sym": "library", ".kicad_mod": "library", ".lib": "library", ".dcm": "library",
+    # documentation / pictures
+    ".pdf": "doc", ".png": "doc", ".jpg": "doc", ".jpeg": "doc", ".gif": "doc", ".bmp": "doc", ".webp": "doc",
+    ".tif": "doc", ".tiff": "doc", ".svg": "doc", ".ps": "doc", ".eps": "doc", ".md": "doc", ".rst": "doc",
+    ".html": "doc", ".htm": "doc", ".doc": "doc", ".docx": "doc", ".odt": "doc", ".rtf": "doc", ".log": "doc",
+    ".dxf": "dxf",
+    # BOM / pick-and-place
+    ".csv": "pos", ".pos": "pos", ".xls": "pos", ".xlsx": "pos", ".ods": "pos", ".xml": "pos",
+    # fabrication side files
+    ".gbrjob": "job", ".json": "job", ".rpt": "report", ".ipc": "netlist", ".d356": "netlist",
+    ".net": "netlist",
+    # archives, backups, G-code
+    ".zip": "archive", ".7z": "archive", ".rar": "archive", ".tar": "archive", ".gz": "archive",
+    ".tgz": "archive", ".bz2": "archive", ".xz": "archive",
+    ".bak": "backup", ".lck": "backup", ".orig": "backup", ".tmp": "backup",
+    ".ngc": "gcode", ".gcode": "gcode",
 }
+
+# Public, sorted: the web client mirrors this list to pre-filter uploads.
+NON_CAM_SUFFIXES: tuple[str, ...] = tuple(sorted(_IGNORE_EXT))
+
+# KiCad project files without an extension
+_SOURCE_NAMES = {"fp-info-cache", "fp-lib-table", "sym-lib-table", "design-block-lib-table"}
+
+# file names (without extension, lower case) that are documentation even when they are .txt / bare
+_DOC_STEMS = {"readme", "read_me", "read-me", "license", "licence", "copying", "changelog", "notes",
+              "poznamky", "poznámky", "authors", "info"}
+
+
+def non_cam_reason(name: str) -> str | None:
+    """Ignore reason key when the file name alone says it is not a CAM file (Gerber / Excellon),
+    e.g. "3d" for model.step, "source" for board.kicad_pcb, "backup" for board.kicad_pcb-bak;
+    otherwise None. The result is a key of IGNORE_REASONS."""
+    base = PurePosixPath(str(name).replace("\\", "/")).name.lower()
+    ext = os.path.splitext(base)[1]
+    if ext in _IGNORE_EXT:
+        return _IGNORE_EXT[ext]
+    if base in _SOURCE_NAMES:
+        return "source"
+    if ext.endswith("-bak") or ext.endswith("~") or base.endswith("~") or base.startswith("_autosave-") \
+            or base.startswith("~"):
+        return "backup"
+    return None
+
 
 IGNORE_REASONS = {
     "inner": "vnitřní vrstva mědi – Carvera frézuje jen vnější vrstvy",
@@ -159,16 +234,18 @@ IGNORE_REASONS = {
     "fab": "dokumentační vrstva (Fab / Courtyard / User) – pro frézování se nepoužívá",
     "drillmap": "mapa vrtání (dokumentace) – vrtá se podle vrtacího souboru",
     "drill_gerber": "vrtání exportované jako Gerber – použij vrtací soubor Excellon (*.drl)",
-    "job": "soubor úlohy Gerber (.gbrjob) – není potřeba",
-    "pos": "soubor pozic součástek / tabulka – pro frézování se nepoužívá",
-    "report": "zpráva – pro frézování se nepoužívá",
-    "source": "zdrojový soubor návrhu – potřebné jsou výrobní výstupy (Gerbery a vrtání)",
-    "doc": "dokument / obrázek – pro frézování se nepoužívá",
-    "archive": "vnořený archiv – rozbal ho a nahraj obsah",
-    "3d": "3D model – pro frézování se nepoužívá",
-    "netlist": "netlist – pro frézování se nepoužívá",
-    "bom": "kusovník / XML – pro frézování se nepoužívá",
-    "backup": "záloha / zámek editoru",
+    "job": "soubor úlohy (.gbrjob) – k frézování není potřeba",
+    "pos": "soupiska / osazovací soubor – k frézování není potřeba",
+    "report": "zpráva z KiCadu – k frézování není potřeba",
+    "source": "projekt KiCadu – k frézování stačí Gerbery a vrtání",
+    "library": "knihovna KiCadu – k frézování není potřeba",
+    "doc": "dokumentace / obrázek – k frézování není potřeba",
+    "dxf": "výkres DXF – k frézování není potřeba (obrys se bere z Gerberu Edge.Cuts)",
+    "archive": "vnořený archiv – nerozbaluje se (Gerbery z něj nahraj zvlášť)",
+    "3d": "3D model – k frézování není potřeba",
+    "netlist": "netlist – k frézování není potřeba",
+    "bom": "soupiska / osazovací soubor – k frézování není potřeba",
+    "backup": "záloha / zámek editoru – k frézování není potřeba",
     "gcode": "G-code – nahraj ho jako obecný G-code job, ne jako desku",
     "hidden": "skrytý / systémový soubor",
     "empty": "prázdný soubor",
@@ -241,21 +318,19 @@ def detect_file(path, name: str | None = None) -> dict:
     if base.startswith(".") or base.lower() in _JUNK_FILES:
         res["reason"] = "hidden"
         return res
+    ext = os.path.splitext(base)[1].lower()
+    by_name = non_cam_reason(base)
+    if by_name:  # 3D model, KiCad project, PDF, BOM ... – decided by name, content not read
+        res["reason"] = by_name
+        return res
     head = _read_head(path)
     if head is None or not head.strip():
         res["reason"] = "empty"
-        return res
-    ext = os.path.splitext(base)[1].lower()
-    if ext in _IGNORE_EXT and ext not in (".json",):
-        res["reason"] = _IGNORE_EXT[ext]
         return res
     if b"\0" in head[:4096]:
         res["reason"] = "binary"
         return res
     text = head.decode("utf-8", errors="replace")
-    if ext == ".json":
-        res["reason"] = "job"
-        return res
 
     excellon = _is_excellon_text(text)
     gerber = not excellon and _is_gerber_text(text)
@@ -288,6 +363,8 @@ def detect_file(path, name: str | None = None) -> dict:
         res["reason"] = role[4:]
     elif ext == ".ngc" or ext == ".gcode" or re.search(r"^\s*G0?[0-3]\b", text, re.M | re.I) and ext in (".nc", ".tap"):
         res["reason"] = "gcode"
+    elif os.path.splitext(base)[0].lower() in _DOC_STEMS:
+        res["reason"] = "doc"
     else:
         res["reason"] = "unknown"
     return res
@@ -349,15 +426,19 @@ ROLE_LABELS = {"front": "přední měď (F.Cu)", "back": "zadní měď (B.Cu)", 
                "drill": "vrtání"}
 
 
-def classify(paths, *, original_names: dict | None = None) -> dict:
+def classify(paths, *, original_names: dict | None = None, skipped: list | None = None) -> dict:
     """Assign roles to fabrication files and group them into boards (see module docstring).
 
     `paths` may contain directories (walked recursively). `original_names` maps a path to the
     name the user uploaded (may contain a relative folder, e.g. from a folder upload); it is
-    used for detection by name, for grouping and in messages.
+    used for detection by name, for grouping and in messages. `skipped` is the list filled by
+    `extract_zip(..., skipped=...)` (non-CAM members that were not extracted); they are added to
+    "ignored" with "path": None.
 
     Returns {"boards": [{"name", "files": {"front", "back", "outline", "drills": [{"path",
-    "kind"}]}}], "ignored": [{"path", "reason"}], "messages": [{"level", "code", "message"}]}."""
+    "kind"}]}}], "ignored": [{"path", "name", "reason"}], "messages": [{"level", "code", "message"}]}.
+    Non-CAM files (3D models, KiCad project, PDF, BOM ...) are only listed in "ignored" – they
+    never produce a message."""
     files = _expand(paths)
     names: dict[Path, str] = {}
     rest = []
@@ -391,7 +472,7 @@ def classify(paths, *, original_names: dict | None = None) -> dict:
         info = detect_file(p, shown)
         if info["role"] is None:
             reason_key = info["reason"] or "unknown"
-            ignored.append({"path": p, "reason": IGNORE_REASONS.get(reason_key, reason_key)})
+            ignored.append({"path": p, "name": shown, "reason": IGNORE_REASONS.get(reason_key, reason_key)})
             if reason_key == "unknown_gerber":
                 msg("warning", "import_unknown_layer",
                     f"Soubor {shown} je Gerber, ale nepodařilo se poznat, o jakou vrstvu jde (bez atributu "
@@ -406,6 +487,11 @@ def classify(paths, *, original_names: dict | None = None) -> dict:
         detected.append({"path": p, "name": shown, "role": info["role"], "kind": info["kind"],
                          "project": info["project"], "folder": "" if folder == "." else folder,
                          "prefix": _project_prefix(shown)})
+
+    for sk in skipped or []:
+        key = sk.get("reason_key") or "unknown"
+        ignored.append({"path": None, "name": str(sk.get("name") or ""),
+                        "reason": sk.get("reason") or IGNORE_REASONS.get(key, key)})
 
     # KiCad Gerbers carry TF.ProjectId: use it as the prefix when the file name has none
     for d in detected:

@@ -472,6 +472,20 @@ def _read_drill(msgs: Messages, path, name: str | None) -> DrillData | None:
     return d
 
 
+def needs_rotation_message(w: float, h: float, travel=CARVERA_AIR_TRAVEL_MM) -> str:
+    """Hint for a board that fits the Carvera Air work area only rotated by 90 degrees."""
+    return (f"Deska {_fmt(w)} × {_fmt(h)} mm se do pracovního prostoru Carvera Air ({travel[0]:g} × {travel[1]:g} mm) "
+            f"vejde jen otočená o 90° – v rozmístění desek ji otoč (rot 90).")
+
+
+def rotated_only_error_message(w: float, h: float, travel=CARVERA_AIR_TRAVEL_MM) -> str:
+    """board_too_large for a job that cannot rotate the board (single board, rot 0) although it
+    would fit rotated by 90 degrees."""
+    return (f"Deska {_fmt(w)} × {_fmt(h)} mm je větší než pracovní prostor Carvera Air ({travel[0]:g} × "
+            f"{travel[1]:g} mm), vejde se do něj jen otočená o 90° – v rozmístění desek ji otoč (rot 90; v CLI "
+            f"--boards s \"placement\": {{\"x\": 0, \"y\": 0, \"rot\": 90}}).")
+
+
 def check_inputs(front=None, outline=None, drill=None, names: dict | None = None,
                  travel=CARVERA_AIR_TRAVEL_MM) -> InputCheck:
     """Check the input files and compute the origin offset (see module docstring).
@@ -510,9 +524,15 @@ def check_inputs(front=None, outline=None, drill=None, names: dict | None = None
                 if w < 1e-3 or h < 1e-3:
                     msgs.error("outline_degenerate", f"Obrys desky má nulovou plochu ({_fmt(w)} × {_fmt(h)} mm).")
                     board = None
+                elif (w > travel[0] or h > travel[1]) and h <= travel[0] and w <= travel[1]:
+                    # fits only rotated: the panel / layout path can place it with rot 90 (pcbcam.panel
+                    # .check_layout checks the placed footprint); the single-board path turns this into
+                    # an error (pcbcam.job._generate_single)
+                    msgs.warning("board_needs_rotation", needs_rotation_message(w, h, travel))
                 elif w > travel[0] or h > travel[1]:
                     msgs.error("board_too_large", f"Deska {_fmt(w)} × {_fmt(h)} mm je větší než pracovní prostor "
-                                                  f"Carvera Air ({travel[0]:g} × {travel[1]:g} mm).")
+                                                  f"Carvera Air ({travel[0]:g} × {travel[1]:g} mm) a nevejde se "
+                                                  f"do něj ani otočená o 90°.")
                 elif min(w, h) < TINY_BOARD_MM:
                     msgs.warning("board_tiny", f"Deska je velmi malá ({_fmt(w)} × {_fmt(h)} mm) – zkontroluj obrys "
                                                f"a jednotky.")

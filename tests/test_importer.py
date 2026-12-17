@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from conftest import DATA
-from pcbcam.importer import ImportError_, ImportProblem, classify, detect_file, extract_zip
+from pcbcam.importer import (IGNORE_REASONS, NON_CAM_SUFFIXES, ImportError_, ImportProblem, classify, detect_file,
+                             extract_zip, non_cam_reason)
 
 KICAD = DATA / "import" / "kicad"
 
@@ -185,3 +186,102 @@ def test_messages_shape():
     for m in res["messages"]:
         assert set(m) == {"level", "code", "message"} and m["level"] in ("error", "warning", "info")
         assert re.search(r"[a-zá-ž]", m["message"])
+
+
+# ---- ER-04: KiCad project ZIP with non-CAM extras -------------------------------------------
+
+def test_kicad_project_zip_with_extras_skips_them(tmp_path):
+    big_step = b"ISO-10303-21;\nHEADER;\n" + bytes(range(256)) * (55 * 4096)  # ~55 MB
+    entries = [(f"blink/gerbers/{p.name}", p.read_bytes()) for p in KICAD.iterdir()]
+    entries += [("blink/blink.step", big_step), ("blink/blink.kicad_pcb", b"(kicad_pcb (version 20240108))\n"),
+                ("blink/blink.kicad_sch", b"(kicad_sch)\n"), ("blink/blink.kicad_pro", b"{}\n"),
+                ("blink/blink.kicad_pcb-bak", b"(kicad_pcb)\n"), ("blink/docs/schema.pdf", b"%PDF-1.7\n\0\0"),
+                ("blink/docs/foto.JPG", b"\xff\xd8\xff\0"), ("blink/3d/con.wrl", b"#VRML V2.0 utf8\n"),
+                ("blink/3d/con.STP", b"ISO-10303-21;\n"), ("blink/bom.csv", b"Ref,Value\nR1,1k\n"),
+                ("blink/old.zip", b"PK\x05\x06" + b"\0" * 18), ("blink/README", b"Blink board, rev A\n"),
+                ("blink/drc.rpt", b"** Drc report **\n")]
+    z = make_zip(tmp_path / "project.zip", entries)
+    assert len(big_step) > 50 * 1024 * 1024  # over the default max_total_bytes
+    skipped = []
+    files = extract_zip(z, tmp_path / "out", skipped=skipped)
+    names = {p.relative_to(tmp_path / "out").as_posix() for p in files}
+    # non-CAM files are not written at all (the 55 MB STEP did not hit the 50 MB limit)
+    assert not any(n.lower().endswith((".step", ".stp", ".wrl", ".pdf", ".jpg", ".kicad_pcb", ".kicad_sch",
+                                       ".kicad_pro", ".kicad_pcb-bak", ".csv", ".zip", ".rpt", ".gbrjob"))
+                   for n in names)
+    assert not (tmp_path / "out" / "blink" / "blink.step").exists()
+    assert "blink/README" in names and "blink/gerbers/blink-F_Cu.gbr" in names
+    sk = {s["name"]: s for s in skipped}
+    assert sk["blink/blink.step"]["size"] == len(big_step)
+    assert sk["blink/blink.step"]["reason"] == IGNORE_REASONS["3d"] and "3D model" in sk["blink/blink.step"]["reason"]
+    assert "projekt KiCadu" in sk["blink/blink.kicad_pcb"]["reason"]
+    assert "dokumentace / obrázek" in sk["blink/docs/schema.pdf"]["reason"]
+    assert "soupiska / osazovací soubor" in sk["blink/bom.csv"]["reason"]
+
+    res = classify(files, skipped=skipped)
+    assert len(res["boards"]) == 1 and res["boards"][0]["name"] == "blink"
+    f = res["boards"][0]["files"]
+    assert f["front"].name == "blink-F_Cu.gbr" and f["back"].name == "blink-B_Cu.gbr"
+    assert f["outline"].name == "blink-Edge_Cuts.gbr"
+    assert [(d["path"].name, d["kind"]) for d in f["drills"]] == [("blink-PTH.drl", "pth"), ("blink-NPTH.drl", "npth")]
+    assert not codes(res, "error") and not codes(res, "warning")
+    ign = {i["name"].split("/")[-1]: i for i in res["ignored"]}
+    for n in ("blink.step", "con.STP", "con.wrl"):
+        assert ign[n]["reason"].startswith("3D model") and ign[n]["path"] is None
+    for n in ("blink.kicad_pcb", "blink.kicad_sch", "blink.kicad_pro"):
+        assert ign[n]["reason"].startswith("projekt KiCadu")
+    assert ign["blink.kicad_pcb-bak"]["reason"].startswith("záloha")
+    assert ign["schema.pdf"]["reason"].startswith("dokumentace") and ign["foto.JPG"]["reason"].startswith("dokumentace")
+    assert ign["bom.csv"]["reason"].startswith("soupiska") and ign["blink-all-pos.csv"]["reason"].startswith("soupiska")
+    assert ign["README"]["reason"].startswith("dokumentace") and ign["README"]["path"] is not None
+    assert ign["old.zip"]["reason"].startswith("vnořený archiv")
+    for i in res["ignored"]:  # friendly: never the generic "unknown"
+        assert i["reason"] != IGNORE_REASONS["unknown"]
+
+
+def test_non_cam_files_do_not_count_against_file_limit(tmp_path):
+    entries = [(f"p/{n}", (DATA / n).read_bytes()) for n in ("test-F_Cu.gbr", "test-Edge_Cuts.gbr", "test-PTH.drl")]
+    entries += [(f"p/3dshapes/part{i}.wrl", b"#VRML V2.0 utf8\n") for i in range(30)]
+    z = make_zip(tmp_path / "p.zip", entries)
+    skipped = []
+    files = extract_zip(z, tmp_path / "out", max_files=5, skipped=skipped)
+    assert len(files) == 3 and len(skipped) == 30
+    # without a collector the skipped files are simply left out
+    assert len(extract_zip(z, tmp_path / "out2", max_files=5)) == 3
+
+
+def test_skipped_member_still_path_checked(tmp_path):
+    z = make_zip(tmp_path / "bad.zip", [("ok.gbr", b"G04 x*\n"), ("../evil.step", b"x")])
+    with pytest.raises(ImportProblem):
+        extract_zip(z, tmp_path / "out", skipped=[])
+    assert not (tmp_path / "evil.step").exists()
+
+
+def test_cam_files_still_hit_size_limit(tmp_path):
+    z = make_zip(tmp_path / "big.zip", [("big.gbr", bytes(range(256)) * 1000), ("m.step", b"x" * 10)])
+    with pytest.raises(ImportProblem, match="velký"):
+        extract_zip(z, tmp_path / "o", max_total_bytes=100_000)
+
+
+def test_non_cam_suffixes_constant():
+    assert NON_CAM_SUFFIXES == tuple(sorted(NON_CAM_SUFFIXES))
+    for ext in (".step", ".stp", ".wrl", ".kicad_pcb", ".kicad_sch", ".kicad_pro", ".pdf", ".png", ".jpg",
+                ".csv", ".pos", ".zip", ".gbrjob", ".rpt"):
+        assert ext in NON_CAM_SUFFIXES
+    # never a possible Gerber / Excellon extension
+    for ext in (".gbr", ".ger", ".drl", ".xln", ".txt", ".nc", ".tap", ".gtl", ".gbl", ".gko", ".gm1", ".exc", ".cnc"):
+        assert ext not in NON_CAM_SUFFIXES
+    for ext in NON_CAM_SUFFIXES:
+        assert ext.startswith(".") and ext == ext.lower()
+        assert non_cam_reason("x" + ext.upper()) in IGNORE_REASONS
+
+
+def test_real_cam_files_unaffected_by_name_rules(tmp_path):
+    for n in ("blink-F_Cu.gbr", "blink-B_Cu.gbr", "blink-Edge_Cuts.gbr", "blink-PTH.drl", "blink-NPTH.drl"):
+        assert non_cam_reason(n) is None
+        assert detect_file(KICAD / n)["role"] is not None
+    (tmp_path / "BOARD.TXT").write_text((DATA / "test-PTH.drl").read_text())
+    assert detect_file(tmp_path / "BOARD.TXT")["role"] == "drill"
+    (tmp_path / "readme.txt").write_text("Board made in some CAD\n")
+    assert detect_file(tmp_path / "readme.txt")["reason"] == "doc"
+    assert non_cam_reason("proj/fp-info-cache") == non_cam_reason("sym-lib-table") == "source"

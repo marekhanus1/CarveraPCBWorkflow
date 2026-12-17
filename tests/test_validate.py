@@ -328,3 +328,30 @@ def test_zero_start_is_rejected():
     with pytest.raises(ValueError, match="zero-start"):
         validate_setting("zero-start", 1)
     assert math.isclose(validate_setting("x-offset", "2.5"), 2.5)
+
+
+def _rect_outline(path, w, h):
+    """Synthetic Edge.Cuts: a w x h mm rectangle from 0,0."""
+    path.write_text("G04 Synthetic rectangle outline*\n%FSLAX46Y46*%\n%MOMM*%\n%LPD*%\n%ADD10C,0.100000*%\nD10*\n"
+                    f"X0Y0D02*\nX{w * 10**6:.0f}Y0D01*\nX{w * 10**6:.0f}Y{h * 10**6:.0f}D01*\n"
+                    f"X0Y{h * 10**6:.0f}D01*\nX0Y0D01*\nM02*\n")
+    return path
+
+
+def test_portrait_board_fits_rotated_is_a_hint(tmp_path):
+    # ER-07: 200 x 280 mm does not fit 302 x 212 as is, but fits rotated by 90 degrees
+    c = check_inputs(outline=_rect_outline(tmp_path / "portrait-Edge_Cuts.gbr", 200, 280))
+    assert codes(c, "error") == []
+    assert "board_needs_rotation" in codes(c, "warning")
+    msg = next(m["message"] for m in c.messages.to_list() if m["code"] == "board_needs_rotation")
+    assert "200 × 280" in msg and "otočená o 90°" in msg and "rot 90" in msg
+    assert c.board_size == pytest.approx((200, 280)) and c.offset == (0.0, 0.0)
+    # landscape orientation of the same board: fits, no hint
+    c = check_inputs(outline=_rect_outline(tmp_path / "landscape-Edge_Cuts.gbr", 280, 200))
+    assert codes(c, "error") == [] and "board_needs_rotation" not in codes(c, "warning")
+
+
+def test_board_too_large_in_any_orientation(tmp_path):
+    c = check_inputs(outline=_rect_outline(tmp_path / "huge-Edge_Cuts.gbr", 250, 250))
+    assert codes(c, "error") == ["board_too_large"] and "board_needs_rotation" not in codes(c, "warning")
+    assert "ani otočená o 90°" in c.messages.errors[0]["message"]

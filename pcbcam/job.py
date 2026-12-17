@@ -44,6 +44,7 @@ from .validate import (
     check_back,
     check_gcode_bounds,
     check_inputs,
+    rotated_only_error_message,
     translate_pcb2gcode_stderr,
 )
 
@@ -480,6 +481,12 @@ def _check_board(board: _Board, prefix: str, messages: Messages, skip_codes=()) 
             messages.add(m["level"], m["code"], prefix + m["message"])
 
 
+def _needs_rotation(board: _Board) -> bool:
+    """The board fits the Carvera Air work area only rotated by 90 degrees (check_inputs hint)."""
+    return board.check is not None and board.size is not None and \
+        any(m["code"] == "board_needs_rotation" for m in board.check.messages.to_list())
+
+
 def _check_back(board: _Board, prefix: str, messages: Messages) -> None:
     if board.back is None:
         return
@@ -720,8 +727,11 @@ def _generate_single(job_dir: Path, board: _Board, *, library, opts, tools, sett
                      pcb2gcode_bin, timeout, drill_tolerance, stock, spacing) -> JobResult:
     """One single-sided board (the original flow): pcb2gcode runs in job_dir, output merged.nc."""
     messages = Messages()
-    _check_board(board, "", messages)
+    _check_board(board, "", messages, skip_codes=("board_needs_rotation",))
     check = board.check
+    if _needs_rotation(board):
+        # this path never rotates (rot 0): a board that fits only rotated does not fit here
+        messages.error("board_too_large", rotated_only_error_message(*board.size))
     if messages.errors:
         raise ValidationError(messages)
     moved = bool(board.placement["x"] or board.placement["y"])
@@ -884,7 +894,14 @@ def _generate_multi(job_dir: Path, boards: list, *, library, opts, tools, settin
     for b in designs:
         prefix = f"Deska {b.name}: " if multi else ""
         # the origin of a panel / double-sided job is the stock corner, not the board corner
-        _check_board(b, prefix, messages, skip_codes=("board_size", "origin_shifted"))
+        _check_board(b, prefix, messages, skip_codes=("board_size", "origin_shifted", "board_needs_rotation"))
+        # a board that fits the work area only rotated: fine when every copy is placed rotated by
+        # 90 / 270 (check_layout checks the placed footprint); otherwise keep the hint next to the
+        # check_layout error (board_outside_machine)
+        if _needs_rotation(b) and any(x.primary is b and x.placement["rot"] % 180 == 0 for x in boards):
+            messages.warning("board_needs_rotation",
+                             prefix + next(m["message"] for m in b.check.messages.to_list()
+                                           if m["code"] == "board_needs_rotation"))
         if double_sided:
             _check_back(b, prefix, messages)
     for b in boards:

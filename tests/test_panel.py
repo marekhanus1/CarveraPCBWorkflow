@@ -378,3 +378,50 @@ def test_auto_arrange_tight_and_overflow():
     assert res["fits"] is True
     boards = [B(s["id"], **res["placements"][s["id"]], w=s["w"], h=s["h"]) for s in mix]
     assert codes(check_layout(boards, {"w": 100, "h": 90}, spacing=2)) == []
+
+
+# ---- ER-07: a board that fits the work area only rotated by 90 degrees ------------------------
+
+def _portrait_outline(tmp_path, w=200, h=280):
+    p = tmp_path / "portrait-Edge_Cuts.gbr"
+    p.write_text("G04 Synthetic rectangle outline*\n%FSLAX46Y46*%\n%MOMM*%\n%LPD*%\n%ADD10C,0.100000*%\nD10*\n"
+                 f"X0Y0D02*\nX{w * 10**6:.0f}Y0D01*\nX{w * 10**6:.0f}Y{h * 10**6:.0f}D01*\n"
+                 f"X0Y{h * 10**6:.0f}D01*\nX0Y0D01*\nM02*\n")
+    return p
+
+
+def test_portrait_board_single_path_explains_rotation(tmp_path):
+    # the single-board flow never rotates: still an error, but it says how to place the board rotated
+    outline = _portrait_outline(tmp_path)
+    for kw in ({"outline": outline}, {"boards": [{"id": "p", "outline": str(outline)}]}):
+        with pytest.raises(ValidationError) as e:
+            generate_job(tmp_path / "j", **kw)
+        errs = [m for m in e.value.messages if m["level"] == "error"]
+        assert [m["code"] for m in errs] == ["board_too_large"]
+        assert "otočená o 90°" in errs[0]["message"] and "rot 90" in errs[0]["message"]
+        assert not any(m["code"] == "board_needs_rotation" for m in e.value.messages)
+
+
+def test_portrait_board_unrotated_in_panel_is_rejected_with_hint(tmp_path):
+    outline = _portrait_outline(tmp_path)
+    with pytest.raises(ValidationError) as e:
+        generate_job(tmp_path / "j", boards=[{"id": "p", "name": "p", "outline": str(outline)},
+                                             board("a", 210, 0)])
+    msgs = e.value.messages
+    assert "board_outside_machine" in [m["code"] for m in msgs if m["level"] == "error"]
+    assert "board_too_large" not in [m["code"] for m in msgs]
+    assert [m["code"] for m in msgs if m["code"] == "board_needs_rotation"] == ["board_needs_rotation"]
+
+
+@real
+def test_portrait_board_rotated_in_layout_generates(tmp_path):
+    # ER-07: 200 x 280 mm placed with rot 90 = 280 x 200 mm, inside 302 x 212 mm
+    outline = _portrait_outline(tmp_path)
+    res = generate_job(tmp_path / "j", boards=[{"id": "p", "name": "p", "outline": str(outline),
+                                                "placement": {"x": 5, "y": 5, "rot": 90}}])
+    d = res.to_dict()
+    assert res.layout_ok and not [m for m in d["messages"] if m["level"] == "error"]
+    assert not any(m["code"] in ("board_too_large", "board_needs_rotation") for m in d["messages"])
+    assert d["boards"][0]["bbox_on_stock"] == {"min_x": 5.0, "min_y": 5.0, "max_x": 285.0, "max_y": 205.0}
+    ext = gcode_extents(res.gcode_path)["outline.ngc"]
+    assert ext[2] <= 302 and ext[3] <= 212 and ext[2] - ext[0] > ext[3] - ext[1]
