@@ -21,6 +21,7 @@ import textwrap
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 import requests
@@ -57,6 +58,7 @@ esac
 DUMMY_MAIN = r'''
 import fcntl, os, signal, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 d = os.environ["DUMMY_DIR"]
 a = sys.argv[1:]
 port, pidf = int(a[a.index("--port") + 1]), a[a.index("--pid-file") + 1]
@@ -648,8 +650,28 @@ def test_cmdline_match_is_exact(env, tmp_path):
 
 
 def test_scripts_syntax():
-    for f in ("common.sh", "carvera-web-start.sh", "carvera-web-stop.sh", "carvera-web-restart.sh", "install.sh"):
+    for f in ("common.sh", "carvera-web-start.sh", "carvera-web-stop.sh", "carvera-web-restart.sh", "install.sh",
+              "carvera-web-gui.sh"):
         subprocess.run(["bash", "-n", str(DEPLOY / f)], check=True)
+    for f in DEPLOY.glob("*.sh"):
+        if f.name != "common.sh":
+            assert os.access(f, os.X_OK), f
+
+
+def test_desktop_files_valid():
+    files = sorted(DEPLOY.glob("*.desktop"))
+    assert {f.name for f in files} >= {"carvera-web.desktop", "carvera-hub.desktop", "carvera-hub-restart.desktop",
+                                       "carvera-hub-stop.desktop"}
+    for f in files:
+        text = f.read_text()
+        assert "Terminal=false" in text, f
+        icon = re.search(r"^Icon=.*/deploy/icons/(.+)$", text, re.M)
+        assert icon and (DEPLOY / "icons" / icon.group(1)).is_file(), f
+    v = shutil.which("desktop-file-validate")
+    if not v:
+        pytest.skip("desktop-file-validate not installed")
+    r = subprocess.run([v, *map(str, files)], capture_output=True, text=True)
+    assert r.returncode == 0 and not r.stdout.strip(), r.stdout + r.stderr
 
 
 def test_shellcheck_clean():
@@ -777,6 +799,8 @@ def inst(tmp_path):
     for f in DEPLOY.iterdir():
         if f.is_file() and f.name != "carvera-web.conf":
             shutil.copy2(f, repo / "deploy" / f.name)
+        elif f.is_dir() and f.name == "icons":
+            shutil.copytree(f, repo / "deploy" / f.name)
     for f in ("requirements.txt", "requirements-dev.txt", "tool_library.json", "carvera_web/requirements.txt"):
         (repo / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / f, repo / f)
@@ -795,6 +819,8 @@ def inst(tmp_path):
                          ' *) echo "uid=1000(tester)";; esac\n')
     _exe(bin_dir / "getent", '#!/bin/bash\necho "dialout:x:20:$STUB_GETENT"\n')
     _exe(bin_dir / "xclip", "#!/bin/bash\nexit 0\n")
+    _exe(bin_dir / "gio", '#!/bin/bash\necho "gio $*" >> "$STUB_LOG"\nexit ${STUB_GIO_RC:-0}\n')
+    _exe(bin_dir / "xdg-user-dir", '#!/bin/bash\n[ "$1" = DESKTOP ] && echo "${STUB_DESKTOP:-$HOME/Desktop}" || echo "$HOME"\n')
     _exe(bin_dir / "fake-ldconfig", "#!/bin/bash\n" + "".join(
         "printf '\\t%s (libc6,x86-64) => /usr/lib/%s\\n'\n" % (lib, lib) for lib in LIBS))
     e = {k: v for k, v in os.environ.items()
@@ -944,3 +970,334 @@ def test_install_pip_failure_keeps_conf_and_says_rerun(inst):
     assert rc == 1, out
     assert "pip install do" in out and "selhal" in out and "idempotentní" in out, out
     assert (repo / "deploy" / "carvera-web.conf").exists()
+
+
+def _sha256(path):
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_install_desktop_launchers_and_autostart(inst):
+    repo, home = inst["repo"], inst["home"]
+    inst["fake_venvs"]()
+    plocha = home / "Plocha"  # Czech xdg desktop dir
+    rc, out = inst["run"]("--desktop", "--autostart", STUB_GROUPS="tester dialout", STUB_DESKTOP=plocha)
+    assert rc == 0, out
+    apps = home / ".local" / "share" / "applications"
+    for name, action in (("carvera-hub.desktop", "open"), ("carvera-hub-restart.desktop", "restart"),
+                         ("carvera-hub-stop.desktop", "stop")):
+        for d in (plocha, apps):
+            f = d / name
+            text = f.read_text()
+            assert "Exec=%s/deploy/carvera-web-gui.sh %s\n" % (repo, action) in text, text
+            icon = re.search(r"^Icon=(.+)$", text, re.M).group(1)
+            assert icon.startswith(str(repo / "deploy" / "icons")) and os.path.isfile(icon), icon
+            assert "/home/marek" not in text and "Terminal=false" in text
+        # desktop copies are executable + trusted for Xfce (checksum of the final file)
+        assert (plocha / name).stat().st_mode & 0o777 == 0o755
+        assert "gio set -t string %s metadata::xfce-exe-checksum %s" % (plocha / name, _sha256(plocha / name)) \
+            in inst["log"](), inst["log"]()
+    auto = (home / ".config" / "autostart" / "carvera-web.desktop").read_text()
+    assert "Exec=%s/deploy/carvera-web-start.sh --autostart\n" % repo in auto
+    assert "Icon=%s/deploy/icons/carvera-hub.svg\n" % repo in auto and "/home/marek" not in auto
+    assert "ikona na ploše: %s" % (plocha / "carvera-hub.desktop") in out, out
+    calls = inst["log"]()
+    assert "carvera_web.launcher" not in calls and "carvera-web-gui.sh" not in calls and "sudo" not in calls
+    # gio failing (no session bus over SSH …) never fails the install; xdg-user-dir = $HOME -> ~/Desktop
+    rc, out = inst["run"]("--desktop", STUB_GROUPS="tester dialout", STUB_GIO_RC=1, STUB_DESKTOP=home)
+    assert rc == 0 and "gio set selhal" in out, out
+    assert (home / "Desktop" / "carvera-hub-restart.desktop").stat().st_mode & 0o777 == 0o755
+    # --check accepts none of the install-only flags
+    for flag in ("--desktop", "--move-old-controller"):
+        rc, out = inst["run"]("--check", flag)
+        assert rc == 1 and "nic neinstaluje" in out, out
+
+
+def test_install_move_old_controller_moves_never_deletes(inst):
+    home = inst["home"]
+    inst["fake_venvs"]()
+    plocha, desktop = home / "Plocha", home / "Desktop"
+    plocha.mkdir()
+    desktop.mkdir()
+    a = plocha / "carveracontroller-community-2.1.0-x86_64.appimage"
+    b = desktop / "CarveraController-2.0.0.AppImage"
+    c = desktop / "carveracontroller-community-1.0.appimage"
+    for f, body in ((a, b"A" * 100), (b, b"B" * 50), (c, b"C")):
+        f.write_bytes(body)
+        f.chmod(0o755)
+    other = plocha / "notes.txt"
+    other.write_text("keep")
+    dest = home / "Applications" / "carvera-old"
+    dest.mkdir(parents=True)
+    (dest / c.name).write_bytes(b"existing")  # collision: never overwritten, c stays on the desktop
+    apps = home / ".local" / "share" / "applications"
+    apps.mkdir(parents=True)
+    (apps / "appimagekit-carvera.desktop").write_text("[Desktop Entry]\nExec=%s\n" % a)
+    env = dict(STUB_GROUPS="tester dialout", STUB_DESKTOP=plocha)
+    # --check only reports
+    rc, out = inst["run"]("--check", **env)
+    assert "na ploše je starý Controller: %s" % a in out and str(b) in out, out
+    assert a.exists() and b.exists()
+    # plain install does not move anything
+    rc, out = inst["run"](**env)
+    assert rc == 0 and a.exists() and b.exists(), out
+    rc, out = inst["run"]("--move-old-controller", **env)
+    assert rc == 0, out
+    assert not a.exists() and (dest / a.name).read_bytes() == b"A" * 100
+    assert not b.exists() and (dest / b.name).read_bytes() == b"B" * 50
+    assert (dest / a.name).stat().st_mode & 0o111
+    assert c.read_bytes() == b"C" and (dest / c.name).read_bytes() == b"existing"
+    assert "už existuje" in out and other.read_text() == "keep"
+    assert "přesunuto: %s -> %s" % (a, dest / a.name) in out, out
+    assert "appimagekit-carvera.desktop" in out  # stale menu entry pointing to the old path
+    assert "NIKDY nespouštěj současně s hubem" in out and "Nic jsem nesmazal" in out
+    assert sorted(p.name for p in dest.iterdir()) == sorted([a.name, b.name, c.name])
+    # running AppImage is not moved
+    c.unlink()  # (test file only)
+    (dest / c.name).unlink()
+    d = plocha / "carveracontroller-community-2.2.0-x86_64.appimage"
+    d.write_bytes(b"D")
+    proc = subprocess.Popen(["bash", "-c", "exec -a %s sleep 30" % d])
+    try:
+        assert _wait(lambda: d.name in open("/proc/%d/cmdline" % proc.pid).read(), 5)
+        rc, out = inst["run"]("--move-old-controller", **env)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert rc == 0 and d.exists() and "právě běží" in out, out
+
+
+def test_install_check_reports_reconnect_method(inst):
+    inst["fake_venvs"]()
+    kivy = inst["home"] / ".kivy"
+    kivy.mkdir()
+    ini = kivy / "config.ini"
+    ini.write_text("[carvera]\naddress = \nauto_reconnect_enabled = 1\nreconnect_method = wifi\nusb_device_id = \n")
+    before = ini.read_text()
+    rc, out = inst["run"]("--check", STUB_GROUPS="tester dialout")
+    assert "reconnect_method = wifi" in out and "Preferred reconnection method = usb" in out, out
+    assert "usb_device_id je prázdné" in out
+    ini.write_text("[carvera]\nauto_reconnect_enabled = 0\nreconnect_method = usb\nusb_device_id = 1A86:7523\n")
+    rc, out = inst["run"]("--check", STUB_GROUPS="tester dialout")
+    assert "[ OK ]   reconnect_method = usb" in out and "usb_device_id = 1A86:7523" in out, out
+    assert "auto_reconnect_enabled je vypnuté" in out
+    ini.write_text(before)
+    assert ini.read_text() == before
+
+
+# ------------------------------------------------------------------------- deploy/carvera-web-gui.sh (desktop icons)
+
+DLG_STUB = r"""#!/bin/bash
+# zenity / yad stub: logs the call; question = $DLG_ANSWER (0 = force, 1 = cancel); progress reads stdin
+echo "$(basename "$0") $*" >> "$DLG_LOG"
+case "$*" in
+  *--progress*) cat > /dev/null; exit 0 ;;
+  *--question*|*"--button=Zrušit:1"*|*"-buttons Zrusit:1"*) exit "${DLG_ANSWER:-1}" ;;
+esac
+exit 0
+"""
+
+ACT_STUB = r"""#!/bin/bash
+# start/restart/stop stub: logs args, prints reasons like the real scripts, exit code from env
+echo "$(basename "$0") $*" >> "$ACT_LOG"
+if [ "${1:-}" = --force ]; then exit "${RC_FORCE:-0}"; fi
+echo "carvera-web: ODMÍTNUTO: test" >&2
+echo "  - důvod z testu"
+exit "${RC:-0}"
+"""
+
+
+@pytest.fixture
+def gui(tmp_path):
+    bin_dir = tmp_path / "gbin"
+    for n in ("zenity", "yad", "xmessage"):
+        _exe(bin_dir / n, DLG_STUB)
+    _exe(bin_dir / "notify-send", '#!/bin/bash\necho "notify-send $*" >> "$DLG_LOG"\n')
+    _exe(bin_dir / "browser", '#!/bin/bash\necho "$*" >> "$BROWSER_LOG"\n')
+    _exe(bin_dir / "systemctl", "#!/bin/bash\nexit 1\n")
+    for n in ("act-start", "act-restart", "act-stop"):
+        _exe(bin_dir / n, ACT_STUB)
+    logs = tmp_path / "glogs"
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("CARVERA_", "DLG_", "RC"))}
+    e.update(PATH="%s:%s" % (bin_dir, os.environ["PATH"]), LC_ALL="C.UTF-8", DISPLAY=":99", TMPDIR=str(tmp_path),
+             CARVERA_WEB_CONF="/nonexistent", CARVERA_WEB_LOG_DIR=str(logs), CARVERA_WEB_PORT=str(free_port()),
+             CARVERA_WEB_PID_FILE=str(tmp_path / "grun" / "launcher.pid"), CARVERA_GUI_DIALOG="zenity",
+             CARVERA_GUI_START=str(bin_dir / "act-start"), CARVERA_GUI_RESTART=str(bin_dir / "act-restart"),
+             CARVERA_GUI_STOP=str(bin_dir / "act-stop"), CARVERA_GUI_BROWSER=str(bin_dir / "browser"),
+             DLG_LOG=str(tmp_path / "dlg.log"), ACT_LOG=str(tmp_path / "act.log"),
+             BROWSER_LOG=str(tmp_path / "browser.log"), **NO_SD)
+
+    def run(action, **extra):
+        for f in ("dlg.log", "act.log", "browser.log"):
+            (tmp_path / f).unlink(missing_ok=True)
+        env2 = dict(e)
+        env2.update({k: str(v) for k, v in extra.items()})
+        r = subprocess.run(["bash", str(DEPLOY / "carvera-web-gui.sh"), action], capture_output=True, text=True,
+                           env=env2, timeout=60)
+        read = lambda f: (tmp_path / f).read_text() if (tmp_path / f).exists() else ""  # noqa: E731
+        return r.returncode, read("dlg.log"), read("act.log"), r.stdout + r.stderr
+
+    return {"run": run, "env": e, "logs": logs, "tmp": tmp_path}
+
+
+@pytest.mark.parametrize("dialog", ["zenity", "yad"])
+def test_gui_restart_decisions(gui, dialog):
+    run = gui["run"]
+    # 0 -> info, no force
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=dialog, RC=0, DLG_ANSWER=0)
+    assert rc == 0 and act == "act-restart \n", (act, out)
+    assert "byl restartován" in dlg and "--progress" in dlg, dlg
+    # 2 (machine works) -> error with reasons, NEVER a question / --force (even if the user would click it)
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=dialog, RC=2, DLG_ANSWER=0)
+    assert rc == 2 and act == "act-restart \n", act
+    assert "ODMÍTNUT" in dlg and "důvod z testu" in dlg and "Vynutit restart" not in dlg and "--question" not in dlg, dlg
+    assert "--button=Zrušit:1" not in dlg
+    # 3 (cannot verify / frozen) + Cancel -> no force
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=dialog, RC=3, DLG_ANSWER=1)
+    assert rc == 3 and act == "act-restart \n", act
+    assert "ZAMRZL" in dlg and "Vynutit restart" in dlg, dlg
+    if dialog == "zenity":
+        assert "--question" in dlg and "--default-cancel" in dlg and "--cancel-label=Zrušit" in dlg, dlg
+    else:
+        assert dlg.index("--button=Zrušit:1") < dlg.index("--button=Vynutit restart:0"), dlg
+    # 3 + Esc / window closed (yad 252, zenity 5 …) -> no force
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=dialog, RC=3, DLG_ANSWER=252)
+    assert rc == 3 and "--force" not in act, act
+    # 3 + explicit "Vynutit restart" -> second run with --force
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=dialog, RC=3, DLG_ANSWER=0, RC_FORCE=0)
+    assert rc == 0 and act == "act-restart \nact-restart --force\n", act
+    assert "byl restartován" in dlg
+    # forced run fails too -> error dialog
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=dialog, RC=3, DLG_ANSWER=0, RC_FORCE=4)
+    assert rc == 4 and "nepodařil ani vynuceně (kód 4)" in dlg, dlg
+    # other errors -> error with the output tail, no force
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=dialog, RC=1, DLG_ANSWER=0)
+    assert rc == 1 and act == "act-restart \n" and "nepodařil (kód 1)" in dlg and "gui.log" in dlg, dlg
+    log = (gui["logs"] / "gui.log").read_text()
+    assert "uživatel potvrdil vynucení v okně" in log and "--force NEpoužit" in log and "exit 3" in log
+
+
+def test_gui_stop_and_dialogs_without_question(gui):
+    run = gui["run"]
+    rc, dlg, act, out = run("stop", RC=3, DLG_ANSWER=0)
+    assert rc == 0 and act == "act-stop \nact-stop --force\n" and "Vynutit zastavení" in dlg, (act, dlg)
+    rc, dlg, act, out = run("stop", RC=2, DLG_ANSWER=0)
+    assert rc == 2 and "--force" not in act
+    rc, dlg, act, out = run("stop", RC=0)
+    assert rc == 0 and "je zastavený" in dlg
+    # notify-send / no dialog program cannot ask -> never --force
+    for d in ("notify", "none"):
+        rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG=d, RC=3, DLG_ANSWER=0)
+        assert rc == 3 and act == "act-restart \n", (d, act)
+    assert "notify-send" in run("restart", CARVERA_GUI_DIALOG="notify", RC=3)[1]
+    # xmessage asks with ASCII button names, default Zrusit
+    rc, dlg, act, out = run("restart", CARVERA_GUI_DIALOG="xmessage", RC=3, DLG_ANSWER=1)
+    assert rc == 3 and "-default Zrusit" in dlg and "--force" not in act, dlg
+    rc, dlg, act, out = run("stop", CARVERA_GUI_DIALOG="xmessage", RC=3, DLG_ANSWER=0)
+    assert rc == 0 and "-buttons Zrusit:1,Vynutit zastaveni:0" in dlg and act.endswith("act-stop --force\n"), dlg
+
+
+def test_gui_open_starts_when_not_running_and_opens_browser(gui):
+    run, tmp = gui["run"], gui["tmp"]
+    rc, dlg, act, out = run("open", RC=0, CARVERA_WEB_OPEN_URL="http://dilna.example:8765/")
+    assert rc == 0 and act == "act-start \n", (act, out)
+    assert _wait(lambda: (tmp / "browser.log").exists(), 5)
+    assert (tmp / "browser.log").read_text() == "http://dilna.example:8765/\n"
+    rc, dlg, act, out = run("open", RC=1)
+    assert rc == 1 and "nepodařilo spustit" in dlg, dlg
+    time.sleep(0.3)
+    assert not (tmp / "browser.log").exists()
+
+
+def test_gui_open_when_running(gui, dummies):
+    d = dummies("exit")
+    run, tmp = gui["run"], gui["tmp"]
+    extra = dict(CARVERA_WEB_PORT=d.port, CARVERA_WEB_PID_FILE=d.pid_file)
+    rc, dlg, act, out = run("open", **extra)
+    assert rc == 0 and act == "", (act, out)
+    assert _wait(lambda: (tmp / "browser.log").exists(), 5)
+    assert (tmp / "browser.log").read_text() == "http://localhost:%d\n" % d.port
+    # running, but the web does not answer (frozen Controller) -> hint to the restart icon, nothing started
+    d.set_state("")
+    (d.dir / "state.json").unlink()
+    rc, dlg, act, out = run("open", **extra)
+    assert rc == 3 and act == "" and "restartovat" in dlg and "zamrzl" in dlg, (dlg, out)
+
+
+def test_gui_single_action_at_a_time(gui):
+    lock = Path(gui["env"]["CARVERA_WEB_PID_FILE"]).parent / "gui.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(["flock", str(lock), "sleep", "30"])
+    try:
+        assert _wait(lambda: subprocess.run(["flock", "-n", str(lock), "true"]).returncode != 0, 5)
+        rc, dlg, act, out = gui["run"]("restart", RC=0)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert rc == 1 and act == "" and "ještě probíhá" in dlg, dlg
+
+
+def test_gui_children_do_not_inherit_the_lock(gui):
+    """The started launcher must not keep gui.lock (fd 8) open: the next click would be refused forever."""
+    probe = gui["tmp"] / "gbin" / "act-fds"
+    _exe(probe, '#!/bin/bash\nls -l /proc/$$/fd > "$ACT_LOG"\n')
+    rc, dlg, act, out = gui["run"]("restart", CARVERA_GUI_RESTART=probe)
+    assert rc == 0 and "gui.lock" not in act, act
+
+
+# ------------------------------------------------------------------------- start.sh --autostart
+
+def test_autostart_waits_for_display_and_logs(env, tmp_path):
+    x11 = tmp_path / "x11"
+    x11.mkdir()
+    _exe(tmp_path / "bin" / "notify-send", '#!/bin/bash\necho "notify-send $*" >> "$STUB_LOG"\n')
+    _exe(tmp_path / "bin" / "xset", "#!/bin/bash\nexit 1\n")
+    log = tmp_path / "slogs" / "autostart.log"
+    e = dict(env, CARVERA_WEB_X11_DIR=str(x11), CARVERA_WEB_AUTOSTART_DELAY="0", CARVERA_WEB_DISPLAY_WAIT="1",
+             DISPLAY=":57", **NO_SD)
+    pf = tmp_path / "a.pid"
+    rc, out = _run("carvera-web-start.sh", e, "--autostart", "--pid-file", pf, "--port", free_port(), "--dry-run")
+    assert rc == 1 and out == "", out  # everything goes to the log (no terminal at login)
+    text = log.read_text()
+    assert "autostart" in text and "není ani po 1 s připravený" in text, text
+    assert "Carvera HUB se nespustil" in _stub_calls(env)
+    # the X socket appears while waiting -> starts
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        def later():
+            time.sleep(1.2)
+            sock.bind(str(x11 / "X57"))
+        t = threading.Thread(target=later)
+        t.start()
+        rc, out = _run("carvera-web-start.sh", e, "--autostart", "--pid-file", pf, "--port", free_port(), "--dry-run",
+                       CARVERA_WEB_DISPLAY_WAIT="10")
+        t.join()
+    finally:
+        sock.close()
+    text = log.read_text()
+    assert rc == 0, text
+    assert "je připravený po" in text and "[dry-run] spustil bych" in text, text
+
+
+def test_concurrent_starts_run_one_launcher(env, tmp_path):
+    """Autostart + a click on the icon at the same time: one launcher, both report success,
+    and the launcher does not inherit the start lock."""
+    port, pf = free_port(), tmp_path / "run" / "c.pid"
+    args = ["bash", str(DEPLOY / "carvera-web-start.sh"), "--port", str(port), "--pid-file", str(pf)]
+    procs = [subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+             for _ in range(2)]
+    outs = [p.communicate(timeout=90)[0] for p in procs]
+    pid = None
+    try:
+        assert [p.returncode for p in procs] == [0, 0], outs
+        assert sum("spouštím launcher" in o for o in outs) == 1, outs
+        assert sum("už běží" in o for o in outs) == 1, outs
+        pid = int(pf.read_text().strip())
+        fds = " ".join(os.readlink("/proc/%d/fd/%s" % (pid, f)) for f in os.listdir("/proc/%d/fd" % pid))
+        assert "startlock" not in fds, fds
+    finally:
+        if pid is None and pf.exists() and pf.read_text().strip().isdigit():
+            pid = int(pf.read_text().strip())
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+            _wait(lambda: not _alive(pid), 10)

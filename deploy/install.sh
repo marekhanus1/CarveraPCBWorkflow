@@ -4,8 +4,11 @@
 #
 #   deploy/install.sh --check       jen kontrola: vypíše, co chybí; nic nemění (exit 1 = chybí něco povinného)
 #   deploy/install.sh               instalace: venvy + pip balíčky (přesné verze), deploy/carvera-web.conf
-#   deploy/install.sh --autostart   navíc XDG autostart (~/.config/autostart/carvera-web.desktop)
+#   deploy/install.sh --autostart   navíc XDG autostart (~/.config/autostart/carvera-web.desktop) – doporučeno
 #   deploy/install.sh --systemd     navíc systemd --user jednotka (jen když je systemd init; bez spuštění)
+#   --desktop                       ikony Carvera HUB / – restartovat / – zastavit na plochu a do menu
+#   --move-old-controller           přesune AppImage starého Controlleru z plochy do ~/Applications/carvera-old
+#                                   (nic nemaže; starý Controller nikdy nespouštěj současně s hubem)
 #   --no-gui                        bez .venv pro desktopové PyQt GUI (main.py)
 #
 # Skript NIKDY nespouští launcher ani Controller, nesahá na /dev/ttyUSB* (jen zjistí, zda existuje / kdo ho
@@ -20,6 +23,9 @@ GUI_VENV="$REPO_ROOT/.venv"
 CONF="$REPO_ROOT/deploy/carvera-web.conf"
 CONF_EXAMPLE="$REPO_ROOT/deploy/carvera-web.conf.example"
 DESKTOP_TEMPLATE="$REPO_ROOT/deploy/carvera-web.desktop"
+LAUNCHERS=(carvera-hub.desktop carvera-hub-restart.desktop carvera-hub-stop.desktop)
+APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+OLD_CONTROLLER_DIR="$HOME/Applications/carvera-old"
 UNIT_TEMPLATE="$REPO_ROOT/deploy/carvera-web.service"
 UNIT_NAME="carvera-web.service"
 SYSTEMD_RUNDIR="${CARVERA_WEB_SYSTEMD_RUNDIR:-/run/systemd/system}"
@@ -32,10 +38,12 @@ SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 MODE=install
 WANT_AUTOSTART=0
 WANT_SYSTEMD=0
+WANT_DESKTOP=0
+WANT_MOVE_OLD=0
 WITH_GUI=1
 
 usage() {
-    sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -43,6 +51,8 @@ while [[ $# -gt 0 ]]; do
         --check) MODE=check ;;
         --autostart) WANT_AUTOSTART=1 ;;
         --systemd) WANT_SYSTEMD=1 ;;
+        --desktop) WANT_DESKTOP=1 ;;
+        --move-old-controller) WANT_MOVE_OLD=1 ;;
         --no-gui) WITH_GUI=0 ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'install.sh: neznámá volba: %s\n' "$1" >&2; usage >&2; exit 1 ;;
@@ -54,8 +64,8 @@ if [[ "$WANT_AUTOSTART" == 1 && "$WANT_SYSTEMD" == 1 ]]; then
     echo "install.sh: --autostart a --systemd najednou ne – použij jen jednu variantu automatického startu." >&2
     exit 1
 fi
-if [[ "$MODE" == check && ( "$WANT_AUTOSTART" == 1 || "$WANT_SYSTEMD" == 1 ) ]]; then
-    echo "install.sh: --check nic neinstaluje; --autostart / --systemd použij bez --check." >&2
+if [[ "$MODE" == check && "$WANT_AUTOSTART$WANT_SYSTEMD$WANT_DESKTOP$WANT_MOVE_OLD" != 0000 ]]; then
+    echo "install.sh: --check nic neinstaluje; --autostart / --systemd / --desktop / --move-old-controller použij bez --check." >&2
     exit 1
 fi
 if [[ "$(id -u)" == 0 ]]; then
@@ -312,6 +322,43 @@ check_autostart() {
         else warn "$f existuje, ale systemd tu neběží – jednotka se nepoužije (použij --autostart)"
         fi
     fi
+    local n dd
+    dd="$(desktop_dir)"
+    for n in "${LAUNCHERS[@]}"; do
+        f="$dd/$n"
+        if [[ ! -e "$f" ]]; then info "ikona $n na ploše ($dd) chybí (deploy/install.sh --desktop)"
+        elif grep -qF "Exec=$REPO_ROOT/deploy/carvera-web-gui.sh" "$f"; then ok "ikona na ploše: $f"
+        else warn "$f nespouští $REPO_ROOT/deploy/carvera-web-gui.sh – přegeneruj: deploy/install.sh --desktop"
+        fi
+    done
+    while IFS= read -r f; do
+        info "na ploše je starý Controller: $f (přesune deploy/install.sh --move-old-controller)"
+    done < <(old_controller_files)
+}
+
+# Desktop directory of the user (xdg-user-dir DESKTOP, e.g. ~/Plocha), fallback ~/Desktop.
+desktop_dir() {
+    local d=""
+    if command -v xdg-user-dir >/dev/null 2>&1; then d="$(xdg-user-dir DESKTOP 2>/dev/null || true)"; fi
+    d="${d%/}"
+    if [[ -z "$d" || "$d" == "${HOME%/}" ]]; then d="$HOME/Desktop"; fi
+    printf '%s' "$d"
+}
+
+# AppImages of the old Carvera Controller on the desktop (xdg desktop dir and ~/Desktop), one per line.
+old_controller_files() {
+    local d f seen=" "
+    shopt -s nullglob nocaseglob
+    for d in "$(desktop_dir)" "$HOME/Desktop"; do
+        [[ -d "$d" ]] || continue
+        for f in "$d"/carvera*controller*.appimage; do
+            [[ -f "$f" && ! -L "$f" ]] || continue
+            [[ "$seen" == *" $(readlink -f "$f") "* ]] && continue
+            seen+="$(readlink -f "$f") "
+            printf '%s\n' "$f"
+        done
+    done
+    shopt -u nullglob nocaseglob
 }
 
 check_kivy_config() {
@@ -324,7 +371,23 @@ check_kivy_config() {
         info "$d/config.ini existuje – sdílí ho starý i nový Controller; zálohuj: cp -a $d $d.zaloha-\$(date +%F)"
         local ar
         ar="$(sed -n 's/^auto_reconnect_enabled *= *//p' "$d/config.ini" | head -n 1)"
-        info "auto_reconnect_enabled = ${ar:-(není, výchozí 1)} – Controller se po startu sám připojí k poslednímu stroji"
+        info "auto_reconnect_enabled = ${ar:-(není, výchozí 1)} – Controller se po startu sám připojí ke stroji"
+        if [[ "${ar,,}" =~ ^(0|false|no|off)$ ]]; then
+            warn "auto_reconnect_enabled je vypnuté – po autostartu / restartu se Controller ke stroji sám nepřipojí"
+            warn "  (Controller: Nastavení → Controller → Auto-Reconnection = zapnuto)"
+        fi
+        local rm ud
+        rm="$(sed -n 's/^reconnect_method *= *//p' "$d/config.ini" | head -n 1)"
+        ud="$(sed -n 's/^usb_device_id *= *//p' "$d/config.ini" | head -n 1)"
+        if [[ "${rm,,}" == usb ]]; then
+            ok "reconnect_method = usb (po startu se Controller připojí přes USB)"
+        else
+            warn "reconnect_method = ${rm:-(není, výchozí wifi)} – po autostartu / restartu se Controller přes USB sám NEpřipojí."
+            warn "  V Controlleru: Nastavení (ozubené kolo) → Controller → Preferred reconnection method = usb"
+        fi
+        if [[ -n "$ud" ]]; then ok "usb_device_id = $ud (zapamatovaný USB převodník stroje)"
+        else info "usb_device_id je prázdné – připoj se v Controlleru jednou ručně přes USB, Controller si ho zapamatuje"
+        fi
     else
         info "$d/config.ini zatím neexistuje (vytvoří ho Controller při prvním startu)"
     fi
@@ -440,7 +503,8 @@ install_autostart() {
     tmp="$(mktemp "$AUTOSTART_DIR/.carvera-web.desktop.XXXXXX")"
     {
         echo "# Vygenerováno deploy/install.sh --autostart z $DESKTOP_TEMPLATE"
-        sed -e "s|^Exec=.*|Exec=$REPO_ROOT/deploy/carvera-web-start.sh --autostart|" "$DESKTOP_TEMPLATE"
+        sed -e "s|^Exec=.*|Exec=$REPO_ROOT/deploy/carvera-web-start.sh --autostart|" \
+            -e "s|^Icon=.*/deploy/icons/|Icon=$REPO_ROOT/deploy/icons/|" "$DESKTOP_TEMPLATE"
     } > "$tmp"
     [[ -L "$dst" ]] && rm -f "$dst"
     mv -f "$tmp" "$dst"
@@ -450,6 +514,100 @@ install_autostart() {
         echo "  POZOR: je povolená i systemd jednotka $UNIT_NAME – použij jen jednu variantu:" >&2
         echo "         systemctl --user disable $UNIT_NAME" >&2
     fi
+}
+
+# Mark a desktop launcher as trusted (best effort, never fails the install): executable bit (Xfce 4.18+,
+# GNOME) + gio metadata (Xfce: metadata::xfce-exe-checksum = sha256 of the file; GNOME: metadata::trusted).
+trust_launcher() {
+    local f="$1" sum bus
+    chmod 755 "$f"
+    if ! command -v gio >/dev/null 2>&1; then
+        echo "  (gio chybí – Xfce se při prvním spuštění zeptá: zvol \"Označit jako spustitelné\")"
+        return 0
+    fi
+    sum="$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)" || return 0
+    bus="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ -z "$bus" && -S "/run/user/$(id -u)/bus" ]]; then bus="unix:path=/run/user/$(id -u)/bus"; fi
+    if [[ -n "$sum" ]] && DBUS_SESSION_BUS_ADDRESS="$bus" timeout 10 gio set -t string "$f" \
+            metadata::xfce-exe-checksum "$sum" >/dev/null 2>&1; then
+        DBUS_SESSION_BUS_ADDRESS="$bus" timeout 10 gio set -t string "$f" metadata::trusted true >/dev/null 2>&1 || true
+        echo "  důvěryhodná: $f"
+    else
+        echo "  (gio set selhal – Xfce se při prvním spuštění $f zeptá: zvol \"Označit jako spustitelné\")"
+    fi
+    return 0
+}
+
+install_desktop() {
+    head_ "Ikony na ploše a v menu"
+    if ! safe_path "$REPO_ROOT"; then
+        echo "install.sh: cesta k repozitáři '$REPO_ROOT' obsahuje mezery / zvláštní znaky – přesuň repozitář." >&2
+        return 1
+    fi
+    local dd n dir dst tmp
+    dd="$(desktop_dir)"
+    mkdir -p "$dd" "$APPS_DIR"
+    for n in "${LAUNCHERS[@]}"; do
+        for dir in "$dd" "$APPS_DIR"; do
+            dst="$dir/$n"
+            tmp="$(mktemp "$dir/.$n.XXXXXX")"
+            {
+                echo "# Vygenerováno deploy/install.sh --desktop z $REPO_ROOT/deploy/$n"
+                sed -e "s|^Exec=[^ ]*/deploy/|Exec=$REPO_ROOT/deploy/|" \
+                    -e "s|^Icon=.*/deploy/icons/|Icon=$REPO_ROOT/deploy/icons/|" "$REPO_ROOT/deploy/$n"
+            } > "$tmp"
+            [[ -L "$dst" ]] && rm -f "$dst"
+            mv -f "$tmp" "$dst"
+            chmod 644 "$dst"
+            if [[ "$dir" == "$dd" ]]; then trust_launcher "$dst"; else echo "  menu: $dst"; fi
+        done
+    done
+    echo "  plocha: $dd (Carvera HUB, Carvera HUB – restartovat, Carvera HUB – zastavit)"
+}
+
+# Is there a process (other than this script) whose command line contains $1?
+_process_mentions() {
+    local p cmd
+    while read -r p cmd; do
+        [[ "$p" == "$$" ]] && continue
+        [[ "$cmd" == *"$1"* ]] && return 0
+    done < <(ps -eo pid=,args= 2>/dev/null || true)
+    return 1
+}
+
+move_old_controller() {
+    head_ "Starý Carvera Controller z plochy"
+    local f name dst moved=0 refs
+    while IFS= read -r f; do
+        name="$(basename "$f")"
+        dst="$OLD_CONTROLLER_DIR/$name"
+        if _process_mentions "$name"; then
+            echo "  POZOR: $name právě běží – nepřesouvám ho. Zavři ho a spusť install.sh znovu." >&2
+            continue
+        fi
+        if [[ -e "$dst" ]]; then
+            echo "  POZOR: $dst už existuje – $f nechávám na místě (nic nepřepisuji)." >&2
+            continue
+        fi
+        mkdir -p "$OLD_CONTROLLER_DIR"
+        mv -n -- "$f" "$dst"
+        if [[ -e "$dst" && ! -e "$f" ]]; then
+            echo "  přesunuto: $f -> $dst"
+            moved=1
+            refs="$(grep -lsF -- "$f" "$AUTOSTART_DIR"/*.desktop "$APPS_DIR"/*.desktop "$(desktop_dir)"/*.desktop \
+                "$HOME/Desktop"/*.desktop 2>/dev/null | sort -u || true)"
+            [[ -z "$refs" ]] || echo "  POZOR: na původní cestu $f odkazuje: ${refs//$'\n'/, } – uprav cestu nebo ho skryj." >&2
+        else
+            echo "  POZOR: přesun $f se nepovedl – nechávám ho na místě." >&2
+        fi
+    done < <(old_controller_files)
+    if [[ "$moved" == 0 ]]; then
+        echo "  na ploše žádný starý Controller (carvera*controller*.AppImage) k přesunu není"
+        return 0
+    fi
+    echo "  Nic jsem nesmazal. Nouzově (jen když hub NEběží – USB port smí mít jen jeden program):"
+    echo "    ikona \"Carvera HUB – zastavit\" (nebo deploy/carvera-web-stop.sh), pak spusť $OLD_CONTROLLER_DIR/<AppImage>."
+    echo "  Starý Controller NIKDY nespouštěj současně s hubem. Zpět na plochu: mv $OLD_CONTROLLER_DIR/*.appimage $(desktop_dir)/"
 }
 
 install_systemd() {
@@ -520,6 +678,8 @@ do_install() {
     fi
     if [[ "$WANT_AUTOSTART" == 1 ]]; then install_autostart; fi
     if [[ "$WANT_SYSTEMD" == 1 ]]; then install_systemd; fi
+    if [[ "$WANT_DESKTOP" == 1 ]]; then install_desktop; fi
+    if [[ "$WANT_MOVE_OLD" == 1 ]]; then move_old_controller; fi
 }
 
 # ------------------------------------------------------------------------------------------ main
@@ -541,5 +701,6 @@ run_checks
 summary
 echo
 echo "Hub ani Controller jsem NESPUSTIL. První spuštění (připojí se ke Carveře!): deploy/carvera-web-start.sh"
+echo "(nebo ikona \"Carvera HUB\" na ploše po deploy/install.sh --desktop)"
 echo "– postup a co čekat viz deploy/INSTALL.md, krok 7."
 [[ "$MISSING" -eq 0 ]] || exit 1

@@ -10,7 +10,9 @@
 #   CARVERA_WEB_PYTHON (carvera_web/.venv/bin/python), CARVERA_WEB_UNIT (carvera-web.service),
 #   CARVERA_WEB_TERM_TIMEOUT (15), CARVERA_WEB_ALLOW_FAKE (tests only),
 #   CARVERA_WEB_SYSTEMD_RUNDIR (/run/systemd/system; tests: simulate a host without systemd),
-#   CARVERA_WEB_X11_DIR (/tmp/.X11-unix; X sockets for the display fallback without systemd)
+#   CARVERA_WEB_X11_DIR (/tmp/.X11-unix; X sockets for the display fallback without systemd),
+#   CARVERA_WEB_AUTOSTART_DELAY (3) / CARVERA_WEB_DISPLAY_WAIT (60): start --autostart only (seconds),
+#   CARVERA_WEB_OPEN_URL (http://localhost:<port>): what carvera-web-gui.sh open shows in the browser
 # --port / --pid-file on the command line imply --no-systemd.
 # Hosts where PID 1 is not systemd (e.g. MX Linux with sysvinit): the systemd --user unit is never
 # used, everything works with the PID file (XDG autostart / manual start) - automatically.
@@ -52,6 +54,7 @@ TERM_TIMEOUT="${CARVERA_WEB_TERM_TIMEOUT:-15}"
 START_TIMEOUT=60
 EXTRA_ARGS=()
 CHILD_PID=""
+AUTOSTART=0
 
 say() { printf 'carvera-web: %s\n' "$*"; }
 err() { printf 'carvera-web: %s\n' "$*" >&2; }
@@ -91,7 +94,7 @@ parse_args() {
             --no-systemd) USE_SYSTEMD=no; shift ;;
             --timeout) _need_value "$@"; STOP_TIMEOUT="$2"; shift 2 ;;
             --timeout=*) STOP_TIMEOUT="${1#*=}"; shift ;;
-            --autostart) shift ;;  # marker used by the .desktop entry (logs only)
+            --autostart) AUTOSTART=1; shift ;;  # XDG autostart entry: log file, wait for the display
             -h|--help) usage; exit 0 ;;
             --) shift; EXTRA_ARGS=("$@"); break ;;
             *) err "neznámá volba: $1"; usage >&2; exit 1 ;;
@@ -391,10 +394,26 @@ refuse_unmanaged_port() {
     exit 1
 }
 
+# Serialise concurrent starts (autostart + a click on the desktop icon, two clicks …): the second one
+# waits until the first one finished, then sees the running launcher. fd 9 is closed for the launcher.
+_start_lock() {
+    [[ "$DRY_RUN" == 1 ]] && return 0
+    mkdir -p "$(dirname "$PID_FILE")" || return 1
+    exec 9>>"$PID_FILE.startlock" || return 1
+    flock -w $((START_TIMEOUT + STOP_TIMEOUT + TERM_TIMEOUT)) 9 && return 0
+    err "jiný start / restart pořád běží (zámek $PID_FILE.startlock) – zkus to za chvíli znovu."
+    return 1
+}
+
 do_start() {
     local pid out
     if pid="$(running_pid)"; then
         say "už běží (PID $pid) – nespouštím druhou instanci."
+        return 0
+    fi
+    _start_lock || return 1
+    if pid="$(running_pid)"; then
+        say "už běží (PID $pid, spustil ho souběžný start) – nespouštím druhou instanci."
         return 0
     fi
     if systemd_enabled || systemd_active; then
@@ -425,7 +444,7 @@ do_start() {
     (
         cd "$REPO_ROOT" || exit 1
         exec setsid nohup "$PY" -m carvera_web.launcher --port "$PORT" --pid-file "$PID_FILE" "${EXTRA_ARGS[@]}" \
-            >> "$out" 2>&1 < /dev/null
+            >> "$out" 2>&1 < /dev/null 9>&-
     ) &
     CHILD_PID=$!  # setsid/nohup exec in place: this is the launcher's PID
     disown 2>/dev/null || true
@@ -461,4 +480,55 @@ wait_up() {
     err "launcher se nespustil."
     [[ -n "$out" && -f "$out" ]] && { err "konec $out:"; tail -n 30 "$out" >&2; }
     return 1
+}
+
+# ---------------------------------------------------------------------------------- XDG autostart
+# carvera-web-start.sh --autostart runs at login (Xfce/GNOME autostart), without a terminal and maybe
+# before the X server accepts clients: everything goes to $LOG_DIR/autostart.log, it waits
+# CARVERA_WEB_AUTOSTART_DELAY s and then up to CARVERA_WEB_DISPLAY_WAIT s for the display.
+
+# Is the display usable? Local X (:N) = its socket in X11_DIR exists (or `xset q` answers);
+# Wayland = the socket in XDG_RUNTIME_DIR exists; anything else (remote DISPLAY) is trusted.
+_display_ready() {
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        if [[ "$WAYLAND_DISPLAY" == /* ]]; then [[ -S "$WAYLAND_DISPLAY" ]] && return 0
+        elif [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then return 0
+        fi
+    fi
+    local d="${DISPLAY:-}"
+    [[ -n "$d" ]] || return 1
+    if [[ "$d" =~ ^(unix)?:([0-9]+)(\.[0-9]+)?$ ]]; then
+        [[ -S "$X11_DIR/X${BASH_REMATCH[2]}" ]] && return 0
+        command -v xset >/dev/null 2>&1 && timeout 3 xset q >/dev/null 2>&1 && return 0
+        return 1
+    fi
+    return 0
+}
+
+autostart_prepare() {
+    local delay="${CARVERA_WEB_AUTOSTART_DELAY:-3}" wait="${CARVERA_WEB_DISPLAY_WAIT:-60}" i
+    _int_in "$delay" 0 600 || delay=3
+    _int_in "$wait" 0 3600 || wait=60
+    if mkdir -p "$LOG_DIR" 2>/dev/null; then
+        exec >> "$LOG_DIR/autostart.log" 2>&1
+    fi
+    printf '\n===== %s autostart (%s, DISPLAY=%s) =====\n' "$(date '+%F %T')" "$0" "${DISPLAY:-}"
+    (( 10#$delay > 0 )) && sleep "$((10#$delay))"
+    for ((i = 0; i <= 10#$wait; i++)); do
+        if [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then ensure_display >/dev/null 2>&1 || true; fi
+        if _display_ready; then
+            (( i > 0 )) && say "displej ${DISPLAY:-${WAYLAND_DISPLAY:-}} je připravený po ${i} s."
+            return 0
+        fi
+        (( i < 10#$wait )) && sleep 1
+    done
+    err "grafický displej (DISPLAY=${DISPLAY:-}) není ani po ${wait} s připravený – hub nespouštím."
+    return 1
+}
+
+# Best-effort desktop notification after a failed autostart (no terminal is there to show errors).
+autostart_failed() {
+    command -v notify-send >/dev/null 2>&1 || return 0
+    timeout 5 notify-send -u critical -i dialog-error "Carvera HUB se nespustil" \
+        "Podrobnosti: $LOG_DIR/autostart.log. Zkus ikonu \"Carvera HUB\" na ploše." >/dev/null 2>&1 || true
 }

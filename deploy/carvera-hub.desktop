@@ -1,0 +1,14 @@
+[Desktop Entry]
+# Ikona „Carvera HUB“ (plocha + menu): spustí hub, pokud neběží, a otevře web v prohlížeči.
+# Instalace: deploy/install.sh --desktop (přepíše cesty v Exec= / Icon= na skutečné umístění repozitáře).
+Type=Application
+Version=1.0
+Name=Carvera HUB
+GenericName=Carvera Controller + webový hub
+Comment=Spustí Carvera Controller Community s webovým hubem (pokud neběží) a otevře web v prohlížeči
+Exec=/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/carvera-web-gui.sh open
+Icon=/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/icons/carvera-hub.svg
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=Carvera;CNC;Makera;Controller;PCB;

@@ -9,11 +9,14 @@ uživatele – ne jako systémová služba.
 | `carvera-web-start.sh` | spustí launcher, pokud neběží (jedna instance: PID soubor + `flock`) |
 | `carvera-web-stop.sh` | bezpečně zastaví (odmítne, pokud stroj pracuje) |
 | `carvera-web-restart.sh` | bezpečný restart (kontrola → stop → start) |
+| `carvera-web-gui.sh` | `open` / `restart` / `stop` pro ikony na ploše: okna místo terminálu (zenity / yad / notify-send / xmessage), log `carvera_web/logs/gui.log` |
 | `common.sh` | sdílený kód skriptů |
-| `carvera-web.desktop` | varianta A: XDG autostart (GNOME po přihlášení) |
+| `carvera-web.desktop` | varianta A: XDG autostart (Xfce / GNOME / KDE po přihlášení) – **doporučeno pro MX Linux (Xfce)** |
+| `carvera-hub.desktop`, `carvera-hub-restart.desktop`, `carvera-hub-stop.desktop` | ikony „Carvera HUB“, „– restartovat“, „– zastavit“ (plocha + menu, `install.sh --desktop`) |
+| `icons/*.svg` | ikony k nim |
 | `carvera-web.service` | varianta B: systemd `--user` jednotka (restart po pádu, journald) |
 | `carvera-web.conf.example` | vzor lokální konfigurace (port, host); kopie `carvera-web.conf` je v `.gitignore` |
-| `install.sh` | instalace / kontrola prostředí (`--check`, `python3-dev`, venvy, conf, `--autostart`, `--systemd`) – nic nespouští, idempotentní |
+| `install.sh` | instalace / kontrola prostředí (`--check`, `python3-dev`, venvy, conf, `--autostart`, `--systemd`, `--desktop`, `--move-old-controller`) – nic nespouští, idempotentní |
 | `INSTALL.md` | **návod pro notebook u Carvery (MX Linux / Debian 13, i bez systemd)** |
 | `constraints-web.txt`, `constraints-gui.txt` | přesné verze pip balíčků ověřené na vývojovém notebooku |
 
@@ -29,18 +32,49 @@ a start/stop/restart jdou přes PID soubor (`setsid nohup`, SIGINT → SIGTERM) 
 jen varianta A (XDG autostart, `deploy/install.sh --autostart`); `install.sh --systemd` na takovém
 systému odmítne.
 
-## Doporučení pro tento notebook
+## Notebook u Carvery (MX Linux 25.1, Xfce, lightdm)
+
+**Varianta A – XDG autostart + ikony na ploše** (`deploy/install.sh --autostart --desktop
+--move-old-controller`, podrobně [`INSTALL.md`](INSTALL.md) krok 9). Důvod: Xfce standardně neaktivuje
+`graphical-session.target`, na kterém visí systemd jednotka (`WantedBy=`/`Requisite=`), a hub je GUI
+aplikace, která potřebuje `DISPLAY` relace. Autostart spouští samo Xfce uvnitř relace; `start.sh --autostart`
+počká na X displej, loguje do `carvera_web/logs/autostart.log`, je idempotentní a souběžné starty řadí
+zámkem. Restart po pádu / zamrznutí obstará obsluha ikonou **Carvera HUB – restartovat** (níže).
+
+Po startu / restartu se Controller ke stroji připojí sám jen s `reconnect_method = usb` (Controller:
+Settings → Controller → *Preferred reconnection method* = usb; výchozí je `wifi`) a zapamatovaným
+`usb_device_id` (uloží se při prvním ručním připojení přes USB) – viz INSTALL.md krok 7.
+
+## Ikony na ploše (`carvera-web-gui.sh`)
+
+| Ikona | Příkaz | Chování |
+|---|---|---|
+| Carvera HUB | `carvera-web-gui.sh open` | neběží → `carvera-web-start.sh` (okno s průběhem), pak prohlížeč na `CARVERA_WEB_OPEN_URL` (výchozí `http://localhost:<port>`); běží → jen prohlížeč; běží, ale web neodpovídá → rada „restartovat“ |
+| Carvera HUB – restartovat | `carvera-web-gui.sh restart` | `carvera-web-restart.sh` |
+| Carvera HUB – zastavit | `carvera-web-gui.sh stop` | `carvera-web-stop.sh` |
+
+Výsledek restart / stop: **0** → informace; **2** (stroj pracuje) → chyba s důvody, vynutit nejde;
+**3** (stav nelze ověřit – typicky zamrzlý Controller: web neodpovídá nebo `ts` je starší než 10 s) →
+varování „podívej se na stroj“ s tlačítky **Zrušit** (výchozí) / **Vynutit restart|zastavení**; jen po
+kliknutí na „Vynutit …“ se skript spustí znovu s `--force`. To je výslovný souhlas obsluhy u stroje
+(pravidlo „`--force` jen se souhlasem uživatele“); bez okna s dotazem (`notify-send`, nic) se `--force`
+nepoužije. Jiný kód → chyba s koncem výstupu. Naráz běží jen jedna akce (`carvera_web/run/gui.lock`,
+spouštěné skripty zámek nedědí). Okna: `CARVERA_GUI_DIALOG=zenity|yad|notify|xmessage|none` (výchozí
+autodetekce v tomto pořadí). Instalace `install.sh --desktop` (plocha z `xdg-user-dir DESKTOP`, menu
+`~/.local/share/applications`, `chmod 755` + best-effort `gio set metadata::xfce-exe-checksum` pro Xfce 4.18+).
+
+## Vývojový notebook (GNOME)
 
 Zjištěno: **GNOME na X11** (`XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=x11`, Debian 13),
 `systemd --user` běží, `graphical-session.target` je aktivní a user manager už zná `DISPLAY=:0`
 i `XAUTHORITY` (GNOME je importuje sám).
 
-**Doporučená varianta: B – systemd `--user` jednotka.** Oproti autostartu navíc:
+**Na vývojovém notebooku (GNOME) doporučeno: B – systemd `--user` jednotka.** Oproti autostartu navíc:
 automatický restart po pádu (ne po zavření okna Controlleru), `journalctl`, čisté
 `systemctl --user stop/restart`, se kterým skripty níže samy spolupracují.
 Varianta A (autostart) je jednodušší a funguje taky – použij jen jednu z nich.
 
-## Varianta B – systemd --user (doporučeno)
+## Varianta B – systemd --user (GNOME)
 
 Instalace (z kořene repozitáře `CarveraPCBWorkflow`):
 
@@ -96,6 +130,11 @@ který launcher odpojí (`setsid nohup`) a výstup zapisuje do `carvera_web/logs
 Po pádu se nic samo nerestartuje – spusť `deploy/carvera-web-start.sh`.
 
 Odinstalace: `rm ~/.config/autostart/carvera-web.desktop`.
+
+`--autostart` v `Exec=`: výstup jde do `carvera_web/logs/autostart.log`, skript počká
+`CARVERA_WEB_AUTOSTART_DELAY` (3 s) a pak max. `CARVERA_WEB_DISPLAY_WAIT` (60 s) na displej
+(`$CARVERA_WEB_X11_DIR/X<n>`, jinak `xset q`), při chybě pošle notifikaci. Když hub už běží, nic nespustí;
+souběžné starty (autostart + ikona) se řadí přes `flock` na `<PID soubor>.startlock` (launcher ho nedědí).
 
 ## Bezpečný restart / stop
 
@@ -172,7 +211,9 @@ Konfigurace (příkazová řádka > prostředí > `deploy/carvera-web.conf` > v�
 | `CARVERA_WEB_TERM_TIMEOUT` | 15 | čekání po SIGTERM (s) |
 | `CARVERA_WEB_ALLOW_FAKE` | – | `1` = restart smí nahradit fake server (jen testy) |
 | `CARVERA_WEB_SYSTEMD_RUNDIR` | `/run/systemd/system` | test „je systemd init?“ (testy: neexistující cesta = host bez systemd) |
-| `CARVERA_WEB_X11_DIR` | `/tmp/.X11-unix` | X sockety pro volbu displeje bez systemd |
+| `CARVERA_WEB_X11_DIR` | `/tmp/.X11-unix` | X sockety pro volbu displeje bez systemd a pro čekání při autostartu |
+| `CARVERA_WEB_AUTOSTART_DELAY`, `CARVERA_WEB_DISPLAY_WAIT` | 3, 60 | jen `start.sh --autostart`: počáteční čekání, max. čekání na displej (s) |
+| `CARVERA_WEB_OPEN_URL` | `http://localhost:<port>` | co otevře ikona „Carvera HUB“ (připraveno na budoucí hlavní server platformy jinde) |
 
 Návratové kódy: 0 OK, 1 chyba / odmítnuto (cizí proces na portu, fake, volby), 2 odmítnuto (stroj
 pracuje), 3 stav nelze ověřit (web neodpovídá / neplatná odpověď), 4 proces nejde zastavit.
@@ -194,6 +235,8 @@ přeskočí; jinak `SHELLCHECK=/cesta/shellcheck` (např. z `pip install shellch
 ```bash
 tail -f carvera_web/logs/carvera_web.log      # web + Controller + Kivy (rotace 5 × 2 MB)
 less carvera_web/logs/launcher.out            # stdout/stderr při startu přes carvera-web-start.sh
+less carvera_web/logs/autostart.log           # start.sh --autostart (XDG autostart po přihlášení)
+less carvera_web/logs/gui.log                 # ikony na ploše: akce, odpovědi v oknech, výstup skriptů
 journalctl --user -u carvera-web -f           # varianta B (systemd)
 ```
 

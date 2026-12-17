@@ -1,0 +1,15 @@
+[Desktop Entry]
+# Ikona „Carvera HUB – restartovat“: bezpečný restart (deploy/carvera-web-restart.sh), např. když
+# Carvera Controller zamrzne. Výsledek ukáže v okně; vynucený restart jen po potvrzení (viz INSTALL.md).
+# Instalace: deploy/install.sh --desktop
+Type=Application
+Version=1.0
+Name=Carvera HUB – restartovat
+GenericName=Restart Carvera Controlleru a webového hubu
+Comment=Bezpečně restartuje Carvera Controller + webový hub (např. když Controller zamrzne); odmítne, když stroj pracuje
+Exec=/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/carvera-web-gui.sh restart
+Icon=/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/icons/carvera-hub-restart.svg
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=Carvera;CNC;restart;zamrzl;

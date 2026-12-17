@@ -64,7 +64,7 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 # venvy: .venv = pcbcam + GUI (PyQt6, pytest); carvera_web/.venv = web (Controller 2.3.0, aiohttp, pytest)
 .venv/bin/python -m pytest tests -q                         # pcbcam + GUI (168 testů)
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (334 testů, bez GUI a stroje)
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (350 testů, bez GUI a stroje)
 .venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front --outline --drill [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]; --back = chyba
 .venv/bin/python main.py                                    # PyQt GUI
 ```

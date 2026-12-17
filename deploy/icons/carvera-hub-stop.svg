@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Carvera HUB – stop: octagon with a square -->
+  <path d="M21 4h22l17 17v22L43 60H21L4 43V21z" fill="#cf222e"/>
+  <rect x="21" y="21" width="22" height="22" rx="3" fill="#ffffff"/>
+</svg>

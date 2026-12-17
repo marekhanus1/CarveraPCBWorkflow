@@ -21,8 +21,9 @@ Přehled kroků:
 6. [Instalace (`deploy/install.sh`)](#6-instalace-deployinstallsh)
 7. [První spuštění](#7-první-spuštění)
 8. [Web z telefonu v LAN](#8-web-z-telefonu-v-lan)
-9. [Automatický start po přihlášení](#9-automatický-start-po-přihlášení)
+9. [Automatický start po přihlášení a ikony na ploše](#9-automatický-start-po-přihlášení-a-ikony-na-ploše)
 10. [Každodenní provoz, restart, aktualizace](#10-každodenní-provoz-restart-aktualizace)
+    (včetně [Controller zamrzl](#controller-zamrzl--ikona-carvera-hub--restartovat))
 11. [Logy a hlášení chyb](#11-logy-a-hlášení-chyb)
 12. [Firmware stroje](#12-firmware-stroje)
 13. [Odinstalace / návrat ke starému Controlleru](#13-odinstalace--návrat-ke-starému-controlleru)
@@ -157,8 +158,9 @@ má firmware **2.1.0c**.
 
 Ověřeno ve zdrojích Controlleru 2.3.0: nastavení je v Kivy konfiguraci **`~/.kivy/config.ini`**
 (přesněji `$KIVY_HOME/config.ini`, bez `KIVY_HOME` tedy `~/.kivy`), sekce `[carvera]` – mimo jiné
-poslední spojení (`address`, `last_connection_method`) a `auto_reconnect_enabled` (výchozí zapnuto =
-po startu se sám připojí k poslednímu stroji). Do `~/.kivy/` patří i logy Kivy (`~/.kivy/logs`),
+poslední spojení (`address`, `last_connection_method`, `usb_device_id`, `usb_serial`),
+`auto_reconnect_enabled` (výchozí zapnuto) a `reconnect_method` (výchozí **`wifi`**) – viz
+[automatické připojení po startu](#automatické-připojení-ke-stroji-po-startu-reconnect_method). Do `~/.kivy/` patří i logy Kivy (`~/.kivy/logs`),
 nastavení probe (`~/.kivy/*-settings.json`) a seznam podložek (`beds.json`) – tyto soubory Controller
 2.3.0 bere vždy z `~/.kivy`. Starý Controller 2.1.0 je také Kivy aplikace a podle všeho používá **tentýž**
 `~/.kivy/config.ini` (ověř: `ls -la ~/.kivy` – změní se čas souboru po zavření starého Controlleru).
@@ -176,7 +178,8 @@ před pozdějším upgradem firmwaru (krok 12).
 
 ### Zavřít starý Controller a vypnout jeho autostart
 
-1. Zavři okno starého Controlleru.
+1. Zavři okno starého Controlleru. Jeho AppImage z plochy (`carveracontroller-community-2.1.0-x86_64.appimage`)
+   později přesune `deploy/install.sh --move-old-controller` (krok 9) – nic nemaže.
 2. Vypni jeho automatický start: v MX Linuxu (Xfce) *Nastavení → Relace a spouštění (Session and
    Startup) → Automatické spouštění aplikací* – odškrtni Carvera Controller. Ručně: najdi soubor
    `grep -il carvera ~/.config/autostart/*.desktop` a do sekce `[Desktop Entry]` přidej řádek
@@ -204,8 +207,8 @@ chybí `python3-dev`, oprav příčinu a spusť ho znovu):
 - **nikdy** nespouští launcher ani Controller, nesahá na `/dev/ttyUSB*` a nepoužívá `sudo`
   (chybějící systémové balíčky vypíše jako `sudo apt install …`).
 
-Volby: `--no-gui` (bez `.venv` pro desktopové GUI), `--autostart` (krok 9), `--systemd` (jen když
-systém běží se systemd, krok 9). Rozbitý venv (např. zkopírovaný z jiného stroje) skript nemaže – řekne,
+Volby: `--no-gui` (bez `.venv` pro desktopové GUI), `--autostart`, `--desktop`, `--move-old-controller`
+(krok 9), `--systemd` (jen když systém běží se systemd; pro GNOME, viz `deploy/README.md`). Rozbitý venv (např. zkopírovaný z jiného stroje) skript nemaže – řekne,
 co smazat.
 
 Volitelně testy (nepotřebují stroj ani GUI; web testy s dočasným `KIVY_HOME`, aby se nesahalo na `~/.kivy`):
@@ -228,14 +231,33 @@ Co čekat:
 - Na systému se sysvinit skript vypíše „systemd neběží jako init … pracuji přímo s procesem (PID soubor)“
   – to je v pořádku (se systemd jako init se použije `systemctl --user`, pokud je jednotka nainstalovaná). Spustí launcher na pozadí (`setsid nohup`, výstup do
   `carvera_web/logs/launcher.out`) a počká, až web odpoví: `běží: PID …, http://127.0.0.1:8765`.
-- Otevře se **normální okno Controlleru 2.3.0**. Pokud je v `~/.kivy/config.ini` zapnutý
-  `auto_reconnect_enabled` a poslední spojení bylo USB ke Carveře, Controller se **sám připojí ke
-  stroji**. Jinak se připoj v Controlleru ručně (USB, `/dev/ttyUSB0`) jako dřív.
+- Otevře se **normální okno Controlleru 2.3.0**. Při prvním spuštění se připoj v Controlleru ručně
+  (USB, `/dev/ttyUSB0`) a hned nastav automatické připojení přes USB (níže) – jinak se Controller po
+  autostartu / restartu ke stroji sám nepřipojí.
 - Všechno ovládání stroje dál děláš **v okně Controlleru**. Zavření okna Controlleru ukončí i web.
 - Nejde to? `tail -n 50 carvera_web/logs/launcher.out` a `carvera_web/logs/carvera_web.log`.
   „python launcheru … neexistuje“ = nedoběhl krok 6. „není dostupná grafická relace“ = spouštíš
   mimo plochu (např. přes SSH bez přihlášeného uživatele na notebooku). Tip k SSH: jméno uživatele
   rozlišuje velikost písmen (např. `Trilab`, ne `trilab`).
+
+### Automatické připojení ke stroji po startu (`reconnect_method`)
+
+Ověřeno ve zdrojích Controlleru 2.3.0 (`carveracontroller/controller_config.json`, `main.py`): po startu
+aplikace se Controller sám připojí, jen když `auto_reconnect_enabled` je zapnuté (výchozí ano), a to
+metodou z **`reconnect_method`** – platné hodnoty jsou jen **`wifi`** (výchozí!) a **`usb`**. Poslední
+použitá metoda (`last_connection_method`) platí jen pro tlačítko Reconnect / opětovné připojení po výpadku,
+**ne pro start aplikace**. Pro USB navíc musí být zapamatovaný převodník stroje (`usb_device_id` = VID:PID,
+u CH340 typicky `1A86:7523`, + `usb_serial`) – Controller ho uloží sám při prvním ručním připojení přes USB;
+bez něj zapíše do logu „Startup USB auto-connect skipped“ a nepřipojí se.
+
+Nastavení v okně Controlleru: menu (☰) → **Settings** (ozubené kolo) → panel **Controller**:
+
+- **Auto-Reconnection** = zapnuto (`auto_reconnect_enabled = 1`),
+- **Preferred reconnection method** = **usb** (`reconnect_method = usb`),
+- (volitelně) **Reconnection Wait Time** / **Reconnection Attempts** – čekání a počet pokusů po výpadku.
+
+Výsledek je v `~/.kivy/config.ini`, sekce `[carvera]`. `deploy/install.sh --check` ho jen čte a vypíše
+(`reconnect_method = usb` = OK, jinak varování); soubor nikdy nemění.
 
 Web: na notebooku otevři **http://localhost:8765** a klikni **Povolit notifikace** (odemkne i zvuk).
 Ověření:
@@ -267,29 +289,78 @@ přes HTTP jen banner + zvuk, dokud je stránka otevřená. Pokud je zapnutý fi
 – ověř `sudo ufw status`), povol port jen z domácí sítě, např.
 `sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp` (rozsah uprav podle své sítě).
 
-## 9. Automatický start po přihlášení
+## 9. Automatický start po přihlášení a ikony na ploše
 
-Až první spuštění funguje:
+Až první spuštění funguje (a Controller má `reconnect_method = usb`, krok 7):
 
 ```bash
-deploy/install.sh --autostart
+deploy/install.sh --autostart --desktop --move-old-controller
 ```
 
-Vytvoří `~/.config/autostart/carvera-web.desktop` se správnou cestou k `deploy/carvera-web-start.sh`
-(soubor v repozitáři má cestu vývojového notebooku, proto se generuje). Funguje v Xfce (MX Linux),
-GNOME, KDE … a **nepotřebuje systemd**. Po příštím přihlášení se hub spustí sám (v Xfce ho uvidíš
-v *Relace a spouštění → Automatické spouštění aplikací* jako „Carvera Web Hub“). Po pádu se sám
-nerestartuje – spusť `deploy/carvera-web-start.sh`.
+- `--autostart` – `~/.config/autostart/carvera-web.desktop` → `deploy/carvera-web-start.sh --autostart`
+  (Xfce ho ukáže v *Nastavení → Relace a spouštění → Automatické spouštění aplikací* jako
+  „Carvera HUB (automatický start)“).
+- `--desktop` – tři ikony na plochu (`xdg-user-dir DESKTOP`, jinak `~/Desktop`) a do menu aplikací
+  (`~/.local/share/applications`, kategorie Příslušenství / Utility); viz níže.
+- `--move-old-controller` – přesune AppImage starého Controlleru z plochy (viz níže).
 
-**systemd varianta** (`deploy/install.sh --systemd`) jen pokud notebook bootuje se systemd (`/run/systemd/system`
-existuje; MX-25.1 Xfce na cílovém notebooku systemd jako init používá). Skript to pozná a jinak odmítne. Jednotku jen povolí, nespustí. Použij vždy jen
-**jednu** variantu (autostart, nebo systemd). Podrobnosti: `deploy/README.md`.
+`install.sh` cesty v `Exec=` / `Icon=` přepíše na skutečné umístění repozitáře (šablony v `deploy/` mají
+cestu vývojového notebooku) a nic nespouští. Lze ho spustit opakovaně.
 
-MX Linux umí bootovat se **sysvinit i se systemd** (volba v zaváděcím menu; instalace MX-25 na cílovém
-notebooku běží se systemd). Skripty `deploy/carvera-web-*.sh` rozdíl poznají samy
-(`/run/systemd/system`). Se sysvinit `systemctl --user` nefunguje a start/stop/restart jdou přes PID soubor
-`carvera_web/run/launcher.pid` (jen informační řádek, žádná chyba); se systemd lze použít jednotku
-(`--systemd`) i autostart.
+### Proč XDG autostart, ne systemd jednotka
+
+Hub je **GUI aplikace** (okno Controlleru, Kivy) a musí běžet v přihlášené grafické relaci. Xfce
+(MX Linux, lightdm) – na rozdíl od GNOME – standardně **neaktivuje `graphical-session.target`** systemd user manageru,
+takže jednotka s `WantedBy=/After=graphical-session.target` by se po přihlášení vůbec nespustila
+a `DISPLAY`/`XAUTHORITY` by user manager znal jen díky skriptům relace. XDG autostart spouští samo Xfce
+uvnitř relace (s jejím `DISPLAY`), funguje se systemd i bez něj a je to stejná cesta jako ruční
+`deploy/carvera-web-start.sh` (PID soubor), se kterou hub na tomto notebooku už běží. `start.sh --autostart`:
+
+- zapisuje do `carvera_web/logs/autostart.log` (při přihlášení není terminál),
+- počká 3 s (`CARVERA_WEB_AUTOSTART_DELAY`) a pak až 60 s (`CARVERA_WEB_DISPLAY_WAIT`), než je X displej
+  připravený (`/tmp/.X11-unix/X<n>`),
+- je idempotentní: když hub už běží, druhou instanci nespustí; souběžné starty (autostart + kliknutí na
+  ikonu) se řadí přes zámek `carvera_web/run/launcher.pid.startlock`,
+- při chybě ukáže notifikaci „Carvera HUB se nespustil“ s cestou k logu.
+
+Automatický restart po pádu (jen systemd jednotka) tu není – nahrazuje ho ikona „Carvera HUB“ /
+„Carvera HUB – restartovat“. **systemd varianta** (`deploy/install.sh --systemd`) zůstává pro GNOME
+(viz `deploy/README.md`); použij vždy jen **jednu** variantu, `install.sh` kombinaci odmítne.
+
+### Ikony na ploše
+
+| Ikona | Co udělá |
+|---|---|
+| **Carvera HUB** | když hub neběží, spustí ho (`carvera-web-start.sh`, okno s průběhem) a otevře web v prohlížeči; když běží, jen otevře web. Když hub běží, ale web neodpovídá (zamrzlý Controller), poradí ikonu restart. |
+| **Carvera HUB – restartovat** | bezpečný restart (`carvera-web-restart.sh`) s výsledkem v okně – hlavně když **Controller zamrzne** (níže). Když hub neběží, jen ho spustí. |
+| **Carvera HUB – zastavit** | bezpečné zastavení (`carvera-web-stop.sh`), stejné dotazy jako restart. |
+
+Okna ukazuje `deploy/carvera-web-gui.sh` (zenity, na MX Linuxu `yad`, nouzově `notify-send` / `xmessage`),
+bez terminálu. Akce zapisuje do `carvera_web/logs/gui.log`; naráz běží jen jedna (druhé kliknutí ohlásí
+„ještě probíhá“). Adresu, kterou ikona otevře, mění `CARVERA_WEB_OPEN_URL` v `deploy/carvera-web.conf`
+(výchozí `http://localhost:8765`; připraveno pro budoucí hlavní server platformy jinde).
+
+Xfce 4.18+ spouští ikony z plochy jen „důvěryhodné“: `install.sh` jim nastaví spustitelný bit
+a `gio set … metadata::xfce-exe-checksum` (SHA-256 souboru). Když se to nepovede (např. instalace přes SSH
+bez relace), Xfce se při prvním dvojkliku zeptá – zvol **Označit jako spustitelné** (Mark executable),
+nebo spusť `deploy/install.sh --desktop` znovu z terminálu na ploše.
+
+### Starý Controller 2.1.0 z plochy
+
+`--move-old-controller` přesune `carvera*controller*.AppImage` z plochy do **`~/Applications/carvera-old/`**
+a vypíše kam. **Nic nemaže** a nic nepřepisuje (když cíl existuje, soubor nechá na ploše); běžící AppImage
+nepřesune; upozorní na zástupce v menu / autostartu, které ukazují na starou cestu. Bez té volby se nic
+nepřesouvá (`--check` jen hlásí, že na ploše je).
+
+Nouzové spuštění starého Controlleru – **nikdy současně s hubem** (USB port smí mít jen jeden program):
+ikona **Carvera HUB – zastavit** (nebo `deploy/carvera-web-stop.sh`), pak dvojklik na
+`~/Applications/carvera-old/carveracontroller-community-2.1.0-x86_64.appimage` ve správci souborů. Po
+zavření starého Controlleru zase ikona **Carvera HUB**. Zpět na plochu:
+`mv ~/Applications/carvera-old/*.appimage "$(xdg-user-dir DESKTOP)"/`.
+
+MX Linux umí bootovat se **sysvinit i se systemd**. Skripty `deploy/carvera-web-*.sh` rozdíl poznají samy
+(`/run/systemd/system`); XDG autostart a ikony fungují v obou případech (PID soubor
+`carvera_web/run/launcher.pid`).
 
 ## 10. Každodenní provoz, restart, aktualizace
 
@@ -303,6 +374,29 @@ deploy/carvera-web-restart.sh --dry-run # jen kontrola, co by se stalo
 Stop i restart se nejdřív zeptají webu na stav stroje a **odmítnou** (exit 2), když běží úloha, stroj
 není v Idle / Alarm / Sleep (např. čeká na výměnu nástroje), probíhá přenos souboru nebo generování
 G-code; exit 3, když stav nejde ověřit. `--force` jen vědomě – Controller ztratí spojení se strojem.
+Totéž bez terminálu dělají ikony na ploše (krok 9).
+
+### Controller zamrzl – ikona „Carvera HUB – restartovat“
+
+1. Dvojklik na **Carvera HUB – restartovat**. Okno s průběhem (restart trvá až ~2 min).
+2. Výsledek:
+   - **„Carvera HUB byl restartován“** (exit 0) – otevře se nové okno Controlleru; s `reconnect_method = usb`
+     se sám připojí ke stroji (jinak připoj ručně).
+   - **„Restart ODMÍTNUT – stroj právě pracuje“** (exit 2) – běží úloha / pauza / výměna nástroje / přenos
+     souboru / generování G-code (důvody jsou v okně). Vynutit to tady **nejde**: počkej, až stroj skončí
+     (Idle), a zkus to znovu.
+   - **„Stav stroje nelze ověřit – Controller nejspíš ZAMRZL“** (exit 3) – web neodpovídá nebo hlásí
+     zastaralý stav (typické pro zamrzlý Controller). Okno nabídne **Zrušit** (výchozí) a **Vynutit restart**.
+     **Podívej se na stroj**: vynutit je bezpečné jen tehdy, když neběží úloha, vřeteno stojí, osy se
+     nehýbou a stroj nečeká na výměnu nástroje. Pak **Vynutit restart** = `carvera-web-restart.sh --force`
+     (SIGINT → SIGTERM → SIGKILL a nový start). Když stroj pracuje, zvol **Zrušit** a počkej.
+     Kliknutí na „Vynutit restart“ je výslovný souhlas obsluhy u stroje s `--force` (pravidlo projektu:
+     `--force` nikdy bez souhlasu uživatele); bez okna s dotazem (jen `notify-send`) se `--force` nepoužije nikdy.
+   - jiná chyba (exit 1 / 4) – okno s koncem výstupu a cestou k `carvera_web/logs/gui.log`.
+3. Když nepomůže nic: `tail -n 50 carvera_web/logs/gui.log carvera_web/logs/launcher.out` a
+   `deploy/carvera-web-restart.sh --dry-run` v terminálu.
+
+Stejně se chová **Carvera HUB – zastavit** (místo „Vynutit restart“ je „Vynutit zastavení“).
 
 **Aktualizace** (nová verze z GitHubu):
 
@@ -354,6 +448,7 @@ v simulátoru) až později:
 cd ~/Documents/CarveraPCB/CarveraPCBWorkflow
 deploy/carvera-web-stop.sh                       # (nebo zavři okno Controlleru)
 rm -f ~/.config/autostart/carvera-web.desktop    # autostart hubu
+rm -f "$(xdg-user-dir DESKTOP)"/carvera-hub*.desktop ~/.local/share/applications/carvera-hub*.desktop  # ikony
 # jen při --systemd: systemctl --user disable carvera-web.service; rm ~/.config/systemd/user/carvera-web.service
 ```
 
@@ -364,6 +459,7 @@ mv ~/.kivy ~/.kivy.hub-$(date +%F)
 cp -a ~/.kivy.zaloha-RRRR-MM-DD ~/.kivy
 ```
 
-Pak znovu povol autostart starého Controlleru (odstraň `Hidden=true`, krok 5) a spusť ho. Pokud už byl
+Pak vrať AppImage starého Controlleru na plochu (`mv ~/Applications/carvera-old/*.appimage "$(xdg-user-dir DESKTOP)"/`,
+krok 9), případně znovu povol jeho autostart (odstraň `Hidden=true`, krok 5) a spusť ho. Pokud už byl
 mezitím upgradovaný firmware, ověř, že ho starý Controller 2.1.0 podporuje. Repozitář (venvy jsou uvnitř)
 lze smazat celý; `pcb2gcode` odstraníš `xargs rm < ~/src/pcb2gcode/build/install_manifest.txt` (varianta `/usr/local` přes `sudo xargs rm …`).

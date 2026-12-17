@@ -1,0 +1,14 @@
+[Desktop Entry]
+# Ikona „Carvera HUB – zastavit“: bezpečné zastavení (deploy/carvera-web-stop.sh), výsledek v okně.
+# Instalace: deploy/install.sh --desktop
+Type=Application
+Version=1.0
+Name=Carvera HUB – zastavit
+GenericName=Zastavení Carvera Controlleru a webového hubu
+Comment=Bezpečně zastaví Carvera Controller + webový hub; odmítne, když stroj pracuje
+Exec=/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/carvera-web-gui.sh stop
+Icon=/home/marek/Documents/CarveraPCB/CarveraPCBWorkflow/deploy/icons/carvera-hub-stop.svg
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=Carvera;CNC;stop;
