@@ -768,3 +768,17 @@ def test_drill_sizes_carry_slots(tmp_path):
                 assert all("slots" not in r for r in rows if r is not slot[0])
 
     run(main())
+
+
+def test_number_messages_use_field_names():
+    """ER-11: no internal field names (stock / spacing / placement) and a decimal-comma example."""
+    from carvera_web import core
+    cases = [(lambda: jobs_mod.validate_spacing(99), "Mezera: zadej číslo 0 až 50 mm (např. 3,5"),
+             (lambda: jobs_mod.validate_stock({"w": 5000, "h": 70}), "Šířka cuprextitu: zadej číslo 1 až 1 000 mm"),
+             (lambda: jobs_mod.validate_stock({"w": 100, "h": "a"}), "Výška cuprextitu:"),
+             (lambda: jobs_mod.validate_placement({"x": "a"}), "X desky: zadej číslo −")]
+    for fn, text in cases:
+        with pytest.raises(core.ActionError) as e:
+            fn()
+        assert e.value.message.startswith(text), e.value.message
+        assert "Pole " not in e.value.message

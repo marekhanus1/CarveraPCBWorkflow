@@ -186,9 +186,20 @@ def guess_drill_kind(name: str) -> str:
     return "mixed"
 
 
-def _num(v, field: str, lo: float, hi: float) -> float:
+def _cz(v: float) -> str:
+    """1000 -> "1 000", -2.5 -> "−2,5" (Czech number for messages)."""
+    t = ("%g" % abs(v)).replace(".", ",")
+    i, _, f = t.partition(",")
+    if len(i) > 3:
+        i = "{:,}".format(int(i)).replace(",", "\u00a0")
+    return ("−" if v < 0 else "") + i + ("," + f if f else "")
+
+
+def _num(v, field: str, lo: float, hi: float, label: str | None = None, example: str = "12,5") -> float:
+    """ER-11: the message names the field as the user sees it ("Šířka cuprextitu", "Mezera", "X" …)."""
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
-        raise core.ActionError("invalid_" + field, "Pole %s musí být číslo %g až %g." % (field, lo, hi), 400)
+        raise core.ActionError("invalid_" + field, "%s: zadej číslo %s až %s mm (např. %s; desetinná čárka i tečka)."
+                               % (label or field, _cz(lo), _cz(hi), example), 400)
     return round(float(v), 4)
 
 
@@ -198,7 +209,8 @@ def validate_stock(stock) -> dict | None:
         return None
     if not isinstance(stock, dict) or set(stock) - {"w", "h"} or not {"w", "h"} <= set(stock):
         raise core.ActionError("invalid_stock", "stock: {\"w\": mm, \"h\": mm} nebo null.", 400)
-    return {"w": _num(stock["w"], "stock", 1, MAX_STOCK_MM), "h": _num(stock["h"], "stock", 1, MAX_STOCK_MM)}
+    return {"w": _num(stock["w"], "stock", 1, MAX_STOCK_MM, "Šířka cuprextitu", "100"),
+            "h": _num(stock["h"], "stock", 1, MAX_STOCK_MM, "Výška cuprextitu", "70")}
 
 
 def validate_placement(p) -> dict:
@@ -209,12 +221,12 @@ def validate_placement(p) -> dict:
         rot = int(rot)
     if isinstance(rot, bool) or rot not in ROTATIONS:
         raise core.ActionError("invalid_placement", "Otočení desky: 0, 90, 180 nebo 270°.", 400)
-    return {"x": _num(p.get("x", 0), "placement", -MAX_POS_MM, MAX_POS_MM),
-            "y": _num(p.get("y", 0), "placement", -MAX_POS_MM, MAX_POS_MM), "rot": rot}
+    return {"x": _num(p.get("x", 0), "placement", -MAX_POS_MM, MAX_POS_MM, "X desky"),
+            "y": _num(p.get("y", 0), "placement", -MAX_POS_MM, MAX_POS_MM, "Y desky"), "rot": rot}
 
 
 def validate_spacing(v, default: float = DEFAULT_SPACING_MM) -> float:
-    return default if v is None else _num(v, "spacing", 0, 50)
+    return default if v is None else _num(v, "spacing", 0, 50, "Mezera", "3,5")
 
 
 def _rotated_size(size: dict | None, rot: int) -> dict | None:
@@ -2289,7 +2301,7 @@ class JobStore:
         and "overflow" lists them), without one they go in a row right of the last
         board. Fewer pieces remove the highest-numbered copies. Returns the job + fits + layout_messages."""
         if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COPIES:
-            raise core.ActionError("invalid_count", "Počet kusů: celé číslo 1 až %d." % MAX_COPIES, 400)
+            raise core.ActionError("invalid_count", "Počet kusů: celé číslo 1 až %d (např. 4)." % MAX_COPIES, 400)
         panel = _pcbcam_module("panel")
         fits = None
         overflow = []
