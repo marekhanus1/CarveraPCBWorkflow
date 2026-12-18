@@ -472,18 +472,28 @@ def _read_drill(msgs: Messages, path, name: str | None) -> DrillData | None:
     return d
 
 
+# UI-neutral hint (shown in the web); the CLI appends ROTATE_CLI_HINT itself (pcbcam.__main__)
+ROTATE_HINT = "v kroku 3 (Rozmístění) ji otoč o 90°"
+ROTATE_CLI_HINT = 'v CLI: --boards s "placement": {"x": 0, "y": 0, "rot": 90}'
+
+
+def is_rotation_message(m: dict) -> bool:
+    """True for a finding saying the board fits the work area only rotated by 90 degrees."""
+    return (m.get("code") == "board_needs_rotation"
+            or (m.get("code") == "board_too_large" and ROTATE_HINT in (m.get("message") or "")))
+
+
 def needs_rotation_message(w: float, h: float, travel=CARVERA_AIR_TRAVEL_MM) -> str:
     """Hint for a board that fits the Carvera Air work area only rotated by 90 degrees."""
     return (f"Deska {_fmt(w)} × {_fmt(h)} mm se do pracovního prostoru Carvera Air ({travel[0]:g} × {travel[1]:g} mm) "
-            f"vejde jen otočená o 90° – v rozmístění desek ji otoč (rot 90).")
+            f"vejde jen otočená o 90° – {ROTATE_HINT}.")
 
 
 def rotated_only_error_message(w: float, h: float, travel=CARVERA_AIR_TRAVEL_MM) -> str:
     """board_too_large for a job that cannot rotate the board (single board, rot 0) although it
     would fit rotated by 90 degrees."""
     return (f"Deska {_fmt(w)} × {_fmt(h)} mm je větší než pracovní prostor Carvera Air ({travel[0]:g} × "
-            f"{travel[1]:g} mm), vejde se do něj jen otočená o 90° – v rozmístění desek ji otoč (rot 90; v CLI "
-            f"--boards s \"placement\": {{\"x\": 0, \"y\": 0, \"rot\": 90}}).")
+            f"{travel[1]:g} mm), vejde se do něj jen otočená o 90° – {ROTATE_HINT}.")
 
 
 def check_inputs(front=None, outline=None, drill=None, names: dict | None = None,

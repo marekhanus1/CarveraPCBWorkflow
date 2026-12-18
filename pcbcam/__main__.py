@@ -7,6 +7,14 @@ import math
 import sys
 
 from . import PcbCamError, ToolLibraryError, ValidationError, generate_job
+from .validate import ROTATE_CLI_HINT, is_rotation_message
+
+
+def _print_message(m: dict) -> None:
+    text = m["message"]
+    if is_rotation_message(m):
+        text += f" ({ROTATE_CLI_HINT})"
+    print(f"{m['level']}: {text}", file=sys.stderr)
 
 
 def main(argv=None):
@@ -81,13 +89,13 @@ def main(argv=None):
                               library_path=a.library, **extra)
     except ValidationError as e:
         for m in e.messages:
-            print(f"{m['level']}: {m['message']}", file=sys.stderr)
+            _print_message(m)
         return 1
     except (PcbCamError, ToolLibraryError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     for m in result.messages:
-        print(f"{m['level']}: {m['message']}", file=sys.stderr)
+        _print_message(m)
     print(json.dumps({"gcode": str(result.gcode_path), "tools": [t.to_dict() for t in result.tools],
                       "board": result.board, "messages": result.messages, "warnings": result.warnings,
                       "outputs": [{"file": o["file"], "side": o["side"], "title": o["title"]} for o in result.outputs],

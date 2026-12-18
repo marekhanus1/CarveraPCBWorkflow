@@ -344,7 +344,9 @@ def test_portrait_board_fits_rotated_is_a_hint(tmp_path):
     assert codes(c, "error") == []
     assert "board_needs_rotation" in codes(c, "warning")
     msg = next(m["message"] for m in c.messages.to_list() if m["code"] == "board_needs_rotation")
-    assert "200 × 280" in msg and "otočená o 90°" in msg and "rot 90" in msg
+    assert "200 × 280" in msg and "otočená o 90°" in msg and "v kroku 3 (Rozmístění) ji otoč o 90°" in msg
+    # N-06: no CLI syntax in the UI message
+    assert "rot" not in msg and "--boards" not in msg and "placement" not in msg
     assert c.board_size == pytest.approx((200, 280)) and c.offset == (0.0, 0.0)
     # landscape orientation of the same board: fits, no hint
     c = check_inputs(outline=_rect_outline(tmp_path / "landscape-Edge_Cuts.gbr", 280, 200))

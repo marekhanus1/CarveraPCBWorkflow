@@ -398,8 +398,20 @@ def test_portrait_board_single_path_explains_rotation(tmp_path):
             generate_job(tmp_path / "j", **kw)
         errs = [m for m in e.value.messages if m["level"] == "error"]
         assert [m["code"] for m in errs] == ["board_too_large"]
-        assert "otočená o 90°" in errs[0]["message"] and "rot 90" in errs[0]["message"]
+        msg = errs[0]["message"]
+        assert "otočená o 90°" in msg and "v kroku 3 (Rozmístění) ji otoč o 90°" in msg
+        assert "--boards" not in msg and "placement" not in msg and "rot 90" not in msg  # N-06
         assert not any(m["code"] == "board_needs_rotation" for m in e.value.messages)
+
+
+def test_portrait_board_cli_adds_boards_hint(tmp_path, capsys):
+    # N-06: the CLI hint (--boards … rot 90) is printed by the CLI only, not part of the message
+    from pcbcam.__main__ import main as cli_main
+    assert cli_main(["--job-dir", str(tmp_path / "j"), "--outline", str(_portrait_outline(tmp_path))]) == 1
+    err = capsys.readouterr().err
+    line = next(x for x in err.splitlines() if "jen otočená o 90°" in x)
+    assert line.startswith("error: ") and "v kroku 3 (Rozmístění)" in line
+    assert '--boards s "placement": {"x": 0, "y": 0, "rot": 90}' in line
 
 
 def test_portrait_board_unrotated_in_panel_is_rejected_with_hint(tmp_path):
