@@ -123,9 +123,11 @@ async function jbUploadBoardFile(jobId, boardId, role, file, onProgress) {
     () => { const fd = new FormData(); fd.append("file", file, file.name); return fd; }, onProgress);
   return jbUnwrap(r);
 }
-async function jbAddBoard(jobId, files, setStatus) {
+// extra (JQ-05): {mode: "ask" | "fill" | "replace" | "new", target: board id}; mode=ask answers {choice} when
+// the files belong to a board already in the job (nothing changed yet)
+async function jbAddBoard(jobId, files, setStatus, extra) {
   setStatus && setStatus(`Nahrávám ${files.length} soubor${files.length === 1 ? "" : files.length < 5 ? "y" : "ů"}…`);
-  const r = await apiUploadForm(jobUrl(jobId, "/boards"), () => jbFormData(files), (p) => setStatus && setStatus(`Nahrávám… ${Math.round(p * 100)} %`));
+  const r = await apiUploadForm(jobUrl(jobId, "/boards"), () => jbFormData(files, extra || {}), (p) => setStatus && setStatus(`Nahrávám… ${Math.round(p * 100)} %`));
   return r && r.job && r.job.id ? r.job : r;
 }
 
@@ -186,6 +188,7 @@ function jbReset(jobId) {
   $("outputs-box").replaceChildren();
   $("outprev-box").replaceChildren();
   jbSrcStatus("");
+  $("src-choice").replaceChildren(); $("src-choice").classList.add("hidden");
 }
 // job JSON from a mutation -> the app shows it (no extra GET)
 function jbApply(job) {
@@ -254,7 +257,29 @@ function jbNoBoardText(job) {
     + (empty.length ? " Prázdný soubor: v KiCadu zkontroluj, že je vrstva při vykreslení zaškrtnutá, a exportuj znovu."
       : " V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.");
 }
-async function jbAddFiles(files, skipped) {
+// JQ-05: where the files of an upload go when they belong to a board already in the job
+const JB_ROLE_NAMES = { front: "přední měď", back: "zadní měď", outline: "obrys", drills: "vrtání" };
+function jbRoleList(roles) { return (roles || []).map((r) => JB_ROLE_NAMES[r] || r).join(", "); }
+function jbShowChoice(choice, files, skipped) {
+  const box = $("src-choice");
+  const m = choice && Array.isArray(choice.matches) ? choice.matches[0] : null;
+  if (!m) { box.replaceChildren(); box.classList.add("hidden"); return; }
+  const why = m.fills.length && m.reasons.includes("missing_roles") && !m.reasons.includes("same_files")
+    ? `deska ${m.board_name} nemá ${jbRoleList(m.fills)}`
+    : m.reasons.includes("same_files") ? `deska ${m.board_name} už má soubory se stejnými názvy` : `stejný projekt jako deska ${m.board_name}`;
+  const go = (mode) => { box.replaceChildren(); box.classList.add("hidden"); jbAddFiles(files, skipped, { mode, target: m.board_id }); };
+  const btn = (mode, text) => el("button", { type: "button", class: "btn sm" + (m.suggested === mode ? " primary" : ""), onclick: () => go(mode) }, text);
+  box.replaceChildren(
+    el("div", { class: "jb-choice-t", text: `Soubory patří k desce, která už v jobu je (${why}). Kam je dát?` }),
+    el("div", { class: "btnrow" },
+      ...(m.fills.length ? [btn("fill", `Doplnit do desky ${m.board_name}`)] : []),
+      ...(m.overlap.length || !m.fills.length ? [btn("replace", `Nahradit soubory desky ${m.board_name}`)] : []),
+      el("button", { type: "button", class: "btn sm ghost", onclick: () => go("new") }, "Přidat jako novou desku"),
+      el("button", { type: "button", class: "btn sm ghost", onclick: () => { box.replaceChildren(); box.classList.add("hidden"); jbSrcStatus(""); } }, "Zrušit")));
+  box.classList.remove("hidden");
+  jbSrcStatus("Nic se zatím nezměnilo – vyber, kam soubory patří.");
+}
+async function jbAddFiles(files, skipped, target) {
   const j = currentJob;
   const id = j && j.id;
   skipped = Array.isArray(skipped) ? skipped : [];
@@ -277,8 +302,22 @@ async function jbAddFiles(files, skipped) {
   if (currentJob) jbRenderImport(currentJob);
   const skipTxt = skipped.length ? ` Nahráno ${files.length} ${jbPlural(files.length, "soubor", "soubory", "souborů")}, nepoužito ${jbSkippedText(skipped)}.` : "";
   try {
-    const job = jbUnwrap(await jbAddBoard(id, files, (t) => { if (JB.jobId === id) jbSrcStatus(t); }));
+    // JQ-05: a job with boards asks first whether the files belong to one of them
+    const extra = target || (jbDesigns(j).length ? { mode: "ask" } : null);
+    const job = jbUnwrap(await jbAddBoard(id, files, (t) => { if (JB.jobId === id) jbSrcStatus(t); }, extra));
     if (JB.jobId !== id) return;
+    if (job && job.choice) { JB.importStale = false; jbShowChoice(job.choice, files, skipped); return; }
+    if (job && job.into_board) {
+      const ib = job.into_board, roles = jbRoleList(ib.roles);
+      JB.importStale = false;
+      jbSrcStatus(!ib.roles.length ? `! Deska ${ib.name} už tyhle vrstvy má – nic se nedoplnilo (soubory jsou mezi nepoužitými).`
+        : ib.mode === "replace" ? `✓ Deska ${ib.name}: nahrazeno – ${roles}. Staré soubory jsou mezi nepoužitými.`
+          : `✓ Doplněno do desky ${ib.name}: ${roles}.`, ib.roles.length ? "ok" : "err");
+      jbSrcSkipped(skipped);
+      JB.adding = false;
+      if (job.id) jbApply(job); else loadJob(id);
+      return;
+    }
     const n = (job && Array.isArray(job.added_boards)) ? job.added_boards.length : 0;
     // "Přidána 1 deska – chybí přední měď": the board was added but cannot be machined yet
     const added = n && Array.isArray(job.boards) ? job.boards.filter((b) => job.added_boards.includes(b.id)) : [];

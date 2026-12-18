@@ -172,3 +172,8 @@
   .jb-gsum .jb-dlmenu .jb-dl-t { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .jb-gsum-act.one .btn.primary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; }
 }
+
+/* JQ-05: nahrané soubory patří k desce, která už v jobu je – doplnit / nahradit / nová deska */
+.jb-choice { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--info-bg); }
+.jb-choice-t { font-size: var(--fs-md); margin-bottom: 6px; overflow-wrap: anywhere; }
+.jb-choice .btnrow { display: flex; flex-wrap: wrap; gap: 6px; }

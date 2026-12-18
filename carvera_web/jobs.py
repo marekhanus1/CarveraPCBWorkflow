@@ -119,6 +119,7 @@ MAX_IMPORT_BYTES = 100 * 2**20  # total bytes of one upload (incl. ZIPs)
 MAX_IMPORT_FILE_BYTES = core.MAX_GERBER_BYTES  # one Gerber / drill / other file
 MAX_IMPORT_ZIP_BYTES = 50 * 2**20  # one ZIP archive
 MAX_EXTRACTED_BYTES = 200 * 2**20  # everything extracted from the ZIPs of one upload
+IMPORT_MODES = ("new", "fill", "replace", "ask")  # POST /boards: where the uploaded files go (JQ-05)
 MAX_BOARDS = 24  # different designs (boards with their own files) in one job
 MAX_COPIES = 50  # pieces of one design (the board + its copies)
 MAX_INSTANCES = 100  # boards on the stock in total (designs + copies)
@@ -1529,8 +1530,71 @@ class JobStore:
                 log.warning("could not remove job %s after a failed import", job["id"])
             raise
 
-    def apply_import(self, job_id: str, prepared: dict) -> dict:
-        """Move the classified files of an upload into the job as new boards (+ unassigned files)."""
+    # ---- JQ-05: an upload that belongs to a board already in the job ------------------------
+    @staticmethod
+    def _plain_name(n) -> str:
+        """"x.zip/gerber/blink-F_Cu (2).gbr" -> "blink-f_cu.gbr" (file names compared across uploads)."""
+        base = str(n or "").replace("\\", "/").split("/")[-1]
+        stem, ext = os.path.splitext(base)
+        stem = re.sub(r" \(\d+\)$", "", stem)
+        return (stem + ext).casefold()
+
+    @staticmethod
+    def _roles_of(files: dict, drills) -> set[str]:
+        return {r for r in BOARD_ROLES if files.get(r)} | ({"drills"} if drills else set())
+
+    def import_matches(self, job_id: str, prepared: dict) -> list[dict]:
+        """Boards of the job the upload probably belongs to (JQ-05): the same project name, the same
+        file names, or an incomplete board whose missing roles the upload brings (and nothing else).
+        [{"board_id", "board_name", "reasons": [same_name|same_files|missing_roles], "fills": [roles the
+        board lacks], "overlap": [roles it already has], "suggested": "fill"|"replace"}], best first."""
+        if not prepared.get("boards"):
+            return []
+        names = prepared.get("names") or {}
+        up_roles: set[str] = set()
+        up_names: set[str] = set()
+        up_projects: set[str] = set()
+        for pb in prepared["boards"]:
+            up_roles |= self._roles_of(pb["files"], pb["drills"])
+            up_projects.add(str(pb.get("name") or "").strip().casefold())
+            for x in [pb["files"].get(r) for r in BOARD_ROLES] + [d["path"] for d in pb["drills"]]:
+                if x:
+                    up_names.add(self._plain_name(names.get(str(x), Path(x).name)))
+        up_projects.discard("")
+        meta = self.get(job_id)
+        out = []
+        for b in meta.get("boards") or []:
+            if b.get("copy_of"):
+                continue
+            f = b["files"]
+            have = self._roles_of(f, f.get("drills"))
+            fills, overlap = sorted(up_roles - have), sorted(up_roles & have)
+            reasons = []
+            if b.get("name") and str(b["name"]).strip().casefold() in up_projects:
+                reasons.append("same_name")
+            if up_names & {self._plain_name(r["name"]) for r in self._board_recs(b)}:
+                reasons.append("same_files")
+            missing = {"front", "outline"} - have
+            if fills and missing and not overlap:
+                reasons.append("missing_roles")
+            if not reasons:
+                continue
+            score = 4 * ("same_files" in reasons) + 2 * ("same_name" in reasons) + ("missing_roles" in reasons)
+            out.append((score, {"board_id": b["id"], "board_name": b.get("name") or b["id"], "reasons": reasons,
+                                "fills": fills, "overlap": overlap, "suggested": "fill" if fills else "replace"}))
+        out.sort(key=lambda x: -x[0])
+        return [m for _, m in out]
+
+    def apply_import(self, job_id: str, prepared: dict, mode: str = "new", target: str | None = None) -> dict:
+        """Move the classified files of an upload into the job as new boards (+ unassigned files).
+        mode "fill" / "replace" + `target` (JQ-05): the files go into the existing board `target` instead –
+        "fill" only takes the roles the board lacks (the rest is listed as unused), "replace" swaps the
+        board's files of every role the upload brings (the old ones become unassigned); the board keeps
+        its name, placement and copies."""
+        if mode not in IMPORT_MODES or mode == "ask":
+            raise core.ActionError("invalid_mode", "mode: new | fill | replace.", 400)
+        if mode != "new" and prepared["boards"]:
+            return self._apply_into_board(job_id, prepared, mode, target)
         with self._lock:
             if not (self.root / check_job_id(job_id) / "meta.json").is_file():
                 raise core.ActionError("job_not_found", "Job neexistuje.", 404)
@@ -1601,6 +1665,110 @@ class JobStore:
             self._write(meta)
             pub = self._public(meta)
         pub["added_boards"] = added
+        return pub
+
+    def _apply_into_board(self, job_id: str, prepared: dict, mode: str, target) -> dict:
+        with self._lock:
+            if not (self.root / check_job_id(job_id) / "meta.json").is_file():
+                raise core.ActionError("job_not_found", "Job neexistuje.", 404)
+            meta = self._read(job_id)
+            self._editable(meta)
+            b = self._design(meta, target)
+            f = b["files"]
+            names = prepared.get("names") or {}
+            label = {"front": "přední měď", "back": "zadní měď", "outline": "obrys", "drills": "vrtání"}
+            # the files of the upload by role (several boards of one upload are merged; the first wins)
+            new_roles: dict = {}
+            new_drills: list = []
+            spare: list = []  # [(path, reason)] files of the upload the board does not take
+            for pb in prepared["boards"]:
+                for r in BOARD_ROLES:
+                    p = pb["files"].get(r)
+                    if not p:
+                        continue
+                    if r in new_roles:
+                        spare.append((p, "%s už je v nahraných souborech" % label[r]))
+                    else:
+                        new_roles[r] = p
+                new_drills += pb["drills"]
+            have_kinds = {d.get("kind") or guess_drill_kind(d["name"]) for d in f["drills"]}
+            why = "Nahrazeno novým souborem"
+            olds: list = []
+            changed: list = []
+            for r, p in new_roles.items():
+                if mode == "fill" and f.get(r):
+                    spare.append((p, "deska %s už má %s – pro výměnu zvol „Nahradit soubory desky“" % (b["name"], label[r])))
+                    continue
+                if f.get(r):
+                    olds.append(f[r])
+                f[r] = {"_path": p}
+                changed.append(r)
+            if new_drills:
+                if mode == "replace":
+                    olds += f["drills"]
+                    f["drills"] = [{"_path": d["path"], "kind": d["kind"]} for d in new_drills]
+                    changed.append("drills")
+                else:
+                    # fill: a drill file of a kind the board does not have yet (PTH + forgotten NPTH)
+                    covered = have_kinds | ({"pth", "npth"} if "mixed" in have_kinds else set())
+                    take_d = new_drills if not f["drills"] else \
+                        [d for d in new_drills if d["kind"] in ("pth", "npth") and d["kind"] not in covered]
+                    for d in new_drills:
+                        if not any(d is t for t in take_d):
+                            spare.append((d["path"], "deska %s už má vrtání – pro výměnu zvol „Nahradit soubory desky“" % b["name"]))
+                    if take_d:
+                        f["drills"] = f["drills"] + [{"_path": d["path"], "kind": d["kind"]} for d in take_d]
+                        changed.append("drills")
+            for o in olds:
+                meta["unassigned"].append({k: o[k] for k in ("name", "file", "size") if k in o} | {"reason": why})
+            inp = self.root / job_id / "input"
+            taken_names = {u["name"] for u in meta["unassigned"]}
+            for x in meta["boards"]:
+                taken_names.update(r["name"] for r in self._board_recs(x) if "name" in r)
+
+            def take(path: Path, sub: str, extra=None) -> dict:
+                d = inp / sub
+                d.mkdir(exist_ok=True)
+                disp = n0 = names.get(str(path), path.name)
+                i = 2
+                while disp in taken_names:
+                    stem, ext = os.path.splitext(n0)
+                    disp, i = "%s (%d)%s" % (stem, i, ext), i + 1
+                taken_names.add(disp)
+                base = safe_basename(disp)
+                stem, ext = os.path.splitext(base)
+                dest, i = d / base, 2
+                while dest.exists():
+                    dest, i = d / ("%s_%d%s" % (stem, i, ext)), i + 1
+                os.replace(path, dest)
+                return {"name": disp, "file": "%s/%s" % (sub, dest.name), "size": dest.stat().st_size} | (extra or {})
+
+            for r in BOARD_ROLES:
+                if f.get(r) and "_path" in f[r]:
+                    f[r] = take(Path(f[r]["_path"]), b["id"])
+            f["drills"] = [take(Path(d["_path"]), b["id"], {"kind": d["kind"] if d["kind"] in DRILL_KINDS else "mixed"})
+                           if "_path" in d else d for d in f["drills"]]
+            ignored = [{"path": Path(p), "name": names.get(str(p), Path(p).name), "reason": why_} for p, why_ in spare]
+            ignored += list(prepared["ignored"])
+            for ig in ignored:
+                p = ig.get("path")
+                if p is not None and Path(p).suffix.lower() in KEEP_UNASSIGNED_EXT and Path(p).is_file():
+                    meta["unassigned"].append(take(Path(p), "unassigned", {"reason": ig["reason"]}))
+            if meta["boards"][0] is b:  # the legacy per-role view must not point at a replaced file
+                for r in PCB_INPUTS:
+                    li = meta["inputs"].get(r)
+                    if li and not any(c["file"] == li.get("file") for c in self._board_recs(b)):
+                        del meta["inputs"][r]
+            meta["import_report"] = {
+                "ignored": [{"name": i["name"], "reason": i["reason"]} for i in ignored][:500],
+                "messages": list(prepared.get("messages") or [])[:200],
+                "boards": [], "into": {"board": b["id"], "name": b["name"], "mode": mode, "roles": changed},
+                "ts": time.time()}
+            self._touch_board(meta, b)
+            self._write(meta)
+        pub = self._remeasure(job_id, b["id"])
+        pub["added_boards"] = []
+        pub["into_board"] = {"board": b["id"], "name": b["name"], "mode": mode, "roles": changed}
         return pub
 
     @staticmethod

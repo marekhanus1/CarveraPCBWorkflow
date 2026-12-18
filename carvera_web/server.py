@@ -259,7 +259,7 @@ async def create_job(request):
     return _json(job, status=201)
 
 
-IMPORT_FIELDS = ("name", "type", "auto_name")
+IMPORT_FIELDS = ("name", "type", "auto_name", "mode", "target")
 
 
 async def _read_import(request, store: JobStore, skipped: list | None = None):
@@ -379,17 +379,33 @@ def _no_items_error(skipped: list) -> core.ActionError:
 @body_kind("multipart")
 @handle_errors
 async def add_boards(request):
-    """POST /api/jobs/{id}/boards (multipart `files`): add the boards found in the upload."""
+    """POST /api/jobs/{id}/boards (multipart `files`): add the boards found in the upload.
+    Optional fields (JQ-05): `mode` = new (default) | ask | fill | replace, `target` = board id.
+    ask: when the files match a board already in the job (same project / file names, or they bring
+    the roles an incomplete board lacks), nothing changes and the answer is 200 {"ok", "choice":
+    {"matches": [...], "boards": [names]}} – the page asks and uploads again with fill / replace / new."""
     store: JobStore = request.app[JOBS_KEY]
     job_id = request.match_info["job_id"]
     store.get(job_id)  # 404 / 400 before reading the upload
     skipped: list = []
-    _fields, imp, items = await _read_import(request, store, skipped)
+    fields, imp, items = await _read_import(request, store, skipped)
     try:
+        mode = fields.get("mode") or "new"
+        target = fields.get("target") or None
+        if mode not in jobs_mod.IMPORT_MODES:
+            raise core.ActionError("invalid_mode", "mode: new | ask | fill | replace.", 400)
+        if mode in ("fill", "replace") and not target:
+            raise core.ActionError("invalid_board_id", "Chybí deska (target), do které se soubory nahrají.", 400)
         if not items:
             raise _no_items_error(skipped)
         prepared = await _io(request, functools.partial(store.prepare_import, imp, items, skipped=skipped))
-        job = await _io(request, store.apply_import, job_id, prepared)
+        if mode == "ask":
+            matches = await _io(request, store.import_matches, job_id, prepared)
+            if matches:
+                return _json({"ok": True, "choice": {"matches": matches,
+                                                     "boards": [pb["name"] for pb in prepared["boards"]]}})
+            mode = "new"
+        job = await _io(request, store.apply_import, job_id, prepared, mode, target)
     finally:
         await _io(request, store.remove_import_dir, imp)
     return _json(job, status=201)
