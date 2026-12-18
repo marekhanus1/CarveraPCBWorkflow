@@ -410,8 +410,8 @@ def test_portrait_board_cli_adds_boards_hint(tmp_path, capsys):
     assert cli_main(["--job-dir", str(tmp_path / "j"), "--outline", str(_portrait_outline(tmp_path))]) == 1
     err = capsys.readouterr().err
     line = next(x for x in err.splitlines() if "jen otočená o 90°" in x)
-    assert line.startswith("error: ") and "v kroku 3 (Rozmístění)" in line
-    assert '--boards s "placement": {"x": 0, "y": 0, "rot": 90}' in line
+    assert line.startswith("error: ") and "v kroku 3" not in line and "Rozmístění" not in line
+    assert 'jen otočená o 90° – otoč ji v --boards: "placement": {"x": 0, "y": 0, "rot": 90}.' in line
 
 
 def test_portrait_board_unrotated_in_panel_is_rejected_with_hint(tmp_path):

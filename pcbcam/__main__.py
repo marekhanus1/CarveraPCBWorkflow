@@ -7,13 +7,14 @@ import math
 import sys
 
 from . import PcbCamError, ToolLibraryError, ValidationError, generate_job
-from .validate import ROTATE_CLI_HINT, is_rotation_message
+from .validate import ROTATE_CLI_HINT, ROTATE_HINT, is_rotation_message
 
 
 def _print_message(m: dict) -> None:
     text = m["message"]
     if is_rotation_message(m):
-        text += f" ({ROTATE_CLI_HINT})"
+        # web step reference -> CLI instruction
+        text = text.replace(ROTATE_HINT, ROTATE_CLI_HINT) if ROTATE_HINT in text else f"{text} ({ROTATE_CLI_HINT})"
     print(f"{m['level']}: {text}", file=sys.stderr)
 
 

@@ -647,6 +647,8 @@ function handleEvent(ev, opts = {}) {
       break;
     case "history_run_ended": {
       refreshLastRun();
+      refreshJobList();
+      if (typeof jbRunsChanged === "function") jbRunsChanged();
       // a run record was closed (or its result changed): the Historie page refreshes itself if it is shown
       const hp = window.CW_PAGES && window.CW_PAGES.historie;
       if (hp && typeof hp.onEvent === "function") hp.onEvent(ev);
@@ -1281,8 +1283,9 @@ function renderJobList() {
         ...jobWhoLine(j),
         el("div", { class: "job-item-chips" },
           el("span", { class: "chip " + (STATUS_CHIP[j.status] || "off"), text: STATUS_LABELS[j.status] || j.status }),
-          ...(j.sent && j.last_upload_at ? [el("span", { class: "chip info", title: j.uploads ? `odesláno ${j.uploads}×` : "",
-            text: `na SD ${new Date(j.last_upload_at * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })}` })] : []))));
+          ...(j.runs > 0 ? [el("span", { class: "chip plain", title: j.last_run ? `naposledy ${fmtWhen(j.last_run.started_at)}` : "",
+            text: `proběhlo ${j.runs}×` })] : []),
+          ...jobSdChip(j))));
     ul.append(li);
   }
 }
@@ -1290,10 +1293,19 @@ function jobListExtra(j) {
   const n = Array.isArray(j.boards) ? j.boards.length : (typeof j.boards === "number" ? j.boards : (j.board_count || 0));
   return (n > 1 ? ` · ${n} ${n >= 5 ? "desek" : "desky"}` : "") + (j.double_sided ? " · oboustranná" : "");
 }
+function jobHasSdChip(j) { return !!(j.sent && j.last_upload_at); }
+// V3-07: SD upload info lives only in the chip ("na SD 18:59"); the uploader goes to its title
+function jobSdChip(j) {
+  if (!jobHasSdChip(j)) return [];
+  const who = j.uploaded_by && typeof j.uploaded_by === "object" ? personLabel(j.uploaded_by) : "";
+  const title = [j.uploads ? `odesláno ${j.uploads}×` : "", who ? `naposledy ${who}` : ""].filter(Boolean).join(" · ");
+  return [el("span", { class: "chip info", title,
+    text: `na SD ${new Date(j.last_upload_at * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })}` })];
+}
 function jobWhoLine(j) {
   const parts = [];
   if (j.created_by && typeof j.created_by === "object") parts.push(`vytvořil ${personLabel(j.created_by)}`);
-  if (j.uploaded_by && typeof j.uploaded_by === "object") parts.push(`na SD ${personLabel(j.uploaded_by)}`);
+  if (!jobHasSdChip(j) && j.uploaded_by && typeof j.uploaded_by === "object") parts.push(`na SD ${personLabel(j.uploaded_by)}`);
   return parts.length ? [el("div", { class: "job-item-who", text: parts.join(" · ") })] : [];
 }
 function renderJobWho(j) {
@@ -1496,14 +1508,16 @@ function noteItems(items, opts = {}) {
     const row = el("li", { class: "warn see-step" }, icon("info"),
       el("span", { text: `${czCount(hidden, "nález je", "nálezy jsou", "nálezů je")} ${where}` }));
     if (opts.seenStep && typeof jbGoStep === "function") {
-      row.append(el("button", { type: "button", class: "btn ghost sm w-act", onclick: () => jbGoStep(opts.seenStep) }, "Zobrazit"));
+      row.append(el("button", { type: "button", class: "btn sm w-act", onclick: () => jbGoStep(opts.seenStep) }, "Zobrazit"));
     }
     return row;
   };
   if (!list.length) return hidden ? [seeRow()] : [];
   if (list.length === 1 && !hidden) return messageItems(list);
   // one line: "1 varování · 2 informace (+ 1 v kroku 1) ▸"
-  const worst = list[0].level;
+  // V3-02: the summary colour also counts findings shown in another step
+  const lv = [list[0].level, ...(seen ? all.filter((m) => seen.has(m.message)).map((m) => m.level) : [])];
+  const worst = MSG_LEVELS.find((l) => lv.includes(l));
   const d = el("details", { class: "notes lvl-" + worst },
     el("summary", {}, icon(worst === "info" ? "info" : "alert"),
       el("span", { text: messageCounts(list) + (hidden ? ` (+ ${hidden} ${where})` : "") }),

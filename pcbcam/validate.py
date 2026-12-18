@@ -472,9 +472,9 @@ def _read_drill(msgs: Messages, path, name: str | None) -> DrillData | None:
     return d
 
 
-# UI-neutral hint (shown in the web); the CLI appends ROTATE_CLI_HINT itself (pcbcam.__main__)
+# Web hint (step 3 of the job wizard); the CLI replaces it with ROTATE_CLI_HINT (pcbcam.__main__)
 ROTATE_HINT = "v kroku 3 (Rozmístění) ji otoč o 90°"
-ROTATE_CLI_HINT = 'v CLI: --boards s "placement": {"x": 0, "y": 0, "rot": 90}'
+ROTATE_CLI_HINT = 'otoč ji v --boards: "placement": {"x": 0, "y": 0, "rot": 90}'
 
 
 def is_rotation_message(m: dict) -> bool:
