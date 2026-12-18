@@ -630,7 +630,19 @@ function jbBuildCard(j, b) {
   c.cntMsg = el("div", { class: "hint jb-cnt-msg hidden" });
   minus.onclick = () => jbSetCount(c, jbPieces(c.board) - 1);
   plus.onclick = () => jbSetCount(c, jbPieces(c.board) + 1);
-  c.cntIn.addEventListener("change", () => jbSetCount(c, jbCountOf(c.cntIn.value)));
+  c.cntIn.addEventListener("change", () => {
+    const n = jbCountOf(c.cntIn.value);
+    // V6-03: "abc" / "2,5" / "60" stay in the field with a message (no silent jump back)
+    if (!Number.isFinite(n) || n < 1 || n > 50) { jbCountInvalid(c, "Počet kusů: celé číslo 1–50."); return; }
+    jbCountInvalid(c, "");
+    jbSetCount(c, n);
+  });
+  c.cntIn.addEventListener("blur", () => {
+    if (c.cntIn.getAttribute("aria-invalid") !== "true") return;
+    const bad = c.cntIn.value.trim(), n = jbPieces(c.board);
+    c.cntIn.value = String(n);
+    jbCountInvalid(c, `„${bad}“ není platný počet – vráceno na ${n}.`, false);
+  });
   c.cntIn.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); c.cntIn.blur(); } });
   c.cntMinus = minus; c.cntPlus = plus;
   c.count = el("div", { class: "jb-count", title: "Kolik stejných desek se vyfrézuje z jednoho cuprextitu" },
@@ -716,7 +728,7 @@ function jbFillCount(c, j, b) {
   const n = jbPieces(b);
   c.board = b;
   const busy = j.status === "generating" || c.cntBusy;
-  if (document.activeElement !== c.cntIn) c.cntIn.value = String(n);
+  if (document.activeElement !== c.cntIn && c.cntIn.getAttribute("aria-invalid") !== "true") c.cntIn.value = String(n);
   c.cntIn.disabled = busy;
   c.cntMinus.disabled = busy || n <= 1;
   c.cntPlus.disabled = busy || n >= 50;
@@ -724,19 +736,25 @@ function jbFillCount(c, j, b) {
   const stock = j.stock && j.stock.w > 0 && j.stock.h > 0;
   const stockSig = JSON.stringify(j.stock || null);
   if (c.cntErr && c.cntErrStock !== undefined && c.cntErrStock !== stockSig) c.cntErr = ""; // stale after a stock change
-  const msg = c.cntErr || (n > 1 && !stock ? "Vyber rozměr cuprextitu v kroku 3 – kopie se pak rozmístí automaticky." : "");
+  const msg = c.cntErr || c.cntNoteMsg || c.cntInfo || (n > 1 && !stock ? "Vyber rozměr cuprextitu v kroku 3 – kopie se pak rozmístí automaticky." : "");
   c.cntMsg.textContent = msg;
   c.cntMsg.classList.toggle("hidden", !msg);
-  c.cntMsg.classList.toggle("bad", !!c.cntErr);
+  c.cntMsg.classList.toggle("bad", !!(c.cntErr || c.cntNoteMsg));
 }
-// "3" -> 3; "2,5" / "abc" / "" -> NaN (the field goes back to the current count)
+// V6-03: message under the count ({text, invalid}); jbFillCount shows it (an error from the server wins)
+function jbCountInvalid(c, text, invalid = !!text) {
+  if (invalid) c.cntIn.setAttribute("aria-invalid", "true"); else c.cntIn.removeAttribute("aria-invalid");
+  c.cntNoteMsg = text || "";
+  if (currentJob) jbFillCount(c, currentJob, c.board);
+}
+// "3" -> 3; "2,5" / "abc" / "" -> NaN
 function jbCountOf(v) { const n = jbNum().parse(v); return Number.isInteger(n) ? n : NaN; }
 async function jbSetCount(c, n) {
   const b = c.board;
   if (!b || !Number.isFinite(n)) { if (currentJob) jbFillCount(c, currentJob, b); return; }
   n = Math.min(50, Math.max(1, n));
   if (n === jbPieces(b) || c.cntBusy) { if (currentJob) jbFillCount(c, currentJob, b); return; }
-  c.cntBusy = true; c.cntErr = "";
+  c.cntBusy = true; c.cntErr = ""; c.cntInfo = "";
   if (currentJob) jbFillCount(c, currentJob, b);
   try {
     const r = await jbPost(`/boards/${encodeURIComponent(b.id)}/copies`, { count: n });
@@ -746,6 +764,8 @@ async function jbSetCount(c, n) {
       c.cntErr = `Všechny kusy se na cuprextit${jbStockText(st) ? " " + jbStockText(st) : ""} nevejdou${ov ? ` (${ov} ${ov === 1 ? "deska leží" : ov < 5 ? "desky leží" : "desek leží"} vpravo mimo něj)` : ""} – v kroku 3 zvětši rozměr nebo kusy uber.`;
       c.cntErrStock = JSON.stringify((jbUnwrap(r) || {}).stock || null);
     }
+    // V6-07: new copies go into free space; only when they do not fit there everything is re-arranged
+    if (r && r.rearranged && r.fits !== false) c.cntInfo = "Nové kopie se vedle rozmístěných desek nevešly – všechny desky se rozmístily znovu (krok 3).";
     if (n > 1) JB.open.layout = true; // show where the copies went
     c.cntBusy = false;
     jbApply(jbUnwrap(r));

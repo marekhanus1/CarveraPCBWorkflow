@@ -268,3 +268,51 @@ def test_send_state_double_sided_and_legacy_records():
         {"file": "x.nc", "output": 0, "status": "done", "ts": 90.0}, {"file": "y.nc", "output": 0, "status": "done", "ts": 110.0}]}
     st = _send_state(legacy, 1)
     assert st["upload_current"] is True and st["outputs"][0]["last_send"]["file"] == "y.nc"
+
+
+def test_more_copies_keep_the_boards_placed_by_hand(tmp_path):
+    """V6-07: a new copy goes into free space; a board dragged by hand stays where it is. Only when the
+    copies do not fit beside it is everything re-arranged, and the answer says so (`rearranged`)."""
+    files = [(DATA / "test-F_Cu.gbr", "test-F_Cu.gbr"), (DATA / "test-Edge_Cuts.gbr", "test-Edge_Cuts.gbr"),
+             (DATA / "test-PTH.drl", "test-PTH.drl")]
+
+    async def main():
+        async with Env(tmp_path / "e") as env:
+            job = await env.post_files("/api/jobs", files)
+            jid = job["id"]
+            meta = env.store._read(jid)
+            meta["boards"][0]["size"] = {"w": 30.0, "h": 20.0}
+            env.store._write(meta)
+            await env.call("POST", "/api/jobs/%s/layout" % jid, {"stock": {"w": 100, "h": 70}, "spacing": 3,
+                                                               "placements": {"b1": {"x": 40, "y": 30, "rot": 0}}})
+            job = await env.call("POST", "/api/jobs/%s/boards/b1/copies" % jid, {"count": 3})
+            by = {b["id"]: b for b in job["boards"]}
+            assert by["b1"]["placement"] == {"x": 40, "y": 30, "rot": 0}
+            assert job["rearranged"] is False and job["fits"] is True
+            rects = []
+            for b in job["boards"]:
+                p = b["placement"]
+                w, h = (20, 30) if p["rot"] % 180 else (30, 20)
+                assert 0 <= p["x"] and p["x"] + w <= 100 and 0 <= p["y"] and p["y"] + h <= 70
+                for (x, y, rw, rh) in rects:  # apart by the spacing
+                    assert p["x"] >= x + rw + 3 - 1e-6 or x >= p["x"] + w + 3 - 1e-6 \
+                        or p["y"] >= y + rh + 3 - 1e-6 or y >= p["y"] + h + 3 - 1e-6
+                rects.append((p["x"], p["y"], w, h))
+            # 9 pieces do not fit around the board in the middle -> all re-arranged (and said so)
+            job = await env.call("POST", "/api/jobs/%s/boards/b1/copies" % jid, {"count": 9})
+            assert job["rearranged"] is True and len(job["boards"]) == 9
+
+    run(main())
+
+
+def test_place_free_helper():
+    from carvera_web.jobs import _layout_ok, _place_free
+
+    stock = {"w": 100, "h": 50}
+    assert _place_free([], 30, 20, [0], stock, 2) == {"x": 0.0, "y": 0.0, "rot": 0}
+    assert _place_free([(0, 0, 30, 20)], 30, 20, [0], stock, 2) == {"x": 32.0, "y": 0.0, "rot": 0}
+    assert _place_free([(0, 0, 100, 40)], 30, 20, [0, 90], stock, 2) is None
+    assert _place_free([(0, 0, 90, 50)], 30, 5, [0, 90], {"w": 100, "h": 50}, 2) == {"x": 92.0, "y": 0.0, "rot": 90}
+    assert _layout_ok([(0, 0, 10, 10), (10, 0, 10, 10)], stock, 2) is True
+    assert _layout_ok([(0, 0, 10, 10), (5, 5, 10, 10)], stock, 2) is False
+    assert _layout_ok([(95, 0, 10, 10)], stock, 2) is False

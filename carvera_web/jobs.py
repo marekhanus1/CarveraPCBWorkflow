@@ -767,6 +767,38 @@ def _send_state(meta: dict, n_outputs: int, outdated: bool = False) -> dict:
             "upload_stale": stale}
 
 
+def _layout_ok(rects: list, stock: dict, spacing: float) -> bool:
+    """All rects (x, y, w, h) inside the stock and apart (a gap of at least ~0 mm; `spacing` is the wish)."""
+    eps = 1e-6
+    for i, a in enumerate(rects):
+        if a[0] < -eps or a[1] < -eps or a[0] + a[2] > float(stock["w"]) + eps or a[1] + a[3] > float(stock["h"]) + eps:
+            return False
+        for bb in rects[i + 1:]:
+            if a[0] < bb[0] + bb[2] - eps and bb[0] < a[0] + a[2] - eps and a[1] < bb[1] + bb[3] - eps and bb[1] < a[1] + a[3] - eps:
+                return False
+    return True
+
+
+def _place_free(rects: list, w: float, h: float, rots: list, stock: dict, spacing: float):
+    """V6-07: first free spot (bottom-left first) for a w×h board on the stock next to the placed boards
+    `rects` [(x, y, w, h)], keeping `spacing` mm from them; tries the rotations `rots` (deg) in order.
+    Returns {"x", "y", "rot"} or None when nothing is free. Candidates: 0 and every right / top edge + spacing."""
+    eps = 1e-6
+    sw, sh = float(stock["w"]), float(stock["h"])
+    for rot in rots:
+        bw, bh = (h, w) if rot % 180 else (w, h)
+        xs = sorted({0.0} | {r[0] + r[2] + spacing for r in rects})
+        ys = sorted({0.0} | {r[1] + r[3] + spacing for r in rects})
+        for y in ys:
+            for x in xs:
+                if x + bw > sw + eps or y + bh > sh + eps:
+                    continue
+                if all(x >= r[0] + r[2] + spacing - eps or r[0] >= x + bw + spacing - eps
+                       or y >= r[1] + r[3] + spacing - eps or r[1] >= y + bh + spacing - eps for r in rects):
+                    return {"x": round(x, 3), "y": round(y, 3), "rot": rot}
+    return None
+
+
 def _sd_base(meta: dict, outs: list, output: int) -> str:
     """Base of the SD file name of program `output`: the job name; a double-sided job adds the side as
     the files and the page call it – <name>_A_top_<time>.nc / <name>_B_bottom_<time>.nc (V5-08)."""
@@ -2214,6 +2246,7 @@ class JobStore:
         panel = _pcbcam_module("panel")
         fits = None
         overflow = []
+        rearranged = False
         with self._lock:
             meta = self._read(job_id)
             self._editable(meta)
@@ -2236,7 +2269,40 @@ class JobStore:
                         "copy_index": i, "rev": b["rev"], "size": None, "drill_sizes": None, "placement": p,
                         "files": {"front": None, "back": None, "outline": None, "drills": []}})
                 sizes = self._sizes(meta)
-                if meta.get("stock") and sizes and panel is not None and hasattr(panel, "auto_arrange"):
+                # V6-07: the boards already placed (dragged by hand) stay; new copies go into free space
+                placed_free = False
+                new_ids = {x["id"] for x in meta["boards"] if x.get("copy_of") == board_id
+                           and int(x.get("copy_index") or 0) > cur}
+                size = b.get("size")
+                if meta.get("stock") and size and size.get("w") and size.get("h"):
+                    spacing = meta.get("spacing") if meta.get("spacing") is not None else DEFAULT_SPACING_MM
+                    rects = []
+                    for x in meta["boards"]:
+                        if x["id"] in new_ids:
+                            continue
+                        sz = _rotated_size(_resolved(meta, x).get("size"), x["placement"]["rot"])
+                        if sz:
+                            rects.append((x["placement"]["x"], x["placement"]["y"], sz["w"], sz["h"]))
+                    rot0 = int(b["placement"].get("rot") or 0)
+                    got = {}
+                    # a layout that is already broken (overlap / outside the stock) is arranged anew
+                    ok_layout = _layout_ok(rects, meta["stock"], float(spacing))
+                    for x in meta["boards"] if ok_layout else []:
+                        if x["id"] not in new_ids:
+                            continue
+                        p = _place_free(rects, float(size["w"]), float(size["h"]), [rot0, (rot0 + 90) % 360],
+                                        meta["stock"], float(spacing))
+                        if p is None:
+                            break
+                        got[x["id"]] = p
+                        sz = _rotated_size(size, p["rot"])
+                        rects.append((p["x"], p["y"], sz["w"], sz["h"]))
+                    if len(got) == len(new_ids):
+                        for x in meta["boards"]:
+                            if x["id"] in got:
+                                x["placement"] = validate_placement(got[x["id"]])
+                        placed_free = True  # fits: from the layout check of the whole stock
+                if not placed_free and meta.get("stock") and sizes and panel is not None and hasattr(panel, "auto_arrange"):
                     spacing = meta.get("spacing") or DEFAULT_SPACING_MM
                     try:
                         res = panel.auto_arrange(sizes, meta["stock"], spacing=spacing, allow_rotate=True)
@@ -2244,6 +2310,7 @@ class JobStore:
                         log.warning("auto_arrange for copies failed: %s", e)
                         res = None
                     if res:
+                        rearranged = True
                         for bid, p in (res.get("placements") or {}).items():
                             x = next((y for y in meta["boards"] if y["id"] == bid), None)
                             if x is not None:
@@ -2258,6 +2325,7 @@ class JobStore:
         pub["layout_messages"] = msgs
         pub["fits"] = fits if fits is not None else not any(m.get("level") == "error" for m in msgs)
         pub["overflow"] = overflow
+        pub["rearranged"] = rearranged  # V6-07: the new copies did not fit beside the others -> all re-arranged
         return pub
 
     @staticmethod

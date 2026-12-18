@@ -73,6 +73,9 @@ function cwLayoutEditor(opts) {
   const spIn = numInput(); spLab.append(spIn);
   spIn.title = "0 až 50 mm";
   tools.append(presetLab, wLab, hLab, spLab);
+  // V6-03: what is wrong with a typed number (the text stays in the field until fixed; leaving the field
+  // with a wrong value puts the last good value back and says so here)
+  const spErr = mk("div", "hint bad le-inerr hidden"); spErr.setAttribute("aria-live", "polite");
 
   const actions = mk("div", "btnrow le-actions");
   const bAuto = mk("button", "btn sm", "Rozmístit automaticky"); bAuto.type = "button";
@@ -118,7 +121,13 @@ function cwLayoutEditor(opts) {
     + "zarovná její hrany k okrajům ostatních desek a cuprextitu, případně na mezeru od nich. "
     + "Šipky posunou o 1 mm, Shift+šipky o 0,1 mm, R otočí o 90°. "
     + "Počátek (0, 0) je levý dolní roh cuprextitu – tam nastav v Controlleru work origin.");
-  root.append(tools, actions, wrap, msgBox, help);
+  root.append(tools, spErr, actions, wrap, msgBox, help);
+
+  function setFieldErr(inp, box, text, invalid = !!text) {
+    if (invalid) inp.setAttribute("aria-invalid", "true"); else inp.removeAttribute("aria-invalid");
+    box.textContent = text || "";
+    box.classList.toggle("hidden", !text);
+  }
 
   // ---------------------------------------------------------------- geometry
   function boardSize(b) {
@@ -279,12 +288,16 @@ function cwLayoutEditor(opts) {
         e.del = del;
         ctr.append(xl, yl, e.rotLab, rb, del);
         e.probs = mk("div", "le-probs");
-        e.row.append(head, ctr, e.probs);
+        e.inErr = mk("div", "hint bad le-inerr hidden"); e.inErr.setAttribute("aria-live", "polite");
+        e.row.append(head, ctr, e.inErr, e.probs);
         e.row.addEventListener("click", (ev) => { if (ev.target === e.row || ev.target.closest(".le-row-h")) select(b.id, true); });
         const onNum = (axis, inp) => {
+          const AX = axis.toUpperCase();
           const commit = () => {
             const v = parseNum(inp.value);
-            if (!Number.isFinite(v)) { renderStage(); return; }
+            // V6-03: a wrong value is not swallowed – the field says what is expected
+            if (!Number.isFinite(v)) { setFieldErr(inp, e.inErr, `${AX}: zadej číslo v mm, např. 12,5.`); return; }
+            setFieldErr(inp, e.inErr, "");
             const p = S.place[b.id] || (S.place[b.id] = { x: 0, y: 0, rot: 0 });
             p[axis] = Math.round(v * 100) / 100;
             changed();
@@ -292,7 +305,14 @@ function cwLayoutEditor(opts) {
           inp.addEventListener("change", commit);
           inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); commit(); } });
           inp.addEventListener("focus", () => select(b.id, false));
-          inp.addEventListener("blur", () => renderStage()); // KA-01: "12.5" typed -> "12,5" once left
+          inp.addEventListener("blur", () => {
+            if (inp.getAttribute("aria-invalid") === "true") {
+              const bad = inp.value.trim();
+              const p = S.place[b.id] || { x: 0, y: 0 };
+              setFieldErr(inp, e.inErr, `„${bad}“ není číslo – ${AX} vráceno na ${fmt(p[axis] || 0, "mm")}.`, false);
+            }
+            renderStage(); // KA-01: "12.5" typed -> "12,5" once left
+          });
         };
         onNum("x", e.xIn); onNum("y", e.yIn);
         boardEls.set(b.id, e);
@@ -586,9 +606,17 @@ function cwLayoutEditor(opts) {
   for (const inp of [wIn, hIn, spIn]) inp.addEventListener("blur", () => setTimeout(renderTools, 0));
   spIn.addEventListener("change", () => {
     const v = parseNum(spIn.value);
-    if (!(v >= 0) || v > 50) { spIn.value = inVal(S.spacing); return; }
+    // V6-03: keep the typed text and say what is wrong (it used to jump back silently)
+    if (!(v >= 0) || v > 50) { setFieldErr(spIn, spErr, "Mezera: zadej číslo 0 až 50 mm, např. 3,5."); return; }
+    setFieldErr(spIn, spErr, "");
     S.spacing = v;
     changed();
+  });
+  spIn.addEventListener("blur", () => {
+    if (spIn.getAttribute("aria-invalid") !== "true") return;
+    const bad = spIn.value.trim();
+    spIn.value = inVal(S.spacing);
+    setFieldErr(spIn, spErr, `„${bad}“ není platná mezera – vráceno na ${fmt(S.spacing, "mm")}.`, false);
   });
   bAuto.onclick = () => autoArrange();
   async function autoArrange() {
