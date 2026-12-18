@@ -10,12 +10,13 @@ of a run appends its full record again, the last line of an id wins; the file is
     started_at / ended_at (ISO UTC), started_ts / ended_ts / updated_ts (epoch s), duration_s,
     result "completed" | "aborted" | "alarm" | "disconnected" (None while running),
     end_reason (event source, "unknown" for an end nobody saw),
-    tools [{number, name, cut_length_mm, plunges, used}], tool_changes, pauses, pause_s, max_pct,
+    tools [{number, name, cut_length_mm, plunges, used}], tool_changes, pauses, pause_s,
+    tool_wait_s (time in the state "Tool" = waiting for / doing a tool change, from snapshots), max_pct,
     connection_lost, resumed, est_time_s, boot,
     alarm_message (text of the machine alarm that ended the run, from the hub's `alarm` event / the
     snapshot's alarm_message; None otherwise), waiting_tool (tool number of a tool change that was
     cancelled by the end of the run = the machine was waiting for it; None otherwise).
-Fields added later (alarm_message, waiting_tool, tools[].plunges / used) are missing in older records;
+Fields added later (alarm_message, waiting_tool, tool_wait_s, tools[].plunges / used) are missing in older records;
 readers treat a missing value as None (used: unknown = counted as used).
 
 Restart: a run still open in the file (the web/Controller stopped during a job) is continued when the
@@ -39,8 +40,11 @@ otherwise `wear_limit_m` read as drilled depth: holes × |depth_mm| of the libra
 
 Endpoints (GET only, behind security.security_middleware like every route; same-origin only):
     GET /api/history?limit=50&offset=0&user=&team=&result=&job_id=&from=YYYY-MM-DD&to=YYYY-MM-DD
-        (from/to = local start date, the same rule as /api/stats; job_id = hub job id)
+        (from/to = local start date, the same rule as /api/stats; job_id = hub job id;
+        result = one of RESULTS, "running", or "unfinished" = aborted + alarm + disconnected)
     GET /api/stats?from=YYYY-MM-DD&to=YYYY-MM-DD
+        totals {runs, completed, aborted, alarm, disconnected, unfinished, machine_time_s, pause_s,
+        tool_wait_s}, by_month, tools
 Hub event `history_run_ended {run}` is published when a run ends (or its result changes later).
 """
 
@@ -66,6 +70,8 @@ log = logging.getLogger("carvera_web.history")
 DEFAULT_HISTORY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "history")
 HISTORY_FILE = "history.jsonl"
 RESULTS = ("completed", "aborted", "alarm", "disconnected")
+UNFINISHED = ("aborted", "alarm", "disconnected")  # HS-04: "Nedokončeno" = every end but completed
+TOOL_STATE = "Tool"  # waiting for / doing a tool change (time -> tool_wait_s)
 PAUSE_STATES = ("Pause", "Hold", "Paused", "Hold:0", "Hold:1")
 HEARTBEAT_S = 300.0  # running run is re-saved this often (restart then knows roughly when it ended)
 ALARM_UPGRADE_S = 5.0  # alarm event this long after an "aborted" end turns it into "alarm"
@@ -239,6 +245,7 @@ class HistoryRecorder:
         self._last_ended: dict | None = None
         self._last_snap: dict = {}
         self._in_pause_since: float | None = None
+        self._in_tool_since: float | None = None
         if self._orphans:
             log.info("history: %d run(s) open from the previous start – waiting for job_resumed",
                      len(self._orphans))
@@ -262,7 +269,7 @@ class HistoryRecorder:
             "id": _new_id(ts), "job_id": None, "job_name": None, "file": _base(file) or _base(snap.get("file")),
             "operator": None, "started_at": iso(ts), "started_ts": ts, "ended_at": None, "ended_ts": None,
             "duration_s": None, "result": None, "end_reason": None, "tools": [], "tool_changes": 0,
-            "pauses": 0, "pause_s": 0.0, "max_pct": None, "connection_lost": False, "resumed": 1 if resumed else 0,
+            "pauses": 0, "pause_s": 0.0, "tool_wait_s": 0.0, "max_pct": None, "connection_lost": False, "resumed": 1 if resumed else 0,
             "est_time_s": None, "boot": getattr(self.hub, "boot", None),
             "alarm_message": None, "waiting_tool": None,
             "_alarm": False, "_lengths": None, "_plunges": None, "_sections": None, "_gcode_tools": None,
@@ -419,6 +426,9 @@ class HistoryRecorder:
         if self._in_pause_since is not None and run is self.current:
             run["pause_s"] = round(run["pause_s"] + max(0.0, ts - self._in_pause_since), 1)
             self._in_pause_since = None
+        if self._in_tool_since is not None and run is self.current:
+            run["tool_wait_s"] = round((_num(run.get("tool_wait_s")) or 0.0) + max(0.0, ts - self._in_tool_since), 1)
+            self._in_tool_since = None
         run["result"] = result
         run["end_reason"] = reason
         if result == "completed":
@@ -462,6 +472,7 @@ class HistoryRecorder:
                     ended.append(cur)
                 self.current = self._new_run(ev.get("file") or "", ts)
                 self._in_pause_since = None
+                self._in_tool_since = None
                 self._save(self.current)
             elif t == "job_resumed":
                 if cur is None:
@@ -585,6 +596,14 @@ class HistoryRecorder:
                     cur["pause_s"] = round(cur["pause_s"] + max(0.0, now - self._in_pause_since), 1)
                     self._in_pause_since = None
                     self._save(cur)
+                # HS-04: time spent in the tool-change state is not machining either
+                if state == TOOL_STATE:
+                    if self._in_tool_since is None:
+                        self._in_tool_since = now
+                elif self._in_tool_since is not None:
+                    cur["tool_wait_s"] = round((_num(cur.get("tool_wait_s")) or 0.0) + max(0.0, now - self._in_tool_since), 1)
+                    self._in_tool_since = None
+                    self._save(cur)
                 if now - (cur.get("updated_ts") or 0) >= HEARTBEAT_S:
                     self._save(cur)
         for run in ended:
@@ -641,7 +660,7 @@ def public_run(run: dict, now: float | None = None) -> dict:
                    "plunges": t.get("plunges"), "used": t.get("used")}
                   for t in run.get("tools") or []],
         "tool_changes": int(run.get("tool_changes") or 0), "pauses": int(run.get("pauses") or 0),
-        "pause_s": run.get("pause_s") or 0.0, "progress_pct": run.get("max_pct"),
+        "pause_s": run.get("pause_s") or 0.0, "tool_wait_s": run.get("tool_wait_s") or 0.0, "progress_pct": run.get("max_pct"),
         "connection_lost": bool(run.get("connection_lost")), "est_time_s": run.get("est_time_s"),
         "alarm_message": run.get("alarm_message") or None, "waiting_tool": run.get("waiting_tool"),
     }
@@ -674,7 +693,9 @@ def query_history(runs: list[dict], limit: int = 50, offset: int = 0, user: str 
         items = [r for r in items if isinstance(r.get("operator"), dict) and _fold(r["operator"].get("name")) == _fold(user)]
     if team:
         items = [r for r in items if isinstance(r.get("operator"), dict) and _fold(r["operator"].get("team")) == _fold(team)]
-    if result:
+    if result == "unfinished":
+        items = [r for r in items if r.get("result") in UNFINISHED]
+    elif result:
         items = [r for r in items if (r.get("result") or "running") == result]
     return {"items": [public_run(r, now) for r in items[offset: offset + limit]], "total": len(items)}
 
@@ -694,7 +715,8 @@ def compute_stats(runs: list[dict], date_from: date | None = None, date_to: date
 
     Deliberately no per-user / per-team breakdown (privacy); per-run operator is in /api/history."""
     limits = limits or {}
-    totals = {"runs": 0, "completed": 0, "aborted": 0, "alarm": 0, "disconnected": 0, "machine_time_s": 0.0}
+    totals = {"runs": 0, "completed": 0, "aborted": 0, "alarm": 0, "disconnected": 0, "unfinished": 0,
+              "machine_time_s": 0.0, "pause_s": 0.0, "tool_wait_s": 0.0}
     months: dict[str, dict] = {}
     tools: dict[int, dict] = {}
     for r in runs:
@@ -706,7 +728,18 @@ def compute_stats(runs: list[dict], date_from: date | None = None, date_to: date
         dur = _num(r.get("duration_s")) or 0.0
         totals["runs"] += 1
         totals[r["result"]] += 1
+        if r["result"] in UNFINISHED:
+            totals["unfinished"] += 1
         totals["machine_time_s"] += dur
+        # pauses / tool changes are part of the machine time (HS-04: shown as "z toho …"), never more than it
+        idle = (_num(r.get("pause_s")) or 0.0) + (_num(r.get("tool_wait_s")) or 0.0)
+        if idle > dur > 0:
+            k = dur / idle
+            totals["pause_s"] += (_num(r.get("pause_s")) or 0.0) * k
+            totals["tool_wait_s"] += (_num(r.get("tool_wait_s")) or 0.0) * k
+        elif dur > 0:
+            totals["pause_s"] += _num(r.get("pause_s")) or 0.0
+            totals["tool_wait_s"] += _num(r.get("tool_wait_s")) or 0.0
         mkey = local.strftime("%Y-%m")
         m = months.setdefault(mkey, {"month": mkey, "runs": 0, "machine_time_s": 0.0})
         m["runs"] += 1
@@ -723,7 +756,9 @@ def compute_stats(runs: list[dict], date_from: date | None = None, date_to: date
             agg["holes"] += int(_num(t.get("plunges")) or 0)
 
     def _r(d):
-        d["machine_time_s"] = round(d["machine_time_s"], 1)
+        for k in ("machine_time_s", "pause_s", "tool_wait_s"):
+            if k in d:
+                d[k] = round(d[k], 1)
         return d
 
     tool_list = []
@@ -784,8 +819,9 @@ async def get_history(request):
         limit = _int_param(request, "limit", 50, 1, MAX_LIMIT)
         offset = _int_param(request, "offset", 0, 0, 10 ** 9)
         result = request.query.get("result", "").strip()
-        if result and result not in RESULTS + ("running",):
-            raise core.ActionError("invalid_result", "Výsledek musí být jeden z: %s." % ", ".join(RESULTS + ("running",)), 400)
+        if result and result not in RESULTS + ("running", "unfinished"):
+            raise core.ActionError("invalid_result", "Výsledek musí být jeden z: %s."
+                                   % ", ".join(RESULTS + ("running", "unfinished")), 400)
         job_id = request.query.get("job_id", "").strip()
         if job_id and not JOB_ID_RE.match(job_id):
             raise core.ActionError("invalid_job_id", "Neplatné id jobu.", 400)

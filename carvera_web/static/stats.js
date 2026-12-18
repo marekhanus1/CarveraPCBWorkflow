@@ -9,6 +9,8 @@
     completed: ["dokončeno", "idle"], aborted: ["přerušeno", "tool"], alarm: ["alarm", "alarm"],
     disconnected: ["odpojeno", "off"], running: ["běží", "run"],
   };
+  // HS-04: list filter of the "Nedokončeno" tile (server: aborted + alarm + disconnected)
+  const UNFINISHED = "unfinished";
   const PERIODS = [["7d", "7 dní"], ["30d", "30 dní"], ["year", "Tento rok"], ["all", "Vše"], ["custom", "Vlastní"]];
   // suffix of the run count under the list ("10 z 14 běhů za 30 dní")
   const PERIOD_SUFFIX = { "7d": " za 7 dní", "30d": " za 30 dní", year: " za tento rok", custom: " za zvolené období", all: "" };
@@ -128,6 +130,7 @@
     refs.tools = el("div", { class: "hs-tablewrap" });
 
     refs.resSel = el("select", { id: "hs-result", "aria-label": "Výsledek" }, el("option", { value: "", text: "Všechny výsledky" }),
+      el("option", { value: UNFINISHED, text: "nedokončeno (přerušeno, alarm, odpojeno)" }),
       ...Object.entries(RESULT).map(([k, [label]]) => el("option", { value: k, text: label })));
     refs.resSel.addEventListener("change", () => { st.result = refs.resSel.value; save(); shown = PAGE; loadHistory(); });
     refs.hist = el("div", { class: "hs-list" });
@@ -196,9 +199,16 @@
     setBanner("");
     renderStats(s && typeof s === "object" ? s : null);
   }
-  function tile(k, v, sub, cls) {
-    return el("div", { class: "hs-tile" + (cls ? " " + cls : "") }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v }),
-      sub ? el("div", { class: "s", text: sub }) : null);
+  function tile(k, v, sub, cls, onclick, title) {
+    const parts = [el("div", { class: "k", text: k }), el("div", { class: "v", text: v }), sub ? el("div", { class: "s", text: sub }) : null];
+    if (!onclick) return el("div", { class: "hs-tile" + (cls ? " " + cls : "") }, ...parts);
+    // HS-04: a clickable tile is a real button (keyboard, screen reader) that sets the list filter
+    return el("button", { type: "button", class: "hs-tile hs-tile-btn" + (cls ? " " + cls : ""), title, onclick }, ...parts);
+  }
+  // HS-04: "Nedokončeno" tile -> list filter + scroll to the list
+  function showUnfinished() {
+    st.result = UNFINISHED; save(); syncControls(); shown = PAGE; loadHistory();
+    if (refs.histCard && refs.histCard.scrollIntoView) refs.histCard.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   // LH-10: no runs -> one explanatory card instead of zero tiles and three empty cards
   function renderEmpty(s) {
@@ -221,12 +231,21 @@
   function renderStats(s) {
     renderEmpty(s);
     const t = (s && s.totals) || {};
-    const runs = n(t.runs), bad = n(t.aborted) + n(t.alarm);
+    const runs = n(t.runs);
+    // HS-04: Dokončeno + Nedokončeno = Běhy (a lost connection is an unfinished run too)
+    const bad = typeof t.unfinished === "number" ? t.unfinished : n(t.aborted) + n(t.alarm) + n(t.disconnected);
+    const breakdown = [[t.aborted, "zastaveno"], [t.alarm, "alarm"], [t.disconnected, plural(n(t.disconnected), "výpadek", "výpadky", "výpadků")]]
+      .filter(([v]) => n(v) > 0).map(([v, label]) => `${intFmt(v)} ${label}`).join(" · ");
+    // HS-04: pauses and tool changes are part of the machine time – say how much
+    const idle = n(t.pause_s) + n(t.tool_wait_s);
+    const timeSub = [typeof t.cut_time_s === "number" ? `z toho řez ${fmtDur(t.cut_time_s)}` : "",
+      idle >= 1 ? `z toho pauzy a výměny ${fmtDur(idle)}` : ""].filter(Boolean).join(" · ");
     refs.tiles.replaceChildren(
       tile("Běhy", s ? intFmt(runs) : "–"),
       tile("Dokončeno", s ? intFmt(t.completed) : "–", s && runs ? `${Math.round((n(t.completed) / runs) * 100)} %` : null, "t-ok"),
-      tile("Přerušeno / alarm", s ? `${intFmt(t.aborted)} / ${intFmt(t.alarm)}` : "–", s && runs ? `${Math.round((bad / runs) * 100)} % běhů` : null, bad ? "t-bad" : ""),
-      tile("Strojový čas", s ? fmtDur(t.machine_time_s) : "–", s && typeof t.cut_time_s === "number" ? `z toho řez ${fmtDur(t.cut_time_s)}` : null));
+      tile("Nedokončeno", s ? intFmt(bad) : "–", s && runs ? (bad ? breakdown : "vše dokončeno") : null, bad ? "t-bad" : "",
+        s && bad ? showUnfinished : null, "Zobrazit nedokončené běhy v seznamu"),
+      tile("Strojový čas", s ? fmtDur(t.machine_time_s) : "–", s && timeSub ? timeSub : null));
     refs.chart.replaceChildren(chart(s && Array.isArray(s.by_month) ? s.by_month : []));
     refs.tools.replaceChildren(toolTable(s && Array.isArray(s.tools) ? s.tools : []));
   }

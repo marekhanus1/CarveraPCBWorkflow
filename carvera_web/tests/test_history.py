@@ -326,7 +326,7 @@ def test_stats_aggregation_and_date_filter():
             dict(_rec(5, "2026-12-03"), result=None)]  # running: not in stats
     st = history.compute_stats(runs)
     assert st["totals"] == {"runs": 4, "completed": 1, "aborted": 1, "alarm": 1, "disconnected": 1,
-                            "machine_time_s": 105.0}
+                            "unfinished": 3, "machine_time_s": 105.0, "pause_s": 0.0, "tool_wait_s": 0.0}
     assert "by_user" not in st and "by_team" not in st  # no per-person aggregation
     assert st["by_month"] == [{"month": "2026-11", "runs": 2, "machine_time_s": 90.0},
                               {"month": "2026-12", "runs": 2, "machine_time_s": 15.0}]

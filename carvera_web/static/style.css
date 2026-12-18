@@ -1124,3 +1124,8 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 .tool-seq { margin: -8px 0 14px; font-size: var(--fs-sm-up); color: var(--muted); }
 .tool-seq b { color: var(--fg); }
 @media (max-width: 720px) { .tool-seq { text-align: center; } }
+
+/* HS-04: clickable Historie tile ("Nedokončeno" -> list filter); look of .hs-tile stays (extra.css) */
+#view-historie button.hs-tile-btn { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+#view-historie button.hs-tile-btn:hover { background: var(--hover); }
+#view-historie button.hs-tile-btn .s { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }

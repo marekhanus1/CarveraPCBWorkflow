@@ -215,3 +215,59 @@ def test_fake_alarm_scenario_stores_message(tmp_path):
             (it,) = j["items"]
             assert it["result"] == "alarm" and "limit switch" in (it["alarm_message"] or "")
     run(go())
+
+
+# ------------------------------------------------------------------------------ HS-04
+def test_unfinished_total_and_filter():
+    runs = [_rec(1, "2026-12-01"), _rec(2, "2026-12-02", "aborted"), _rec(3, "2026-12-03", "aborted"),
+            _rec(4, "2026-12-04", "alarm"), _rec(5, "2026-12-05", "disconnected"),
+            dict(_rec(6, "2026-12-06"), result=None)]  # running: neither in stats nor "unfinished"
+    t = history.compute_stats(runs)["totals"]
+    assert t["runs"] == 5 and t["completed"] == 1 and t["unfinished"] == 4
+    assert t["completed"] + t["unfinished"] == t["runs"]  # the tiles add up (disconnected included)
+    out = history.query_history(runs, result="unfinished")
+    assert out["total"] == 4 and {i["result"] for i in out["items"]} == {"aborted", "alarm", "disconnected"}
+
+
+def test_pause_and_tool_wait_totals_capped_by_duration():
+    runs = [dict(_rec(1, "2026-12-01", dur=600.0), pause_s=60.0, tool_wait_s=120.0),
+            dict(_rec(2, "2026-12-02", dur=100.0), pause_s=150.0, tool_wait_s=50.0),  # bad data: > duration
+            _rec(3, "2026-12-03", dur=30.0)]  # older record without the fields
+    t = history.compute_stats(runs)["totals"]
+    assert t["machine_time_s"] == 730.0
+    assert t["pause_s"] == 60.0 + 75.0 and t["tool_wait_s"] == 120.0 + 25.0
+    assert t["pause_s"] + t["tool_wait_s"] <= t["machine_time_s"]
+
+
+def test_tool_state_time_recorded():
+    from .test_history import make as _make
+    hub, rec, clock, _ = _make()
+    base = {"ready": True, "connected": True, "file": "/sd/gcodes/p.nc", "tool": 1}
+    hub.publish(dict(base, state="Idle", playing=False))
+    clock.t = 1
+    hub.publish(dict(base, state="Run", playing=True))
+    clock.t = 5
+    hub.publish(dict(base, state="Tool", playing=True))
+    clock.t = 25
+    hub.publish(dict(base, state="Run", playing=True))
+    clock.t = 30
+    hub.publish(dict(base, state="Pause", playing=True))
+    clock.t = 33
+    hub.publish(dict(base, state="Tool", playing=True))  # pause -> tool: pause closed, tool wait opened
+    clock.t = 40
+    hub.publish(dict(base, state="Run", playing=True))
+    (r,) = items(rec)
+    assert r["tool_wait_s"] == 27.0 and r["pause_s"] == 3.0 and r["pauses"] == 1
+
+
+def test_endpoint_accepts_unfinished(tmp_path):
+    async def go():
+        async with _env(tmp_path) as env:
+            rec = env.app[history.HISTORY_KEY]
+            for r in [_rec(1, "2026-12-01"), _rec(2, "2026-12-02", "alarm"), _rec(3, "2026-12-03", "disconnected")]:
+                rec.store.save(r)
+            j = await env.call("GET", "/api/history?result=unfinished")
+            assert sorted(i["id"] for i in j["items"]) == ["r2", "r3"]
+            st = await env.call("GET", "/api/stats")
+            assert st["totals"]["unfinished"] == 2 and "pause_s" in st["totals"] and "tool_wait_s" in st["totals"]
+    run(go())
