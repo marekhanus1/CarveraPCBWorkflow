@@ -1046,9 +1046,13 @@ details.notes > .warnings .warn > svg { position: absolute; left: 12px; top: 5px
 .attn .tc-steps li { display: inline; }
 .attn .tc-steps li + li::before { content: " → "; color: var(--muted); }
 .attn .tc-beep-btn { height: 24px; }
-@media (max-width: 600px) {
-  input[type=text], input[type=search], input[type=number], input:not([type]), input[inputmode], select, textarea,
-  select.ck-role, #view-kalkulacka input.vb-in-big, .jb-count .jb-cnt-in { font-size: 16px; }
+/* KA-11: 16 px in every text field up to the phone breakpoint (iOS Safari zooms into smaller ones) –
+   also date / email / number fields, the dialogs and the Historie period (extra.css sets it by id) */
+@media (max-width: 720px) {
+  input[type=text], input[type=search], input[type=number], input[type=date], input[type=email], input[type=tel],
+  input[type=url], input[type=password], input:not([type]), input[inputmode], select, textarea,
+  dialog input:not([type=checkbox]):not([type=radio]), dialog select, dialog textarea,
+  select.ck-role, #view-kalkulacka input.vb-in-big, .jb-count .jb-cnt-in, #view-historie .hs-custom input[id] { font-size: 16px; }
 }
 /* KA-09: touch targets ≥ 44 px on touch screens only – the desktop (fine pointer) keeps its compact sizes;
    neighbouring targets in rows ≥ 8 px apart */
