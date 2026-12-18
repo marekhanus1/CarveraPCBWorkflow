@@ -177,7 +177,7 @@ function jbReset(jobId) {
   JB.cards.clear();
   JB.layout = null;
   JB.outPrev = null; JB.outSel = 0; JB.outSig = "";
-  JB.open = {}; JB.adding = false; JB.importStale = false;
+  JB.open = {}; JB.adding = false; JB.importStale = false; JB.srcSkipped = [];
   JB.selSaving = false; JB.sumSig = ""; // a pending save of the previous job still goes out (its own values)
   $("boards").replaceChildren();
   delete $("import-report").dataset.sig;
@@ -207,21 +207,38 @@ function jbSrcStatus(text, kind) {
   s.classList.toggle("err", kind === "err");
   s.classList.toggle("ok", kind === "ok");
   if (!text) jbSrcSkipped(null);
+  else if (currentJob && currentJob.id === JB.jobId && jbBoards(currentJob)) jbRenderImport(currentJob);
 }
-// files left out of a folder / drag & drop upload (not CAM input by name): expandable list
+// files left out of a folder / drag & drop upload (not CAM input by name, never uploaded): shown in the
+// one "Nepoužito (N)" list of step 1 together with the files the server did not keep (N-04)
 function jbSrcSkipped(skipped) {
-  const box = $("src-skipped");
-  if (!box) return;
-  const list = Array.isArray(skipped) ? skipped : [];
-  box.classList.toggle("hidden", !list.length);
-  if (!list.length) { box.replaceChildren(); return; }
-  const shown = list.slice(0, 300);
-  box.replaceChildren(el("details", { class: "jb-ignored" },
-    el("summary", { text: `Přeskočeno ${list.length} ${jbPlural(list.length, "soubor", "soubory", "souborů")} – nenahrály se` }),
-    el("p", { class: "hint", text: "Podle přípony to nejsou Gerbery ani vrtání (3D modely, projekt, dokumenty, zálohy). Kdyby byl některý potřeba, nahraj ho přes „Vybrat soubory“." }),
+  JB.srcSkipped = Array.isArray(skipped) ? skipped : [];
+  if (currentJob && currentJob.id === JB.jobId && jbBoards(currentJob)) jbRenderImport(currentJob);
+}
+// per-file reason of a file left out by the folder pre-filter (wording of pcbcam.importer.IGNORE_REASONS)
+const JB_GROUP_REASON = { "3D modely": "3D model – k frézování není potřeba", "projekt KiCadu": "projekt KiCadu – k frézování stačí Gerbery a vrtání",
+  "dokumenty": "dokumentace / obrázek – k frézování není potřeba", "soupisky": "soupiska / osazovací soubor – k frézování není potřeba",
+  "archivy": "vnořený archiv – nerozbaluje se (Gerbery z něj nahraj zvlášť)", "zálohy": "záloha / zámek editoru – k frézování není potřeba",
+  "ostatní": "k frézování není potřeba" };
+// category of a reason for the summary line: "dokumentace / obrázek – …" -> "dokumentace / obrázek"
+function jbReasonHead(reason) { return String(reason || "").split(/ – | \(/)[0].trim() || "nerozpoznaný soubor"; }
+// one list of files that are not in the job: [{name, reason, cat}] -> <details> "Nepoužito (N) · cat, cat …"
+function jbUnusedDetails(items, open) {
+  const cnt = new Map();
+  for (const x of items) cnt.set(x.cat, (cnt.get(x.cat) || 0) + 1);
+  const cats = [...cnt.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  const shown = items.slice(0, 300);
+  const d = el("details", { class: "jb-ignored" },
+    el("summary", { text: `Nepoužito (${items.length})${cats.length ? " · " + cats.slice(0, 4).join(", ") + (cats.length > 4 ? " …" : "") : ""}` }),
+    el("p", { class: "hint", text: "Tyhle soubory se do jobu neuložily – důvod je u každého z nich. Kdyby byl některý potřeba, oprav ho v KiCadu nebo ho nahraj přes „Vybrat soubory“." }),
     el("ul", { class: "jb-unused-list" }, ...shown.map((x) => el("li", { class: "jb-unused" },
-      el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: x.path, text: x.path }), el("span", { class: "hint", text: x.group })))),
-      ...(list.length > shown.length ? [el("li", { class: "hint", text: `… a ${list.length - shown.length} dalších` })] : []))));
+      el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: x.name, text: x.name }), el("span", { class: "hint", text: x.reason })))),
+      ...(items.length > shown.length ? [el("li", { class: "hint", text: `… a ${items.length - shown.length} dalších` })] : [])));
+  if (open) d.open = true;
+  return d;
+}
+function jbSkippedItems(list) {
+  return (list || []).map((x) => ({ name: String(x.path || x.name || ""), reason: JB_GROUP_REASON[x.group] || "k frézování není potřeba", cat: String(x.group || "ostatní") }));
 }
 // "Žádná deska – …" after an upload that brought no board, from the job's import report
 function jbNoBoardText(job) {
@@ -230,9 +247,13 @@ function jbNoBoardText(job) {
   const kept = new Set((Array.isArray(job && job.unassigned) ? job.unassigned : []).map((u) => String(u.name || "")));
   const keptNow = ign.filter((x) => kept.has(String(x.name || "")));
   if (keptNow.length) return `Žádná nová deska – v nahraných souborech není přední měď, obrys ani vrtání. ${keptNow.length} ${jbPlural(keptNow.length, "soubor je", "soubory jsou", "souborů je")} v seznamu „Nepoužité soubory“ níže – když se rozpoznal špatně, přiřaď mu roli.`;
-  const names = ign.slice(0, 3).map((x) => String(x.name || "").split("/").pop()).join(", ");
-  const what = ign.length ? ` (${names}${ign.length > 3 ? ` a ${ign.length - 3} další` : ""})` : "";
-  return `Žádná deska – nahrané soubory nejsou Gerber ani vrtání${what}. V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.`;
+  // N-04: the reason of each file (an empty Gerber is "prázdný soubor", not "není Gerber ani vrtání")
+  const short = (x) => `${String(x.name || "").split("/").pop()} – ${jbReasonHead(x.reason)}`;
+  const empty = ign.filter((x) => /^prázdný/.test(String(x.reason || "")));
+  const what = ign.length ? ` (${ign.slice(0, 3).map(short).join("; ")}${ign.length > 3 ? ` a ${ign.length - 3} další` : ""})` : "";
+  return `Žádná deska – v nahraných souborech není přední měď, obrys ani vrtání${what}.`
+    + (empty.length ? " Prázdný soubor: v KiCadu zkontroluj, že je vrstva při vykreslení zaškrtnutá, a exportuj znovu."
+      : " V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.");
 }
 async function jbAddFiles(files, skipped) {
   const j = currentJob;
@@ -241,7 +262,11 @@ async function jbAddFiles(files, skipped) {
   if (!id || JB.busy) return;
   if (!files.length) {
     // a folder with nothing but 3D models / project files / documents
-    if (skipped.length) { jbSrcStatus(`✗ Žádný Gerber ani vrtací soubor – vynecháno ${jbSkippedText(skipped)}. V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.`, "err"); jbSrcSkipped(skipped); }
+    if (skipped.length) {
+      JB.importStale = true; // the import report shown is from an earlier upload
+      jbSrcStatus(`✗ Žádný Gerber ani vrtací soubor – nepoužito ${jbSkippedText(skipped)}. V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.`, "err");
+      jbSrcSkipped(skipped);
+    }
     return;
   }
   if (j.status === "generating") { jbSrcStatus("✗ Job se právě generuje – počkej na dokončení.", "err"); return; }
@@ -251,7 +276,7 @@ async function jbAddFiles(files, skipped) {
   jbSrcSkipped(null);
   JB.importStale = true;
   if (currentJob) jbRenderImport(currentJob);
-  const skipTxt = skipped.length ? ` Nahráno ${files.length} ${jbPlural(files.length, "soubor", "soubory", "souborů")}, vynecháno ${jbSkippedText(skipped)}.` : "";
+  const skipTxt = skipped.length ? ` Nahráno ${files.length} ${jbPlural(files.length, "soubor", "soubory", "souborů")}, nepoužito ${jbSkippedText(skipped)}.` : "";
   try {
     const job = jbUnwrap(await jbAddBoard(id, files, (t) => { if (JB.jobId === id) jbSrcStatus(t); }));
     if (JB.jobId !== id) return;
@@ -323,13 +348,23 @@ function jbRenderImport(j) {
   for (const b of j.boards || []) for (const [n] of jbFileRows(b)) inJob.add(String(n));
   const dropped = Array.isArray(j.unassigned) && Array.isArray(rep.ignored)
     ? rep.ignored.filter((x) => x && x.name && !inJob.has(String(x.name))) : [];
-  const msgs = (Array.isArray(rep.messages) ? rep.messages : []).filter((m) => !(m && JB_LIVE_CODES.has(m.code)));
+  // N-03: "no board" is already said by the step 1 status line (with the file names) while it is shown
+  const srcSaid = !$("src-status").classList.contains("hidden");
+  const msgs = (Array.isArray(rep.messages) ? rep.messages : [])
+    .filter((m) => !(m && (JB_LIVE_CODES.has(m.code) || (srcSaid && m.code === "import_no_board"))));
   const box = $("import-report");
   const stale = !!JB.importStale;
-  const sig = JSON.stringify([ignored, dropped, msgs, stale, (j.boards || []).map((b) => [b.id, b.name])]);
+  const skippedNow = jbSkippedItems(JB.srcSkipped);
+  const sig = JSON.stringify([ignored, dropped, msgs, stale, skippedNow, (j.boards || []).map((b) => [b.id, b.name])]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const kids = [];
+  const droppedItems = dropped.map((x) => ({ name: String(x.name), reason: String(x.reason || "nerozpoznaný soubor"), cat: jbReasonHead(x.reason) }));
+  // files of this upload left out before sending + files the server did not keep: one list (N-04);
+  // after a failed / empty upload the job's report is older -> the new files are listed on their own
+  const unusedNow = stale ? skippedNow : [...skippedNow, ...droppedItems];
+  const unusedOld = stale ? droppedItems : [];
+  if (stale && skippedNow.length) kids.push(jbUnusedDetails(skippedNow, false));
   if (stale && (msgs.length || ignored.length || dropped.length)) kids.push(el("p", { class: "hint", text: "Z předchozího nahrání:" }));
   if (msgs.length) kids.push(el("ul", { class: "warnings" }, ...noteItems(msgs)));
   if (ignored.length) {
@@ -355,21 +390,13 @@ function jbRenderImport(j) {
         el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: name, text: name }), el("span", { class: "hint", text: String(x.reason || "") })),
         el("div", { class: "jb-assign" }, roleSel, ...(boardSel ? [boardSel] : [])));
     });
-    kids.push(el("details", { class: "jb-ignored" }, el("summary", { text: `Nepoužité soubory (${ignored.length})` }),
+    const cats = [...new Set(ignored.map((x) => jbReasonHead(x.reason)))];
+    kids.push(el("details", { class: "jb-ignored" }, el("summary", { text: `Nepoužité soubory (${ignored.length})${cats.length ? " · " + cats.slice(0, 4).join(", ") + (cats.length > 4 ? " …" : "") : ""}` }),
       el("p", { class: "hint", text: "Soubory, které nejsou měď, obrys ani vrtání (maska, potisk …). Když se některý rozpoznal špatně, vyber, k čemu patří." }),
       el("ul", { class: "jb-unused-list" }, ...rows)));
   }
-  if (dropped.length) {
-    const shown = dropped.slice(0, 300);
-    const d = el("details", { class: "jb-ignored" }, el("summary", { text: `Nepoužito (${dropped.length})` }),
-      el("p", { class: "hint", text: "Tyhle soubory nejsou Gerber ani vrtání – v jobu se neuložily." }),
-      el("ul", { class: "jb-unused-list" }, ...shown.map((x) => el("li", { class: "jb-unused" },
-        el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: String(x.name), text: String(x.name) }),
-          el("span", { class: "hint", text: String(x.reason || "") })))),
-        ...(dropped.length > shown.length ? [el("li", { class: "hint", text: `… a ${dropped.length - shown.length} dalších` })] : [])));
-    if (!jbDesigns(j).length) d.open = true; // nothing else to see in step 1
-    kids.push(d);
-  }
+  const unused = stale ? unusedOld : unusedNow;
+  if (unused.length) kids.push(jbUnusedDetails(unused, !jbDesigns(j).length)); // nothing else to see in step 1 -> open
   box.replaceChildren(...kids);
 }
 
@@ -664,6 +691,21 @@ function jbGenBlock(j, st, ctx) {
   if (ctx.layoutErr) return { step: "layout", text: "Nejdřív oprav rozmístění v kroku 3 – desky se překrývají nebo leží mimo cuprextit." };
   return null;
 }
+// steps where the findings of the last failed generation are fixed (app.js fixPlace / fixPlaceOfText): Set
+function jbGenFailPlaces(j) {
+  const out = new Set();
+  const err = j && j.status === "error" ? j.error : null;
+  if (!err || typeof err !== "object") return out;
+  if (err.code === "validation" && Array.isArray(err.messages)) {
+    for (const it of err.messages) {
+      if (it && typeof it === "object" && it.level === "error" && typeof fixPlace === "function") out.add(fixPlace(it.code));
+    }
+  } else if (err.code === "pcbcam" && typeof fixPlaceOfText === "function") {
+    const p = fixPlaceOfText(String(err.message || "").split("\n")[0]);
+    if (p) out.add(p);
+  }
+  return out;
+}
 function jbGoStep(k) {
   JB.open[k] = true;
   if (currentJob) jbSteps(currentJob);
@@ -736,6 +778,10 @@ function jbSteps(j) {
     st.layout = "dirty";
     sum.layout = "Rozmístění není uložené" + (le ? ` – ✗ ${le}` : "") + " · " + sum.layout;
   }
+  // N-08: the last generation failed with a finding fixed in step 2 / 3 / 4 -> "! oprav" there
+  const failAt = jbGenFailPlaces(j);
+  const FAIL_SUM = { tools: "Generování selhalo – oprav nástroje", layout: "Generování selhalo – oprav rozmístění", opts: "Generování selhalo – oprav možnosti" };
+  for (const k of ["tools", "layout"]) if (failAt.has(k) && st[k] !== "lock" && st[k] !== "dirty") { st[k] = "fix"; sum[k] = FAIL_SUM[k] + " · " + sum[k]; }
   // 4 options
   if (!unlocked) { st.opts = "lock"; sum.opts = "Nejdřív nahraj podklady (krok 1)."; }
   else {
@@ -744,6 +790,7 @@ function jbSteps(j) {
     sum.opts = [j.double_sided ? `Oboustranná (otočení podle osy ${j.flip_axis === "y" ? "Y" : "X"})` : "Jednostranná",
       $("opt-m118").checked ? "M118 zprávy" : "", $("opt-autoext").checked ? "Auto Ext. Out" : ""].filter(Boolean).join(" · ");
     if (st.opts === "chg") sum.opts = "Změněno od posledního generování – " + sum.opts;
+    if (failAt.has("opts") && st.opts !== "miss") { st.opts = "fix"; sum.opts = FAIL_SUM.opts + " · " + sum.opts; }
   }
   // 5 generate: blocked while an earlier step is not finished (it would only fail after a while)
   const block = unlocked && !gen ? jbGenBlock(j, st, { boards, stock, layoutErr, layoutDirty }) : null;
@@ -774,9 +821,9 @@ function jbSteps(j) {
   // which steps are open by default: the first unfinished one + what needs attention
   const auto = {
     src: (st.src !== "ok" && st.src !== "warn") || JB.adding || (!j.ready && !gen),
-    tools: st.tools === "chg" || (unlocked && !j.ready && !gen && st.tools !== "ok" ? true : unlocked && !j.ready && !j.error && j.status === "draft"),
-    layout: st.layout === "dirty" || (unlocked && (multi || !!j.double_sided) && !j.ready),
-    opts: st.opts === "miss" || st.opts === "chg",
+    tools: st.tools === "chg" || st.tools === "fix" || (unlocked && !j.ready && !gen && st.tools !== "ok" ? true : unlocked && !j.ready && !j.error && j.status === "draft"),
+    layout: st.layout === "dirty" || st.layout === "fix" || (unlocked && (multi || !!j.double_sided) && !j.ready),
+    opts: st.opts === "miss" || st.opts === "chg" || st.opts === "fix",
     gen: unlocked,
     send: !!j.ready && !outdated,
   };
@@ -805,12 +852,13 @@ function jbSteps(j) {
   else if (j.ready && outdated) $("gen-state").replaceChildren(el("span", { class: "chip tool", text: "G-code je zastaralý" }));
   else if (j.ready) $("gen-state").replaceChildren(); // the summary above says it
   const gbx = $("gen-block");
-  if (block) {
+  const showBlock = !!block && !j.error;
+  if (showBlock) {
     const go = el("button", { type: "button", class: "btn sm" }, `Přejít na krok ${JB_STEP_KEYS.indexOf(block.step) + 1}`);
     go.onclick = () => jbGoStep(block.step);
     gbx.replaceChildren(el("span", { text: block.text }), go);
   } else gbx.replaceChildren();
-  gbx.classList.toggle("hidden", !block);
+  gbx.classList.toggle("hidden", !showBlock);
   jbRenderSummary(j, outdated);
   jbLocalizeResult();
   $("layout-lead").textContent = (multi
@@ -971,6 +1019,12 @@ function jbRenderSummary(j, outdated) {
   const box = $("gen-summary");
   const outs = jbOutputs(j) || [];
   const show = !!(j.ready && outs.length) && j.status !== "generating";
+  // JQ-04: a current G-code -> the summary (with the primary "Odeslat") moves under the job header, so it is
+  // on the first screen of a phone; outdated -> back in step 5 next to "Vygenerovat znovu". Moved, never copied.
+  const top = show && !outdated;
+  const home = top ? $("gen-top") : $("ps-gen-body");
+  if (box.parentElement !== home) { if (top) home.append(box); else home.insertBefore(box, $("gen-block")); }
+  $("gen-top").classList.toggle("hidden", !top);
   box.classList.toggle("hidden", !show);
   if (!show) { box.replaceChildren(); JB.sumSig = ""; return; }
   const last = (j.uploads || []).slice(-1)[0];
@@ -1073,13 +1127,13 @@ function jbRenderOutputs(j) {
   if (j.double_sided && outs.length > 1) {
     const axis = j.flip_axis === "y" ? "Y" : "X";
     kids.push(el("ol", { class: "jb-order" },
-      el("li", {}, el("b", { text: "1. Horní strana" }), " – vyvrtají se díry a zarovnávací kolíky, vyfrézuje se horní měď."),
+      el("li", {}, el("b", { text: "1. Horní strana" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky."),
       el("li", {}, el("b", { text: "2. Spodní strana" }), ` – desku otoč podle osy ${axis}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`)));
   }
   kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
-    // one program: the primary "Odeslat" is in the step 5 summary – here only the file + download (size audit C2.2)
-    const send = outs.length > 1 ? el("button", { type: "button", class: "btn primary sm js-send-output", "data-n": String(i) }, icon("send"), "Odeslat do Carvery") : null;
-    if (send) send.onclick = () => sendJob(i);
+    // the primary "Odeslat" buttons (one per program) are in the summary under the job header / in step 5 –
+    // here only the file + download (size audit C2.2, JQ-04: never the same primary button twice)
+    const send = null;
     const side = jbSideLabel(o, i);
     return el("li", { class: "jb-out" },
       el("span", { class: "le-num-badge", text: String(i + 1) }),
@@ -1119,10 +1173,62 @@ function jbUpdateSendButtons() {
 }
 // the result tables are folded under "Podrobnosti" for a PCB job; a G-code job has only them -> open
 function jbSyncResultLayout(j) {
+  jbRenderRuns(j);
   const d = $("result-details");
   if (!d || !j) return;
   if (j.type !== "pcb" && $("outstats-box").firstChild) $("outstats-box").replaceChildren(); // left from a PCB job
   if (JB.detailsFor === j.id) return;
   JB.detailsFor = j.id;
   d.open = j.type !== "pcb";
+}
+
+// ---------------------------------------------------------------- runs of the job on the machine (HS-06)
+// GET /api/history?job_id=…&limit=5 when another job is shown, then at most every 15 s while the detail
+// re-renders (state updates); the section is hidden while the job has no run.
+const JB_RUN_RESULT = {
+  completed: ["idle", () => "Dokončeno"],
+  aborted: ["tool", (p) => (p != null ? `Zastaveno ve ${p} %` : "Zastaveno")],
+  alarm: ["alarm", (p) => (p != null ? `Alarm ve ${p} %` : "Alarm")],
+  disconnected: ["off", () => "Spojení ztraceno"],
+  running: ["run", (p) => (p != null ? `Běží ${p} %` : "Běží")],
+};
+// 42 s · 3 min 05 s · 1 h 12 min (truncated)
+function jbRunDur(sec) {
+  const s = Math.max(0, Math.floor(+sec || 0));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
+  return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")} min`;
+}
+function jbRunLine(r) {
+  const [dot, txt] = JB_RUN_RESULT[r.result] || ["off", () => String(r.result || "")];
+  const pct = typeof r.progress_pct === "number" && isFinite(r.progress_pct) ? Math.floor(r.progress_pct) : null;
+  const meta = [txt(pct), r.duration_s != null ? jbRunDur(r.duration_s) : "", r.operator ? personLabel(r.operator) : ""].filter(Boolean).join(" · ");
+  const ms = Date.parse(String(r.started_at || ""));
+  const when = Number.isFinite(ms) ? new Date(ms).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }) : "–";
+  return el("li", { title: r.alarm_message ? String(r.alarm_message) : "" },
+    el("span", { class: "t", text: when }), el("span", { class: "d " + dot }), el("span", { class: "m", text: meta }));
+}
+function jbRenderRuns(j) {
+  const box = $("job-runs");
+  if (!box) return;
+  const id = j && j.status !== "corrupt" && typeof isJobId === "function" && isJobId(j.id) ? j.id : "";
+  if (id !== JB.runsFor) { box.classList.add("hidden"); JB.runsAt = 0; } // never the runs of the previous job
+  JB.runsFor = id;
+  if (!id || Date.now() - (JB.runsAt || 0) < 15000) return;
+  JB.runsAt = Date.now();
+  const seq = (JB.runsSeq = (JB.runsSeq || 0) + 1);
+  api("GET", `/api/history?job_id=${encodeURIComponent(id)}&limit=5`).then((r) => {
+    if (seq !== JB.runsSeq || JB.runsFor !== id) return;
+    const items = r && Array.isArray(r.items) ? r.items : [];
+    const total = r && Number.isInteger(r.total) ? r.total : items.length;
+    box.classList.toggle("hidden", !total);
+    if (!total) return;
+    $("job-runs-h").textContent = total > items.length ? `Běhy na stroji (posledních ${items.length} z ${total})` : `Běhy na stroji (${total})`;
+    $("job-runs-list").replaceChildren(...items.map(jbRunLine));
+  }).catch(() => { if (seq === JB.runsSeq) box.classList.add("hidden"); }); // an older hub without /api/history
+}
+// SSE "history_run_ended" (app.js): a run record was closed -> reload the runs of the shown job now
+function jbRunsChanged() {
+  JB.runsAt = 0;
+  if (currentJob && currentJob.id === selectedJobId) jbRenderRuns(currentJob);
 }

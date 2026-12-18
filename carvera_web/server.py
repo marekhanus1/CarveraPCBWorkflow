@@ -196,7 +196,36 @@ def _sse_msg(kind: str, data: dict, ev_id=None) -> bytes:
 # ------------------------------------------------------------------ jobs
 @handle_errors
 async def list_jobs(request):
-    return _json(await _io(request, request.app[JOBS_KEY].list))
+    jobs = await _io(request, request.app[JOBS_KEY].list)
+    _add_run_counts(request.app, jobs)
+    return _json(jobs)
+
+
+def _add_run_counts(app, jobs: list[dict]) -> None:
+    """HS-06: "runs" (machine runs of the job in the history, running one included) and "last_run"
+    ({"result", "started_at", "progress_pct"} of the newest one, or None) for every listed job.
+    The history recorder keeps its runs in memory, so this does not read the JSONL file."""
+    rec = app.get(history.HISTORY_KEY)
+    try:
+        runs = rec.all_runs() if rec is not None else []
+    except Exception:  # noqa: BLE001 - the job list must not fail because of the history
+        log.exception("job list: history runs unavailable")
+        runs = []
+    count: dict = {}
+    last: dict = {}
+    for r in runs:
+        jid = r.get("job_id") if isinstance(r, dict) else None
+        if not isinstance(jid, str) or not jid:
+            continue
+        count[jid] = count.get(jid, 0) + 1
+        if jid not in last or (r.get("started_ts") or 0) > (last[jid].get("started_ts") or 0):
+            last[jid] = r
+    for j in jobs:
+        jid = j.get("id")
+        j["runs"] = count.get(jid, 0)
+        r = last.get(jid)
+        j["last_run"] = {"result": r.get("result") or "running", "started_at": r.get("started_at"),
+                         "progress_pct": r.get("max_pct")} if r else None
 
 
 @body_kind("json", "multipart")

@@ -123,3 +123,18 @@
   .jb-gsum-act { flex: 1 1 100%; }
   .jb-gsum-act .btn.primary { flex: 1 1 auto; justify-content: center; }
 }
+
+/* JQ-04: hotový job – souhrn s Odeslat hned pod hlavičkou jobu (přesunutý z kroku 5) */
+.jb-gtop > .jb-gsum { margin-top: 0; }
+
+/* HS-06: běhy jobu na stroji (krok 6 / pod odesláním) */
+.jb-runs-all { display: inline-block; margin-top: 6px; font-size: var(--fs-sm); }
+
+@media (max-width: 720px) {
+  /* JQ-04: nižší hlavička jobu – stav a akce v jednom řádku, Upravit a opakovat / Smazat jen jako ikona */
+  .detail-head { gap: 8px 10px; }
+  .detail-head .spacer { display: none; }
+  .detail-head .dh-actions { width: auto; flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-end; }
+  .detail-head .dh-lbl { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .detail-head #job-id { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}

@@ -281,13 +281,15 @@
                 <span class="spacer"></span>
                 <div class="dh-actions">
                 <button type="button" id="btn-repeat" class="btn sm" title="Zkopíruje job se stejnými soubory a nastavením a hned vygeneruje G-code"><svg class="i sm" aria-hidden="true"><use href="#i-repeat"/></svg>Opakovat</button>
-                <button type="button" id="btn-repeat-edit" class="btn sm ghost" title="Zkopíruje job a otevře kopii – můžeš změnit nastavení a pak vygenerovat"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg>Upravit a opakovat</button>
-                <button type="button" id="btn-delete" class="btn sm ghost danger"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg>Smazat</button>
+                <button type="button" id="btn-repeat-edit" class="btn sm ghost" title="Zkopíruje job a otevře kopii – můžeš změnit nastavení a pak vygenerovat"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg><span class="dh-lbl">Upravit a opakovat</span></button>
+                <button type="button" id="btn-delete" class="btn sm ghost danger" title="Smazat job"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg><span class="dh-lbl">Smazat</span></button>
                 </div>
               </div>
 
               <!-- PCB job: numbered steps (each a collapsible card with a status and a one-line summary) -->
               <div id="pcb-inputs" class="psteps hidden">
+                <!-- JQ-04: a finished job (current G-code) shows its step 5 summary with "Odeslat do Carvery" here, right under the header -->
+                <div id="gen-top" class="jb-gtop hidden"></div>
                 <section class="pstep" id="ps-src" data-step="src" aria-labelledby="ps-src-head">
                   <button type="button" class="ps-head" id="ps-src-head" aria-expanded="false" aria-controls="ps-src-body">
                     <span class="ps-n" aria-hidden="true">1</span>
@@ -308,7 +310,6 @@
                       <div class="src-cancel hidden" id="src-cancel-row"><button type="button" class="btn ghost sm" id="src-cancel">Zrušit</button></div>
                     </div>
                     <div class="dz-status hidden" id="src-status" role="status"></div>
-                    <div id="src-skipped" class="jb-import hidden"></div>
                     <div id="import-report" class="jb-import"></div>
                     <div class="src-more" id="src-more"><button type="button" class="btn sm" id="btn-add-board"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Přidat další desku</button>
                       <span class="hint">víc desek v jednom jobu – rozmístíš je v kroku 3</span></div>
@@ -377,7 +378,7 @@
                     </div>
                     <div class="hint" id="double-hint"></div>
                     <ol class="hint jb-how hidden" id="double-how">
-                      <li>Nejdřív se vyvrtají zarovnávací kolíky (skrz desku do podložky) a díry, pak se vyfrézuje horní strana.</li>
+                      <li>Nejdřív se vyvrtají díry a vyfrézuje horní strana (izolace, frézované díry). Nakonec stopková fréza vyfrézuje díry pro zarovnávací kolíky ⌀3 mm skrz desku do podložky – desku zatím neodepínej.</li>
                       <li>Po první straně desku otoč podle zvolené osy a nasaď ji na kolíky. Work origin v Controlleru neměň.</li>
                       <li>Spusť druhý soubor – vyfrézuje spodní stranu a obrys.</li>
                     </ol>
@@ -462,6 +463,12 @@
                 <div id="send-msg" class="msg"></div>
                 <h4>Historie odeslání</h4>
                 <ul id="upload-history" class="log"></ul>
+                <!-- HS-06: runs of this job on the machine (GET /api/history?job_id=…), hidden while there are none -->
+                <div id="job-runs" class="jb-runs hidden">
+                  <h4 id="job-runs-h">Běhy na stroji</h4>
+                  <ul id="job-runs-list" class="log"></ul>
+                  <a href="#historie" class="jb-runs-all">Celá historie ›</a>
+                </div>
               </div>
               </div>
             </div>
