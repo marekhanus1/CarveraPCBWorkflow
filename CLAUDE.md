@@ -11,7 +11,7 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 - `pcbcam/` – jádro bez Qt: KiCad Gerber + Excellon → `pcb2gcode` → **jeden** G-code (`merged.nc`)
   pro Carveru (vrtání → izolace → frézované díry → obrys); u oboustranné desky dva programy. Knihovna nástrojů `tool_library.json`
   (`pcbcam.ToolLibrary`), hlavička `(@FC|TOOL|number=…|name=…)` (Controller ≥ 2.3.0 ukáže název
-  nástroje), `M118` zpráva před každým `M6`, volitelně `M331.3` (Auto Ext. Out, výchozí vypnuto; na konci
+  nástroje), `M118` zpráva před každým `M6`, `M331.3` (Auto Ext. Out = odsávání s frézou, výchozí zapnuto, `auto_ext_out: False` vypne; na konci
   `M332.3`). Nástroje mají trvalé číslo `number` (T1–T99, unikátní) = číslo T v G-code, volitelně
   `wear_limit_m` (limit opotřebení pro Historii); `back` (B.Cu) jen s `double_sided=True` (jinak chyba);
   díry se přichytí na vrták jen v toleranci ±0,15 mm, jinak frézování nebo chyba. Více vrtacích souborů
@@ -98,10 +98,10 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 
 ```bash
 # venvy: .venv = pcbcam + GUI (PyQt6, pytest); carvera_web/.venv = web (Controller 2.3.0, aiohttp, pytest)
-.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (322 testů)
+.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (330 testů)
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (689 testů, bez GUI a stroje)
-.venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front [--back] --outline --drill (opakovat) [--double-sided --stock W,H[,T] --flip-axis x|y] [--boards JSON] [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (709 testů, bez GUI a stroje)
+.venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front [--back] --outline --drill (opakovat) [--double-sided --stock W,H[,T] --flip-axis x|y] [--boards JSON] [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--no-auto-ext-out] [-v]
 .venv/bin/python main.py                                    # PyQt GUI
 ```
 

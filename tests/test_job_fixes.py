@@ -323,3 +323,30 @@ def test_l9_options_strict_bool(tmp_path):
     assert "M331.3" not in text and "M118" not in text
     with pytest.raises(ValueError):
         generate_job(tmp_path / "j", front=FRONT, pcb2gcode_bin=fake, options={"auto_ext_out": "maybe"})
+
+
+# ---- Auto Ext. Out (dust extraction on Ext Out) is on by default ---------------------------------
+
+def test_auto_ext_out_default_on_and_false_omits(tmp_path):
+    fake = fake_pcb2gcode(tmp_path, f"""
+        open("front.ngc", "w").write({FRONT_NGC!r})
+    """)
+    res = generate_job(tmp_path / "j", front=FRONT, pcb2gcode_bin=fake)
+    assert res.options["auto_ext_out"] is True
+    text = res.gcode_path.read_text()
+    assert "M331.3" in text and "M332.3" in text
+    res = generate_job(tmp_path / "k", front=FRONT, pcb2gcode_bin=fake, options={"auto_ext_out": False})
+    text = res.gcode_path.read_text()
+    assert "M331.3" not in text and "M332.3" not in text
+
+
+@real
+def test_cli_auto_ext_out_default_on_and_no_flag(tmp_path):
+    assert cli_main(["--job-dir", str(tmp_path / "j"), "--front", str(FRONT)]) in (0, None)
+    text = (tmp_path / "j" / "merged.nc").read_text()
+    assert "M331.3" in text and "M332.3" in text
+    assert cli_main(["--job-dir", str(tmp_path / "c"), "--front", str(FRONT), "--auto-ext-out"]) in (0, None)
+    assert "M331.3" in (tmp_path / "c" / "merged.nc").read_text()
+    assert cli_main(["--job-dir", str(tmp_path / "k"), "--front", str(FRONT), "--no-auto-ext-out"]) in (0, None)
+    text = (tmp_path / "k" / "merged.nc").read_text()
+    assert "M331.3" not in text and "M332.3" not in text

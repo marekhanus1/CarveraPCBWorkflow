@@ -65,7 +65,7 @@ def merge(tmp_path, lib=None, tools=None, **kw):
 
 def test_numbering_header_and_m118(tmp_path):
     write_files(tmp_path)
-    text, res = merge(tmp_path)
+    text, res = merge(tmp_path, auto_ext_out=False)
     lines = text.splitlines()
 
     # numbering: V-bit 1, outline cutter 2, drills 3, 4; milldrill shares T2 with the outline
@@ -300,3 +300,12 @@ def test_comment_safe_and_ascii():
     assert _ascii("⌀1 mm ± 0,1 – 90°") == "D1 mm +- 0,1 - 90deg"
     assert _ascii("漢") == "?"
     assert _comment_safe("a(b)|c;d\ne") == "a b  c d e"
+
+
+def test_auto_ext_out_on_by_default_and_can_be_disabled(tmp_path):
+    write_files(tmp_path)
+    text, _ = merge(tmp_path)
+    lines = text.splitlines()
+    assert AUTO_EXT_OUT in lines and lines[-3:] == ["M5", AUTO_EXT_OUT_OFF, "G28"]
+    text, _ = merge(tmp_path, auto_ext_out=False)
+    assert "M331.3" not in text and "M332.3" not in text

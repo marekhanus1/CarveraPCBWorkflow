@@ -464,7 +464,7 @@ class MergeResult:
     sections: list[Section]
 
 
-def merge_gcode(work_dir, order, merged_path, resolver=None, m118=True, auto_ext_out=False,
+def merge_gcode(work_dir, order, merged_path, resolver=None, m118=True, auto_ext_out=True,
                 category_overrides=None, reserved_numbers=None, params=None,
                 drill_z=None, file_roles=None, intro=None) -> MergeResult:
     """Patch all existing pcb2gcode outputs in work_dir and write them as one Carvera program.

@@ -40,7 +40,11 @@ def main(argv=None):
     p.add_argument("--drill-tolerance", type=float, default=None, metavar="MM",
                    help="snap a hole to an available drill only within +-MM (default 0.15)")
     p.add_argument("--no-m118", action="store_true", help="no M118 tool-change messages")
-    p.add_argument("--auto-ext-out", action="store_true", help="emit M331.3 (Community firmware >= 2.2.0c)")
+    p.add_argument("--auto-ext-out", dest="auto_ext_out", action="store_true", default=True,
+                   help="emit M331.3/M332.3 = dust extraction on Ext Out follows the spindle "
+                        "(Community firmware >= 2.2.0c; default on, flag kept for compatibility)")
+    p.add_argument("--no-auto-ext-out", dest="auto_ext_out", action="store_false",
+                   help="do not emit M331.3/M332.3 (Auto Ext. Out)")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(levelname)s %(message)s")

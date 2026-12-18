@@ -162,7 +162,7 @@ def test_double_sided_two_programs_mirror(tmp_path, axis):
     flute = [m for m in d["messages"] if m["code"] == "pins_flute"]
     assert len(flute) == 1 and flute[0]["level"] == "warning" and "délku břitu" in flute[0]["message"]
     # side B starts with the flip instructions, the outline is cut last
-    assert re.search(r"G54\n\( STRANA B.*?\nM118 Otoc desku " + ("zleva doprava kolem svisle osy" if axis == "x"
+    assert re.search(r"G54\n(?:M331\.3[^\n]*\n)?\( STRANA B.*?\nM118 Otoc desku " + ("zleva doprava kolem svisle osy" if axis == "x"
                      else "odspodu nahoru kolem vodorovne osy"), b, re.S)
     assert b.index("( back.ngc )") < b.index("( outline.ngc )")
 

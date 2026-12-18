@@ -102,7 +102,7 @@ def _svg_names(paths, out_dir: Path) -> list[str]:
 JOB_TYPES = ("pcb", "gcode")
 PCB_INPUTS = ("front", "outline", "drill")
 OPTION_KEYS = tuple(pcbcam.DEFAULT_OPTIONS)
-WEB_DEFAULT_OPTIONS = {"m118_tool_messages": True, "auto_ext_out": False}
+WEB_DEFAULT_OPTIONS = {"m118_tool_messages": True, "auto_ext_out": True}
 MAX_LOG_CHARS = 20000
 STAGING_DIR = ".staging"
 STAGING_MAX_AGE = 6 * 3600  # s; a staged file older than this cannot still be in an upload

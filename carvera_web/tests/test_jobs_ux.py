@@ -142,3 +142,40 @@ def test_single_sided_ignores_back_copper(tmp_path):
                        for m in msgs)
 
     run(main())
+
+
+# ---- Auto Ext. Out (dust extraction) on by default for a new job, saved value kept ---------------
+def test_new_job_selection_defaults_auto_ext_out_on(tmp_path):
+    async def main():
+        async with Env(tmp_path) as env:
+            job = await env.post_files("/api/jobs", TEST_FILES)
+            j = await env.call("POST", "/api/jobs/%s/selection" % job["id"], {"drills_available": [0.8, 1.0]})
+            assert j["selection"]["options"] == {"m118_tool_messages": True, "auto_ext_out": True}
+            j = await env.call("POST", "/api/jobs/%s/selection" % job["id"], {"options": {"auto_ext_out": False}})
+            j = await env.call("POST", "/api/jobs/%s/selection" % job["id"], {"drills_available": [1.0]})
+            assert j["selection"]["options"]["auto_ext_out"] is False  # saved choice stays
+
+    run(main())
+
+
+@needs_pcb2gcode
+def test_generate_without_options_emits_auto_ext_out(tmp_path):
+    async def main():
+        async with Env(tmp_path) as env:
+            on = await env.post_files("/api/jobs", TEST_FILES)
+            off = await env.post_files("/api/jobs", TEST_FILES)
+            await env.call("POST", "/api/jobs/%s/generate" % on["id"], {"drills_available": [0.8, 1.0]}, expect=202)
+            await env.call("POST", "/api/jobs/%s/generate" % off["id"],
+                           {"drills_available": [0.8, 1.0], "options": {"auto_ext_out": False}}, expect=202)
+            for jid in (on["id"], off["id"]):
+                done = await env.wait_generated(jid)
+                assert done["status"] == "ready", done["error"]
+
+            def gcode(jid):
+                return "\n".join(p.read_text() for p in (tmp_path / "jobs").glob("*%s*/**/*.nc" % jid)
+                                 if "_pcbcam_boards" not in p.parts)
+            text_on, text_off = gcode(on["id"]), gcode(off["id"])
+            assert "M331.3" in text_on and "M332.3" in text_on
+            assert text_off and "M331.3" not in text_off and "M332.3" not in text_off
+
+    run(main())

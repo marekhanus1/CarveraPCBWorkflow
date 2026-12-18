@@ -446,7 +446,7 @@ v simulátoru) až později:
 - Před upgradem firmwaru zálohuj `config.txt` stroje (krok 5).
 - Firmware 2.2.0c a novější **odmítne spustit úlohu na nezhomovaném stroji**.
 - **Auto Ext. Out** (`M331.3`, odsávání se zapíná s frézou) potřebuje firmware **≥ 2.2.0c**; firmware
-  2.1.0c řádek ignoruje – na 2.1.0c nech volbu vypnutou (výchozí).
+  2.1.0c řádek ignoruje. Volba je u nového jobu výchozí zapnutá; na 2.1.0c ji můžeš vypnout.
 - Zprávy **`M118`** před výměnou nástroje (název nástroje v konzoli Controlleru) mají podle zdrojů
   firmwaru fungovat i na 2.1.0c, ale ověřené jsou jen v simulátoru s 2.3.1c – **na skutečném stroji
   s 2.1.0c otestuj** (např. malý PCB job, sleduj konzoli Controlleru před výměnou nástroje). Kdyby

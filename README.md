@@ -61,7 +61,7 @@ result = generate_job(
     front="deska-F_Cu.gbr", outline="deska-Edge_Cuts.gbr", drill="deska-PTH.drl",
     tools={"isolation": "vbit-0.2", "outline": "endmill-0.8"},  # chybějící role = výchozí z knihovny
     settings={"zsafe": 2},               # přepsání libovolné volby pcb2gcode
-    options={"m118_tool_messages": True, "auto_ext_out": False},
+    options={"m118_tool_messages": True, "auto_ext_out": True},
     drills_available=[0.8, 1.0],         # None = použít průměry ze souboru
     drill_tolerance=0.15,                # výchozí settings.DRILL_TOLERANCE_MM
 )
@@ -145,7 +145,7 @@ Příkazová řádka (stejné parametry):
 ```sh
 .venv/bin/python -m pcbcam --job-dir jobs/deska1 --front F_Cu.gbr --outline Edge_Cuts.gbr --drill PTH.drl \
     [--drill NPTH.drl] [--library tool_library.json] [--drills 0.8,1] [--drill-tolerance 0.15] \
-    [--tool isolation=vbit-0.2] [--set zsafe=2] [--no-m118] [--auto-ext-out] [-v]
+    [--tool isolation=vbit-0.2] [--set zsafe=2] [--no-m118] [--no-auto-ext-out] [-v]
 # oboustranná deska / panel
 .venv/bin/python -m pcbcam --job-dir jobs/d2 --front F_Cu.gbr --back B_Cu.gbr --outline Edge_Cuts.gbr \
     --drill PTH.drl --double-sided --stock 100,80[,1.6] [--flip-axis x|y]
@@ -216,9 +216,10 @@ v `DEFAULT_SETTINGS` a v `tool_library.json`.
 - Před každou výměnou nástroje je `M5` a zdvih do `zchange`, teprve pak `M6 T<n>`.
 - `M118 Change tool T1: V-bit 0.2 mm, dia 0.2 mm` před každým `M6 T<n>` vypíše zprávu do konzole
   controlleru (firmware 2.1.0c i 2.3.x). Vypnutí: `options={"m118_tool_messages": False}`.
-- `auto_ext_out=True` přidá `M331.3`: výstup Ext (relé odsávání na Carvera Air) se zapíná a vypíná
+- `auto_ext_out=True` (výchozí) přidá `M331.3`: výstup Ext (relé odsávání na Carvera Air) se zapíná a vypíná
   automaticky s frézou. Funguje od Community firmware 2.2.0c
-  (ve 2.3.x navíc stav Auto Ext. Out ukazuje status report). Ve 2.1.0c se příkaz ignoruje, proto je výchozí `False`.
+  (ve 2.3.x navíc stav Auto Ext. Out ukazuje status report). Ve 2.1.0c se příkaz ignoruje. Výchozí `True`;
+  vypnutí `options={"auto_ext_out": False}`, v CLI `--no-auto-ext-out`.
   Režim je ve firmwaru „lepivý“ (trvá i po konci programu, E-stop a Unlock), proto se na konec programu
   přidá `M332.3`.
 

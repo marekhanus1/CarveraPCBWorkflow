@@ -2475,7 +2475,7 @@ function renderJob(resetForm = false) {
       document.querySelectorAll("[data-tool-role]").forEach((s) => fillToolSelect(s, s.dataset.toolRole, (sel.tools || {})[s.dataset.toolRole]));
       const o = sel.options || {};
       $("opt-m118").checked = o.m118_tool_messages !== undefined ? o.m118_tool_messages : true;
-      $("opt-autoext").checked = !!o.auto_ext_out;
+      $("opt-autoext").checked = o.auto_ext_out !== undefined ? !!o.auto_ext_out : true;
     }
     renderDrills(j, resetForm);
     jbRender(j, resetForm);

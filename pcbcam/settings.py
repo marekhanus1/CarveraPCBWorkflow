@@ -38,8 +38,9 @@ DEFAULT_SETTINGS = {
 DEFAULT_OPTIONS = {
     # "M118 Change tool T<n>: <name>, dia <d> mm" before every tool change (firmware 2.1.0c and 2.3.x print it)
     "m118_tool_messages": True,
-    # Emit M331.3 (Auto Ext. Out: Ext output follows the spindle) - Community firmware >= 2.2.0c only
-    "auto_ext_out": False,
+    # Emit M331.3 at the start / M332.3 at the end (Auto Ext. Out: Ext output = dust extraction follows
+    # the spindle) - Community firmware >= 2.2.0c; older firmware ignores the line. On by default.
+    "auto_ext_out": True,
 }
 
 # Options the library sets itself; overriding them would break the job directory layout.

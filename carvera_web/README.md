@@ -188,7 +188,7 @@ souhrnem, sbalitelná): 1. Podklady z KiCadu, 2. Vrtáky a nástroje, 3. Rozmís
    nezmenší).
 4. Vyber nástroje pro role izolace / obrys / frézované díry / vrtání (výchozí z knihovny) a volby:
    - **M118 zprávy** (výchozí zapnuto) – název nástroje v konzoli Controlleru při výměně,
-   - **Auto Ext. Out** (výchozí vypnuto) – `M331.3`, odsávání se zapíná a vypíná automaticky s frézou; vyžaduje Community
+   - **Auto Ext. Out** (výchozí zapnuto u nového jobu; uložený / opakovaný job si volbu ponechá) – `M331.3`, odsávání se zapíná a vypíná automaticky s frézou; vyžaduje Community
      firmware ≥ 2.2.0c (ověřeno ve zdrojích firmwaru: M331.3 je od 2.2.0c, starší firmware řádek ignoruje)
      a odsávání na relé Ext Out.
 5. **Vygenerovat G-code** – pcb2gcode běží v pracovním vlákně (ne v event loopu ani v Kivy vlákně).
