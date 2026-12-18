@@ -272,3 +272,11 @@ code.jb-fname { font-family: var(--mono); font-size: inherit; word-break: normal
 .jb-out #gen-send-msg, .jb-order #gen-send-msg { flex-basis: 100%; }
 /* V8a-06: "Nahrát opravený export" under a validation error of a board (step 1) */
 .jb-fixexport { list-style: none; margin-top: 6px; }
+/* LH-04: wear column of Nástroje (cell content from stats.js wearCell) and the "Blíží se výměna" line on Stav */
+table.tbl.lib-table td.c-wear { white-space: nowrap; }
+.wear-soon { margin: 8px 0 0; }
+@media (max-width: 960px) {
+  table.tbl.lib-table td.c-wear { order: 6; font-size: var(--fs-sm-up); }
+  table.tbl.lib-table td.c-wear:has(.muted-dash) { display: none; }
+  table.tbl.lib-table td.c-wear::before { content: "· opotřebení "; color: var(--muted); }
+}

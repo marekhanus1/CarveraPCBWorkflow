@@ -1557,6 +1557,8 @@ function pageCtx() {
     // open Nástroje with the edit form of tool `id` (or "add" when id is null) pre-filled with `values`
     // ({diameter_mm, depth_mm, angle_deg, type …}); nothing is saved – "Uložit" stays with the user (LH-08)
     editLibraryTool(id, values, source) { return openToolEditor(id, values, source); },
+    // LH-04: Nástroje with the edit form of tool `id` and the cursor in `field` (e.g. "wear_limit_m"); not saved
+    editToolField(id, field) { return openToolField(id, field); },
   };
 }
 function notifyStateSubscribers(s) {
@@ -1641,9 +1643,9 @@ function showView(name, opts = {}) {
   $("crumb").textContent = TITLES[name][1] || `${machineName(snap)} · přehled`;
   if (changed) window.scrollTo(0, 0);
   if (name === "jobs") { refreshJobList(); loadLibrary(); if (!selectedJobId && !currentJob && !/^#jobs\//.test(location.hash)) renderJobHowTo(true); }
-  if (name === "library") loadLibrary();
+  if (name === "library") loadLibrary().then(() => loadLibWear()); // LH-04: wear column
   if (name === "chyby") { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId); }
-  if (name === "status") refreshFbMini();
+  if (name === "status") { refreshFbMini(); loadWearSoon(); }
   hidePages(name);
   if (PAGE_ROUTES.includes(name)) showPage(name);
   updateTitle();
@@ -3030,6 +3032,7 @@ function renderLibrary() {
       el("td", { class: "c-type" }, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${cwNum.format(t.angle_deg, { max: 1 })}°` : ""}`)),
       cell(t.diameter_mm, "num c-meta c-dia", "mm"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm", "ot/min", 0), cell(t.feed_mm_min, "num hide-sm c-meta c-feed", "mm/min", 1),
       cell(t.plunge_mm_min, "num hide-sm hide-md", "", 1), cell(t.stepdown_mm, "num hide-sm hide-md c-meta c-step", "mm"), cell(t.depth_mm, "num hide-sm c-meta c-depth", "mm"),
+      el("td", { class: "c-wear" }, libWearNode(t)), // LH-04
       el("td", { class: "c-act" }, el("div", { class: "rowact" },
         ...roleMenu(t, roles),
         el("button", { type: "button", class: "btn sm ghost icon-btn", title: "Upravit", "aria-label": `Upravit nástroj ${t.name}`, onclick: () => editTool(t) }, icon("edit")),
@@ -3276,6 +3279,52 @@ function editTool(t) {
 }
 function clearPrefill() {
   document.querySelectorAll("#tool-form .prefill").forEach((n) => n.classList.remove("prefill"));
+}
+// LH-04: Nástroje -> edit form of tool `id`, focus on one field (Historie "Nastavit limit"). Not saved.
+async function openToolField(id, field) {
+  showView("library", { push: true });
+  await loadLibrary();
+  const t = library && Array.isArray(library.tools) ? library.tools.find((x) => x.id === id) : null;
+  if (!t) return;
+  editTool(t);
+  const inp = $("tool-form").elements[field];
+  if (!inp) return;
+  if (toolFormAdv && toolFormAdv.contains(inp)) toolFormAdv.open = true;
+  inp.focus({ preventScroll: true });
+  (inp.closest(".fld") || inp).scrollIntoView({ behavior: "smooth", block: "center" });
+}
+// LH-04: wear of each tool number over all time (Historie, stats.js) – column "Opotřebení" in Nástroje and
+// the "Blíží se výměna" line on Stav. Only information; nothing here changes a tool or the machine.
+let libWear = null; // {T number: stats tool}
+function wearPage() { const hp = window.CW_PAGES && window.CW_PAGES.historie; return hp && typeof hp.toolWear === "function" ? hp : null; }
+function libWearNode(t) {
+  const hp = wearPage();
+  if (!hp || typeof hp.wearCell !== "function" || !libWear) return el("span", { class: "muted-dash", text: "–" });
+  return hp.wearCell(Number.isInteger(t.number) ? libWear[t.number] : undefined);
+}
+async function loadLibWear() {
+  const hp = wearPage();
+  if (!hp) return;
+  try { libWear = await hp.toolWear(); renderLibrary(); } catch (e) { /* the column stays "–" */ }
+}
+async function loadWearSoon() {
+  const box = $("wear-soon"), hp = wearPage();
+  if (!box || !hp) return;
+  let wear;
+  try { wear = await hp.toolWear(); } catch (e) { box.classList.add("hidden"); return; }
+  if (!library) { try { library = await api("GET", "/api/library"); } catch (e) { /* names only */ } }
+  const byNo = new Map(((library && library.tools) || []).filter((t) => Number.isInteger(t.number)).map((t) => [t.number, t]));
+  const soon = Object.values(wear || {}).filter((t) => t && Number.isInteger(t.number) && typeof t.wear_pct === "number" && t.wear_pct >= 80)
+    .sort((a, b) => b.wear_pct - a.wear_pct);
+  box.classList.toggle("hidden", !soon.length);
+  if (!soon.length) { box.replaceChildren(); return; }
+  box.replaceChildren(el("b", { text: "Blíží se výměna: " }),
+    ...soon.flatMap((t, i) => {
+      const lt = byNo.get(t.number);
+      const pct = Math.round(t.wear_pct);
+      return [i ? ", " : "", `T${t.number}${lt ? " " + lt.name : ""} (${pct} %${pct >= 100 ? " – za limitem" : ""})`];
+    }),
+    " · ", el("a", { href: "#historie", text: "Historie ›" }));
 }
 // Nástroje -> edit (or add) form filled with values from another page (Kalkulačka V-bitu). Not saved.
 async function openToolEditor(id, values, source = "Kalkulačky V-bitu") {

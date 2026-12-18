@@ -166,6 +166,8 @@
               <div class="tn" id="tgt-tn">–</div>
               <div class="ts-body"><div class="lb">Cílový nástroj</div><div class="nm" id="target-tool">–</div><div class="ds" id="tgt-ds">jen při čekání na výměnu</div></div>
             </div>
+            <!-- LH-04 (d): tools at >= 80 % of their wear limit (Historie) – information only -->
+            <p id="wear-soon" class="hint wear-soon hidden" role="status"></p>
             <div class="kv mt">
               <div class="k">Auto Ext. Out (M331.3)</div><div class="v" id="auto-ext">–</div>
               <div class="k">Stroj / firmware</div><div class="v" id="fw-version">–</div>
@@ -542,7 +544,7 @@
             <div class="card-h"><h2>Knihovna nástrojů</h2><span class="spacer"></span><button type="button" class="btn sm primary" id="btn-add-tool"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Přidat nástroj</button></div>
             <p class="hint lib-hint">Soubor <span id="lib-path" class="mono"></span> – stejný soubor používá i desktopové GUI (PyQt). Změny se ukládají hned (atomicky).</p>
             <div class="tbl-wrap"><table class="tbl lib-table">
-              <thead><tr><th id="th-tnum" class="hidden" title="Číslo nástroje v G-code (T1, T2 …)">T</th><th>ID</th><th>Název</th><th>Typ</th><th class="num">Ø mm</th><th class="num hide-sm">ot/min</th><th class="num hide-sm">posuv</th><th class="num hide-sm hide-md">zanoření</th><th class="num hide-sm hide-md">krok</th><th class="num hide-sm">hloubka</th><th><span class="vh">Akce</span></th></tr></thead>
+              <thead><tr><th id="th-tnum" class="hidden" title="Číslo nástroje v G-code (T1, T2 …)">T</th><th>ID</th><th>Název</th><th>Typ</th><th class="num">Ø mm</th><th class="num hide-sm">ot/min</th><th class="num hide-sm">posuv</th><th class="num hide-sm hide-md">zanoření</th><th class="num hide-sm hide-md">krok</th><th class="num hide-sm">hloubka</th><th title="Opotřebení za celou Historii (délka řezu, % z limitu)">Opotřebení</th><th><span class="vh">Akce</span></th></tr></thead>
               <tbody id="lib-table"></tbody>
             </table></div>
           </section>
