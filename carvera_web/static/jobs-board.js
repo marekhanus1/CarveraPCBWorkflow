@@ -1028,7 +1028,7 @@ function jbRenderSummary(j, outdated) {
   box.classList.toggle("hidden", !show);
   if (!show) { box.replaceChildren(); JB.sumSig = ""; return; }
   const last = (j.uploads || []).slice(-1)[0];
-  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last]);
+  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last, j.generate_finished, j.double_sided]);
   if (sig === JB.sumSig) { jbUpdateSendButtons(); return; }
   JB.sumSig = sig;
   const parts = [];
@@ -1051,6 +1051,13 @@ function jbRenderSummary(j, outdated) {
     el("span", { text: "Nastavení se změnilo – G-code neodpovídá nástrojům, vrtákům nebo volbám. Vygeneruj ho znovu." })));
   const head = el("div", { class: "jb-gsum-h" }, el("b", { class: outdated ? "old" : "", text: outdated ? "G-code (zastaralý)" : (outs.length > 1 ? `✓ ${outs.length} programy G-code hotové` : "✓ G-code hotový") }),
     ...tparts.flatMap((t) => [" · ", t]));
+  if (j.double_sided && outs.length === 2 && !outdated) {
+    // double-sided: sequential flow – one primary at a time (side A, then side B), A becomes a quiet line
+    box.replaceChildren(...jbDoubleSummary(j, outs, el("div", { class: "jb-gsum-h" },
+      el("b", { text: "✓ Strany A a B hotové" }), ...tparts.flatMap((t) => [" · ", t]))));
+    jbUpdateSendButtons();
+    return;
+  }
   const btns = outs.map((o, i) => {
     const b = el("button", { type: "button", class: "btn primary js-send-output", "data-n": String(i) },
       icon("send"), outs.length > 1 ? `Odeslat ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}` : "Odeslat do Carvery");
@@ -1073,6 +1080,49 @@ function jbRenderSummary(j, outdated) {
   if (outs.length > 1 && j.double_sided) kids.push(el("div", { class: "hint", text: "Pořadí stran a postup otočení desky najdeš v kroku 6." }));
   box.replaceChildren(...kids);
   jbUpdateSendButtons();
+}
+
+// last send of output n of the current G-code (uploads before the last generation belong to older programs)
+function jbLastSend(j, n) {
+  const since = +j.generate_finished || 0;
+  const ups = (j.uploads || []).filter((u) => u && (+u.output || 0) === n && (+u.ts || 0) >= since && ["uploading", "done", "unknown"].includes(u.status));
+  return ups.slice(-1)[0] || null;
+}
+function jbSendBtn(n, cls, ...label) {
+  const b = el("button", { type: "button", class: cls + " js-send-output", "data-n": String(n) }, ...label);
+  b.onclick = () => sendJob(n);
+  return b;
+}
+// "Stáhnout ▾" – side A, side B and the whole job as ZIP in one small menu (<details>, no script)
+function jbDownloadMenu(j, outs) {
+  const item = (href, text) => el("a", { class: "btn ghost sm", href, download: "" }, icon("download"), text);
+  return el("details", { class: "jb-dlmenu" },
+    el("summary", { class: "btn ghost sm", title: "Stáhnout G-code" }, icon("download"), el("span", { class: "jb-dl-t", text: "Stáhnout" }), " ▾"),
+    el("div", { class: "jb-dlmenu-list" },
+      ...outs.map((o, i) => item(jbOutputDownload(j, i), `Strana ${"AB"[i]}` + ({ "Horní strana": " (horní)", "Spodní strana": " (spodní)" }[jbSideLabel(o, i)] || ""))),
+      item(jobUrl(j.id, "/zip"), "Vše jako ZIP")));
+}
+// JA-01: "x" in pcbcam = left <-> right (x -> W - x), i.e. around the vertical axis; "y" = bottom <-> top
+function jbFlipText(axis) { return axis === "y" ? "odspodu nahoru (kolem vodorovné osy)" : "zleva doprava (kolem svislé osy)"; }
+function jbSentText(u) {
+  const when = typeof fmtWhen === "function" ? fmtWhen(u.ts).replace(/^dnes /, "") : fmtDate(u.ts);
+  return u.status === "uploading" ? "nahrává se…" : `odeslána ${when}${u.status === "unknown" ? " (nepotvrzeno)" : ""}`;
+}
+// summary rows of a double-sided job: [head + primary + Stáhnout ▾], quiet "Strana A odeslána 05:54 · znovu", flip note
+function jbDoubleSummary(j, outs, head) {
+  const a = jbLastSend(j, 0), b = jbLastSend(j, 1);
+  const again = (n) => jbSendBtn(n, "linkbtn jb-again", "znovu");
+  const quiet = (n, u) => el("span", { class: "jb-sent", title: `${fmtDate(u.ts)}: ${u.remote || ""}` },
+    `Strana ${"AB"[n]} ${jbSentText(u)} · `, again(n));
+  const primary = !a ? jbSendBtn(0, "btn primary", icon("send"), "Odeslat stranu A")
+    : !b ? jbSendBtn(1, "btn primary", icon("send"), "Odeslat stranu B (po otočení desky)") : null;
+  const kids = [el("div", { class: "jb-gsum-row" }, head,
+    el("div", { class: "jb-gsum-act one" }, ...(primary ? [primary] : []), jbDownloadMenu(j, outs)))];
+  const sent = [a && quiet(0, a), b && quiet(1, b)].filter(Boolean);
+  if (sent.length) kids.push(el("div", { class: "hint jb-gsum-last jb-sentrow" }, ...sent.flatMap((x, i) => (i ? [" · ", x] : [x]))));
+  kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
+  kids.push(el("div", { class: "hint jb-gsum-note", text: "Web jen nahraje soubor na SD – desku otáčíš a úlohu spouštíš ty v Controlleru." }));
+  return kids;
 }
 
 // ---------------------------------------------------------------- outputs (after generation)
@@ -1123,21 +1173,22 @@ function jbRenderOutputs(j) {
   box.classList.toggle("hidden", !use);
   pbox.classList.toggle("hidden", !use);
   if (!use) { box.replaceChildren(); pbox.replaceChildren(); $("outstats-box").replaceChildren(); JB.outSig = ""; JB.outPrev = null; return false; }
-  const sig = JSON.stringify([j.id, outs, j.stats, j.double_sided, j.flip_axis, j.result && j.result.finished]);
+  const sig = JSON.stringify([j.id, outs, j.stats, j.double_sided, j.flip_axis, j.result && j.result.finished, j.generate_finished,
+    (j.uploads || []).slice(-2)]);
   if (sig === JB.outSig) { jbUpdateSendButtons(); return true; }
   JB.outSig = sig;
   if (JB.outSel >= outs.length) JB.outSel = 0;
   const kids = [];
-  if (j.double_sided && outs.length > 1) {
-    const axis = j.flip_axis === "y" ? "Y" : "X";
+  if (j.double_sided && outs.length === 2) {
+    // the same sequential flow as the summary: side A, flip, side B; one "Stáhnout ▾" for both programs
+    const st = (n) => { const u = jbLastSend(j, n); return u ? el("span", { class: "hint", text: ` · ${jbSentText(u)}` }) : ""; };
     kids.push(el("ol", { class: "jb-order" },
-      el("li", {}, el("b", { text: "1. Horní strana" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky."),
-      el("li", {}, el("b", { text: "2. Spodní strana" }), ` – desku otoč podle osy ${axis}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`)));
-  }
-  kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
+      el("li", {}, el("b", { text: "1. Strana A – horní" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky.", st(0)),
+      el("li", {}, el("b", { text: "2. Strana B – spodní" }), ` – desku překlop ${jbFlipText(j.flip_axis)}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`, st(1))));
+    kids.push(el("div", { class: "btnrow" }, jbDownloadMenu(j, outs)));
+  } else kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
     // the primary "Odeslat" buttons (one per program) are in the summary under the job header / in step 5 –
     // here only the file + download (size audit C2.2, JQ-04: never the same primary button twice)
-    const send = null;
     const side = jbSideLabel(o, i);
     return el("li", { class: "jb-out" },
       el("span", { class: "le-num-badge", text: String(i + 1) }),
@@ -1145,7 +1196,7 @@ function jbRenderOutputs(j) {
         el("div", {}, el("b", { text: jbOutputTitle(o, i) }), ...(side && side !== jbOutputTitle(o, i) ? [el("span", { class: "chip plain info jb-side", text: side })] : [])),
         el("div", { class: "hint mono", text: String(o.sd_name || o.file || "") })),
       el("div", { class: "btnrow" },
-        el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout"), ...(send ? [send] : [])));
+        el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout")));
   })));
   box.replaceChildren(...kids);
   // toolpath preview with one tab per output

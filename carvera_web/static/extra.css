@@ -153,3 +153,22 @@
 .jb-out-body b, .jb-order b { font-weight: 500; }
 .jb-details > summary { font-weight: 500; }
 .src-opt b { font-weight: 500; }
+
+/* Oboustranná deska: postupný souhrn (strana A → otočit → strana B), stahování v jednom menu */
+.jb-dlmenu { position: relative; flex: 0 0 auto; }
+.jb-dlmenu > summary { list-style: none; white-space: nowrap; }
+.jb-dlmenu > summary::-webkit-details-marker { display: none; }
+.jb-dlmenu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; display: flex; flex-direction: column; align-items: stretch;
+  gap: 2px; padding: 4px; min-width: 200px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); }
+.jb-dlmenu-list .btn { justify-content: flex-start; white-space: nowrap; }
+.jb-sentrow .jb-again { font-size: inherit; }
+.jb-gsum-note { font-size: var(--fs-sm); }
+.jb-order .hint { display: inline; }
+@media (max-width: 720px) {
+  .jb-gsum-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 720px) {
+  /* telefon: „Stáhnout ▾“ jen jako ikona, primární tlačítko se zkrátí */
+  .jb-gsum .jb-dlmenu .jb-dl-t { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .jb-gsum-act.one .btn.primary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; }
+}
