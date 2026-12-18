@@ -341,6 +341,19 @@
       + "</svg>";
   }
 
+  // laser on: a finger taps twice on the bottom of the probe in the spindle, the laser dot on the copper
+  function probeTapSvg() {
+    return `<svg viewBox="0 0 260 170" role="img" aria-labelledby="hp-tap-t"><title id="hp-tap-t">Probe ve vřetenu: dvakrát jemně klepnout prstem na spodek probe, laser pak ukáže bod na mědi.</title>`
+      + `<rect class="s-line" x="96" y="8" width="48" height="44" rx="4"/><text class="s-ts" x="120" y="34" text-anchor="middle">vřeteno</text>`
+      + `<rect class="s-line" x="108" y="52" width="24" height="58" rx="3"/><text class="s-ts" x="140" y="84">probe</text>`
+      + `<path class="s-line" d="M112 110h16l-3 8h-10z"/>`
+      + `<path class="s-arrow" d="M60 128c14-2 34-8 50-14"/><path class="s-muted" d="M40 132c8-4 16-6 22-4M38 142c10-2 18-2 24 0"/>`
+      + `<path class="s-muted" d="M98 122l-6 6M102 128l-8 3M120 124v8"/><text class="s-tb" x="20" y="120">2× klepnout</text>`
+      + `<rect class="s-stock" x="20" y="150" width="220" height="10" rx="1"/>`
+      + `<path class="s-laser-glow" d="M133 92L168 152h-6z"/><circle class="s-laser-glow pulse" cx="165" cy="152" r="7"/><circle class="s-laser" cx="165" cy="152" r="2.6"/>`
+      + "</svg>";
+  }
+
   // tape on the wasteboard (top view), 4 stages
   function tapeSvg() {
     const strips = [0, 1, 2, 3, 4, 5].map((i) => `<rect class="s-tape tape-strip" data-st="1" data-i="${i}" x="70" y="${56 + i * 28}" width="262" height="24" rx="1"/>`).join("");
@@ -550,10 +563,14 @@
       </div>
     </section>` + steps([
     { t: "Home", s: "v Controlleru", b: `<p>Po zapnutí stroje se v Controlleru připoj a spusť ${ui("Home")}. Bez toho skončí spuštění programu alarmem „Machine has not been homed“.</p>` },
-    { t: "Zapnout zaměřovací laser", s: "laser u probe ukáže bod na desce", b: `
-      <p>V Controlleru otevři nabídku laseru (${ui("Laser Mode")}) a zapni ${ui("Enable Laser")}, potom ${ui("Laser Test")} – laser svítí slabě a ukazuje bod, kam míří. ${verify()}</p>
-      ${note("warn", "<p>Do laseru se nedívej a měj zavřený kryt stroje. Laser zapínej jen na zaměření a potom ho vypni.</p>")}
-      <div class="hp-figrow">${photo("probe-laser", "Hlava stroje zblízka: kde je zaměřovací laser vedle probe, laserový bod na mědi.")}${photo("controller-laser", "Snímek obrazovky Controlleru s otevřenou nabídkou laseru (Enable Laser, Laser Test).", { wide: true })}</div>` },
+    { t: "Zapnout zaměřovací laser", s: "probe jako nástroj, dvakrát klepnout na spodek probe", b: `
+      <ol>
+        <li>V Controlleru měj jako aktuální nástroj vybranou <b>probe</b> – probe je ve vřetenu. ${verify("Přesné pojmenování a místo volby nástroje v Controlleru ověř na stroji.")}</li>
+        <li>Laser zapneš tak, že <b>dvakrát jemně klepneš prstem na spodek probe</b>. Laser u probe svítí slabě a ukazuje bod, kam míří.</li>
+      </ol>
+      <div class="hp-svgbox narrow">${probeTapSvg()}</div>
+      ${note("warn", "<p>Do laseru se nedívej. Laser zapínej jen na zaměření a potom ho vypni.</p>")}
+      <div class="hp-figrow">${photo("probe-laser", "Probe ve vřetenu zblízka a laserový bod na mědi. Laser se zapíná dvojím klepnutím na spodek probe (probe vybraná jako nástroj).")}${photo("controller-probe", "Snímek obrazovky Controlleru s probe vybranou jako aktuální nástroj.", { wide: true })}</div>` },
     { t: "Najet laserem na levý dolní roh", s: "posuv os v Controlleru", b: `
       <p>Posuvem os v Controlleru najeď laserovým bodem přesně na:</p>
       <ul><li class="hp-only-single"><b>Job jen s deskou</b> (bez rozměru cuprextitu): budoucí levý dolní roh desky – bod na cuprextitu s okrajem pár mm od levé a spodní hrany, aby se celá deska vešla.</li>
@@ -562,9 +579,9 @@
       ${photo("pocatek-laser-roh", "Makro: červený laserový bod přesně na levém dolním rohu cuprextitu.")}` },
     { t: "Nastavit počátek X a Y", s: "Set Origin → Current Pos", b: `
       <p>V Controlleru ${ui("Set Origin")} → záložka ${ui("Auto-Set By Offset")} → ${ui("Current Pos")}, X a Y Offset 0 → ${ui("Ok")}. Počátek se nastaví hned. ${verify()}</p>
-      <p>Controller v režimu laseru počítá s posunem mezi laserem a vřetenem, takže počátek je tam, kam svítil laser. ${verify("Ověř na stroji: po nastavení počátku laserem a vypnutí laseru najeď nástrojem na X0 Y0 a zkontroluj, že stojí nad rohem.")}</p>
+      <p>Laserový bod je od osy vřetena posunutý – počátek má být tam, kam svítil laser. ${verify("Ověř na stroji, že Controller posun laseru započítá: po nastavení počátku a vypnutí laseru najeď nástrojem na X0 Y0 a zkontroluj, že stojí nad rohem.")}</p>
       ${photo("controller-origin", "Snímek obrazovky Controlleru: okno Set Origin, záložka Auto-Set By Offset, zvolené Current Pos.", { wide: true })}` },
-    { t: "Vypnout laser", s: "před nástrojem a spuštěním", b: `<p>Vypni ${ui("Laser Test")} i ${ui("Enable Laser")}, aby stroj nezůstal v režimu laseru. ${verify()}</p>` },
+    { t: "Vypnout laser", s: "před nástrojem a spuštěním", b: `<p>Laser před spuštěním programu vypni – zřejmě stejně, dvojím klepnutím na spodek probe. ${verify("Ověř na stroji, jak se laser vypíná (dvojí klepnutí na spodek probe / výměna nástroje).")}</p>` },
     { t: "Výška Z a autolevel", s: "povrch mědi = Z0", b: `
       <p>Nulová výška je povrch mědi. Změř ji podle zvyklosti – ${ui("ZProbe…")} na cuprextitu – a při spuštění programu zapni ${ui("Auto Leveling")} pro oblast desky. Izolace V-bitem je na výšku citlivá. ${verify()}</p>
       <p class="hp-only-double">U strany B počátek X a Y neměň; Z můžeš změřit znovu.</p>` },
@@ -573,7 +590,8 @@
     { t: "Alarm „Machine has not been homed“", b: "<p>Stroj po zapnutí neudělal Home. V Controlleru Home a spusť znovu.</p>" },
     { t: "Alarm „Soft Endstop … was exceeded“", b: "<p>Počátek není nastavený nebo leží tak, že program vyjede mimo pracovní prostor. Nastav počátek X Y znovu (levý dolní roh).</p>" },
     { t: "Deska vyšla posunutá o okraj", b: "<p>Počátek byl v rohu cuprextitu, ale job neměl rozměr cuprextitu (nebo naopak). Řiď se větou u kroku 6 jobu: „Work origin = levý dolní roh desky / cuprextitu“.</p>" },
-    { t: "Nástroj nestojí tam, kde svítil laser", b: "<p>Počátek byl nastavený mimo režim laseru, nebo je posun laseru špatně zkalibrovaný. Zkontroluj kalibraci laseru v Controlleru a nastav počátek znovu.</p>" },
+    { t: "Nástroj nestojí tam, kde svítil laser", b: "<p>Posun mezi laserovým bodem a osou vřetena se nezapočítal, nebo je špatně zkalibrovaný. Najeď nástrojem na X0 Y0, porovnej s rohem a nastav počátek znovu; kalibraci posunu laseru zkontroluj v Controlleru.</p>" },
+    { t: "Laser se nezapne", b: "<p>Jako aktuální nástroj v Controlleru není vybraná probe, nebo klepnutí nebyla dvě rychle po sobě. Vyber probe a dvakrát jemně klepni na její spodek.</p>" },
   ]);
 
   PAGES.oboustranna = () => (mode === "single" ? note("", "<p>Tahle kapitola je pro <b>oboustrannou desku</b> – přepínač vlevo (na telefonu nahoře) přepne i ostatní návody.</p>") : "")
