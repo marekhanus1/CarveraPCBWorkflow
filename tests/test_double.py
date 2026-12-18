@@ -97,6 +97,19 @@ def test_flip_messages_are_m118_safe():
         assert all(line.isascii() and line.count("(") == 1 and line.count(")") == 1 for line in comments)
 
 
+@pytest.mark.parametrize("axis, how", [("x", "zleva doprava kolem svisle osy"),
+                                       ("y", "odspodu nahoru kolem vodorovne osy")])
+@pytest.mark.parametrize("pin_d", [3.0, 3.175])
+def test_flip_messages_match_ui_wording(axis, how, pin_d):
+    """Same wording as the web UI (opt-flip); the full first candidate (pin size, XY note) fits."""
+    from pcbcam.double import flip_messages
+
+    m118, comments = flip_messages(axis, pin_d)
+    assert m118 == [f"M118 Otoc desku {how}, nasad na koliky D{pin_d:g} mm",
+                    "M118 Nemen pocatek XY - musi zustat jako u strany A"]
+    assert how.split(" kolem")[0] in comments[1] and "kolem osy" not in comments[1]
+
+
 # ---- generation (real pcb2gcode) -------------------------------------------------------------------
 
 def dboard(x=5, y=10, rot=0, back=BACK):
@@ -136,7 +149,8 @@ def test_double_sided_two_programs_mirror(tmp_path, axis):
     flute = [m for m in d["messages"] if m["code"] == "pins_flute"]
     assert len(flute) == 1 and flute[0]["level"] == "warning" and "délku břitu" in flute[0]["message"]
     # side B starts with the flip instructions, the outline is cut last
-    assert re.search(r"G54\n\( STRANA B.*?\nM118 Otoc desku kolem osy " + axis.upper(), b, re.S)
+    assert re.search(r"G54\n\( STRANA B.*?\nM118 Otoc desku " + ("zleva doprava kolem svisle osy" if axis == "x"
+                     else "odspodu nahoru kolem vodorovne osy"), b, re.S)
     assert b.index("( back.ngc )") < b.index("( outline.ngc )")
 
     t = mirror_transform(stock, axis)

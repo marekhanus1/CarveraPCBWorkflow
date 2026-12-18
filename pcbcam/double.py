@@ -171,20 +171,28 @@ def pins_ngc(pins, cfg: dict, tool_diameter: float, *, zsafe: float, zchange: fl
 
 
 def flip_messages(flip_axis: str, pin_d: float) -> tuple[list[str], list[str]]:
-    """(M118 lines, comment lines) at the start of side B. M118 text must stay ASCII-safe."""
-    axis = "X" if flip_axis == "x" else "Y"
-    how = "zleva doprava" if flip_axis == "x" else "shora dolu"
+    """(M118 lines, comment lines) at the start of side B. M118 text must stay ASCII-safe.
+
+    Wording matches the web UI (opt-flip): "x" = zleva doprava (kolem svisle osy),
+    "y" = odspodu nahoru (kolem vodorovne osy). M118 cannot contain "(" (the firmware cuts
+    the line there), so the axis goes after a comma; the text starts with "Otoc" because
+    a leading P/X/Y/... would be read as a G-code word by the 2.1.0 preview. For the same
+    reason no punctuation may stand right before a word starting with K, S, J ... (", kolem",
+    "- stejny" are unsafe), so the parts are joined by spaces."""
+    how, axis = (("zleva doprava", "kolem svisle osy") if flip_axis == "x"
+                 else ("odspodu nahoru", "kolem vodorovne osy"))
+    pin = f"D{format_diameter(pin_d)} mm"
     # ASCII only: the comments go to the machine with the program
     comments = [
         "( STRANA B - spodni strana desky )",
-        f"( Otoc desku kolem osy {axis} - {how} - a nasad ji na zarovnavaci koliky "
-        f"D{format_diameter(pin_d)} mm. )",
+        f"( Otoc desku {how} - {axis} - a nasad ji na zarovnavaci koliky {pin}. )",
         "( Pocatek X Y v Controlleru NEMEN - musi zustat stejny jako pro stranu A, Z muzes znovu zmerit. )",
     ]
     candidates = [
-        [f"Otoc desku kolem osy {axis}, nasad na koliky D{format_diameter(pin_d)} mm",
-         "Nemen pocatek XY - stejny jako strana A"],
-        [f"Otoc desku kolem osy {axis}, nasad na koliky", "Nemen pocatek XY"],
+        [f"Otoc desku {how} {axis}, nasad na koliky {pin}",
+         "Nemen pocatek XY - musi zustat jako u strany A"],
+        [f"Otoc desku {how} {axis}, nasad na koliky", "Nemen pocatek XY"],
+        [f"Otoc desku {how}, nasad na koliky", "Nemen pocatek XY"],
     ]
     for lines in candidates:
         if all(m118_text_is_safe(t) for t in lines):
