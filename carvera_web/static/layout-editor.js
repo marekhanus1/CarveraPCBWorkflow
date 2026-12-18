@@ -69,9 +69,9 @@ function cwLayoutEditor(opts) {
   const hLab = mk("label", "f le-num"); hLab.append("Výška [mm]");
   const hIn = numInput(); hLab.append(hIn);
   wIn.title = hIn.title = "1 až 1000 mm (pracovní plocha Carvery je 302 × 212 mm); desetinná čárka i tečka";
-  spIn.title = "0 až 50 mm";
   const spLab = mk("label", "f le-num"); spLab.append("Mezera [mm]");
   const spIn = numInput(); spLab.append(spIn);
+  spIn.title = "0 až 50 mm";
   tools.append(presetLab, wLab, hLab, spLab);
 
   const actions = mk("div", "btnrow le-actions");
