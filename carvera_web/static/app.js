@@ -1258,6 +1258,11 @@ function pageTitle() {
     const j = currentJob && currentJob.id === selectedJobId ? currentJob : jobsCache.find((x) => x.id === selectedJobId);
     return `Job ${(j && j.name) || selectedJobId} – Carvera`;
   }
+  // V6-06: open Chyby a nápady item -> "<název> – Chyby a nápady – Carvera"
+  if (name === "chyby" && fbSelectedId) {
+    const it = fbCurrent && fbCurrent.id === fbSelectedId ? fbCurrent : fbItems.find((x) => x.id === fbSelectedId);
+    if (it) return `${String(it.title || "").trim() || "(bez názvu)"} – ${TITLES.chyby[0]} – Carvera`;
+  }
   const mod = PAGE_ROUTES.includes(name) ? pageModule(name) : null;
   const t = (mod && mod.title) || (TITLES[name] || [])[0];
   return t ? `${t} – Carvera` : "Carvera Hub";
@@ -3010,9 +3015,10 @@ function renderFeedbackDetail(reset = false) {
   const it = fbCurrent;
   $("fb-empty").classList.toggle("hidden", !!it);
   $("fb-body").classList.toggle("hidden", !it);
-  if (!it) { $("fb-empty-text").textContent = fbSelectedId ? "Načítám…" : "Vyber položku ze seznamu."; return; }
+  if (!it) { $("fb-empty-text").textContent = fbSelectedId ? "Načítám…" : "Vyber položku ze seznamu."; updateTitle(); return; }
   $("fb-d-badges").replaceChildren(fbKindBadge(it.kind), fbStatusChip(it.status));
   $("fb-d-title").textContent = it.title || "(bez názvu)";
+  updateTitle();
   $("fb-d-meta").replaceChildren("Přidal(a) ", personNode(it.author), ` · ${fmtWhen(it.created_at)}`);
   const desc = String(it.description || "").trim();
   $("fb-d-desc").textContent = desc || "Bez popisu.";
