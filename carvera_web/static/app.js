@@ -335,6 +335,7 @@ async function api(method, url, body, retry = {}) {
   }
   if (!r.ok || (j && j.ok === false)) {
     const err = apiError(j, r.status);
+    if (err.code === "job_not_found" && method !== "GET") jobGone(url); // V8b-01
     // the server does not know who we are (identity missing / rejected): ask and retry once
     if (isIdentError(err) && !retry.ident && await requireUser(true)) {
       return api(method, url, body, Object.assign({}, retry, { ident: true, user: true }));
@@ -624,7 +625,7 @@ function alarmNotify(type, ev) {
   const now = Date.now();
   const prev = lastAlarmNote;
   const merged = !!(prev && now - prev.ts < ALARM_MERGE_MS && prev.type !== type);
-  const file = ev.file || (merged ? prev.file : "") || "";
+  const file = baseName(ev.file || (merged ? prev.file : "") || ""); // like the tile: no /sd/gcodes/ path
   const message = (type === "alarm" ? alarmCz(ev.message).text : (merged ? prev.message : "")) || "";
   lastAlarmNote = { ts: now, type, file, message };
   if (merged) {
@@ -829,7 +830,7 @@ function finishUsbOut(s) {
   if (o.job) {
     if (o.outcome === "resumed" || (o.outcome !== "ended" && s.playing)) {
       const pct = s.progress && typeof s.progress.percent === "number" ? Math.round(s.progress.percent) : null;
-      parts.push(`úloha${fs} dál běží${pct !== null ? ` (${pct} %)` : ""}`);
+      parts.push(`úloha${fs} dál běží${pct !== null ? ` (při návratu ${pct} %)` : ""}`); // V8b-03: the % of that moment
     } else {
       ended = true;
       parts.push(`úloha${fs} skončila – výsledek neznámý, zkontroluj obrobek`);
@@ -840,7 +841,7 @@ function finishUsbOut(s) {
   }
   const text = `Spojení s Carverou obnoveno po ${fmtAgo((o.backAt || Date.now()) - o.since)}${parts.length ? ` · mezitím: ${parts.join(" · ")}` : ""}`;
   logLine(text, ended, ended ? "tool" : "idle");
-  hideBanner("conn-lost");
+  hideBanner("conn-lost", "conn-wait");
   if (ended) notify("Úloha během výpadku USB skončila", `${file ? baseName(file) + " – " : ""}výsledek neznámý, zkontroluj obrobek`, "warn", { tag: "conn", bannerText: text });
   else showBanner(text, "info", "conn");
 }
@@ -1136,9 +1137,12 @@ function runOutput(job, file) {
   const outs = (job && Array.isArray(job.outputs)) ? job.outputs : [];
   if (!outs.length) return null;
   const b = baseName(file);
-  return outs.find((o) => o.sd_name && baseName(o.sd_name) === b)
-    || (/_B_bottom_/i.test(b) ? outs.find((o) => o.side === "bottom") : /_A_top_/i.test(b) ? outs.find((o) => o.side === "top") : null)
-    || outs[0];
+  // V8b-06: only an SD file of the CURRENT program revision (its last send, or any send the API marks
+  // `current`); an older revision on the SD (regenerated since) gets no tool sequence – it may differ
+  const hit = outs.find((o) => o.sd_name && baseName(o.sd_name) === b);
+  if (hit) return hit;
+  const up = (Array.isArray(job.uploads) ? job.uploads : []).find((u) => u && u.current === true && baseName(u.remote || u.file) === b);
+  return up ? (outs[Number(up.output) || 0] || null) : null;
 }
 function renderTileFile(s, file, running) {
   const box = $("file");
@@ -1190,11 +1194,17 @@ function render(s) {
       if (s.model) lastModel = s.model;
       if (s.playing) lastLive = { pct: Math.round(pct), remaining: p.remaining || null, lines: p.lines, at: Date.now(), file: s.file || "", tool: s.tool };
     }
+    // V8b-02: a new outage – the "Spojení s Carverou obnoveno …" summary of the previous one is not true any more
+    if (!connected && prevConnected) hideBanner("conn", "conn-wait");
     if (!connected && prevConnected && !usbOut) {
       usbOut = { since: Date.now(), job: prevPlaying ? lastLive : null, tool: prevPlaying && lastLive ? lastLive.tool : null, outcome: "", backAt: 0 };
     }
     if (connected && usbOut) {
-      if (!usbOut.backAt) usbOut.backAt = Date.now();
+      if (!usbOut.backAt) {
+        usbOut.backAt = Date.now();
+        // V8b-03: the link is back – the "přerušeno … možná dál běží" banner must not stay until the summary
+        if (usbOut.job && !usbOut.outcome && bannerState && bannerState.tag === "conn-lost") showBanner("Spojení s Carverou obnoveno – ověřuji stav úlohy…", "info", "conn-wait");
+      }
       if (!usbOut.job || usbOut.outcome || Date.now() - usbOut.backAt > USB_SETTLE_MS) finishUsbOut(s);
     }
     prevConnected = connected;
@@ -1322,7 +1332,10 @@ function render(s) {
   }
   renderTileFile(s, s.file || (usbView && usbView.job.file) || (lr && lr.run.file) || "", connected && !offline && (s.playing || !!usbView));
   $("elapsed").textContent = fmtTime(p.seconds);
-  $("lines").textContent = (p.lines === null || p.lines === undefined || p.lines < 0) ? "–" : p.lines;
+  // V8b-04: in Alarm the tile shows the line of the alarm card (the moment of the alarm), not a later sample
+  const actx = connected && !offline && s.state === "Alarm" ? alarmContext(s) : null;
+  const lines = actx && typeof actx.lines === "number" && actx.lines > 0 ? actx.lines : p.lines;
+  $("lines").textContent = (lines === null || lines === undefined || lines < 0) ? "–" : lines;
   $("rpm").textContent = cwNum.format(Math.round(s.spindle_rpm || 0));
   $("feed").textContent = cwNum.format(Math.round(s.feed || 0));
 
@@ -1968,6 +1981,25 @@ function scrollToDetailSettled(id) {
     for (const ms of [250, 700, 1500]) setTimeout(again, ms);
   }));
 }
+// V8b-01: a change of a job somebody deleted meanwhile (another tab / person) – the job leaves the list and
+// the detail at once; one neutral line instead of a red "<akce>: Job mezitím někdo smazal." that stayed on
+// the next job. (Runs after the caller's own catch, so its banner is replaced.)
+const JOB_BOUND_BANNERS = ["delete", "rename", "options", "selection", "send", "clone", "job"];
+function jobGone(url) {
+  const m = /\/api\/jobs\/([^/?#]+)/.exec(String(url || ""));
+  const id = m ? decodeURIComponent(m[1]) : "";
+  if (!id) return;
+  setTimeout(() => {
+    jobsCache = jobsCache.filter((x) => x.id !== id);
+    renderJobList();
+    if (nameDlg && nameDlg.id === id) { nameDlg = null; $("name-dialog").close(); }
+    if (selectedJobId === id) {
+      selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true);
+      showBanner("Job už mezitím někdo smazal – seznam jobů je aktuální.", "info", "job");
+    } else hideBanner(...JOB_BOUND_BANNERS);
+    refreshJobList();
+  }, 0);
+}
 // N-02: #jobs/<id> of a deleted job (old link, bookmark) – say why the list shows instead of the detail
 function missingJobText(id) {
   const t = String(id || "").trim();
@@ -1978,6 +2010,7 @@ function openJob(id, opts = {}) {
   if (!isJobId(id)) { selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true); return; }
   clearTimeout(pollTimer); pollTimer = null;
   if (selectedJobId !== id) {
+    if (selectedJobId) hideBanner(...JOB_BOUND_BANNERS.filter((t) => t !== "job")); // V8b-01: messages of the previous job
     selectedJobId = id;
     sendPending = false;
     setMsg("send-msg", "");
@@ -2818,7 +2851,10 @@ $("btn-delete").onclick = async () => {
     hideBanner("delete");
     if (selectedJobId === j.id) { selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true); }
     refreshJobList();
-  } catch (e) { showBanner("Smazání: " + e.message, "alarm", "delete"); }
+  } catch (e) {
+    if (e.code === "job_not_found") return; // V8b-01: the job is gone – what the user wanted (jobGone tidies up)
+    showBanner("Smazání: " + e.message, "alarm", "delete");
+  }
 };
 
 // ---------------------------------------------------------------- tool library
@@ -3765,6 +3801,8 @@ $("btn-fb-add").onclick = () => openFeedbackDialog(fbKind === "idea" ? "idea" : 
 $("btn-fb-mini-add").onclick = () => openFeedbackDialog("bug");
 $("fb-cancel").onclick = () => $("fb-dialog").close();
 $("fb-close").onclick = () => $("fb-dialog").close();
+// the report dialog belongs to the page it was opened on – another page (hash) closes it (text is kept)
+window.addEventListener("hashchange", () => { if ($("fb-dialog").open) $("fb-dialog").close(); });
 $("fb-name").addEventListener("input", () => setMsg("fb-msg", ""));
 $("fb-form").onsubmit = async (e) => {
   e.preventDefault();
