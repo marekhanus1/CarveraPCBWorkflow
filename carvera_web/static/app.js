@@ -466,6 +466,9 @@ function notify(title, body, kind, opts = {}) {
 const BANNER_KIND = { alarm: ["alarm", "alert"], warn: ["tool", "alert"], done: ["ok", "check"], tool: ["tool", "swap"], info: ["", "info"] };
 let bannerState = null; // {tag, ts, sawState, critical, transient}: what the banner shows, so state changes can clear it
 const MACHINE_BANNER_TAGS = ["alarm", "aborted", "tool", "conn-lost", "conn", "upload"];
+// V6-02: notices that stay until closed with × or until the user acts on them (gen-done: G-code of a job
+// is ready – jobs-board.js hides it when that job is opened); no auto-hide, they follow the user to other tabs
+const STICKY_BANNER_TAGS = ["gen-done"];
 const BANNER_AUTOHIDE_MS = 10000;
 let bannerTimer = null;
 function showBanner(text, kind, tag = "") {
@@ -483,7 +486,8 @@ function showBanner(text, kind, tag = "") {
   // VAL-10 (R7): a machine alarm / tool change / lost connection stays until resolved (or closed with ×);
   // everything else goes away on another tab, ok/info messages also after BANNER_AUTOHIDE_MS
   const critical = MACHINE_BANNER_TAGS.includes(tag) && ["alarm", "warn", "tool"].includes(kind);
-  bannerState = { tag, ts: Date.now(), sawState: false, critical, transient: !critical && (kind === "done" || kind === "info") };
+  const sticky = STICKY_BANNER_TAGS.includes(tag);
+  bannerState = { tag, ts: Date.now(), sawState: false, critical, sticky, transient: !critical && !sticky && (kind === "done" || kind === "info") };
   armBannerTimer();
 }
 // the countdown runs only while the page is visible – a message that came in a background tab waits for the user
@@ -1292,7 +1296,7 @@ function showView(name, opts = {}) {
   updateTitle();
   if (name !== "library") hideBanner("library-del"); // LH-02: a delete error belongs to Nástroje only
   // VAL-10: a message of another page / an ok-info notice does not follow the user to other tabs
-  if (changed && bannerState && !bannerState.critical) hideBanner();
+  if (changed && bannerState && !bannerState.critical && !bannerState.sticky) hideBanner();
   if (location.hash !== "#" + name && !location.hash.startsWith("#" + name + "/")) {
     // returning to Joby / Chyby keeps the open detail in the address (Back / Forward restore it)
     const sub = name === "jobs" && isJobId(selectedJobId) ? "/" + selectedJobId
