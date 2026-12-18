@@ -885,7 +885,7 @@ function jbSteps(j) {
   // 5 generate: blocked while an earlier step is not finished (it would only fail after a while)
   const block = unlocked && !gen ? jbGenBlock(j, st, { boards, stock, layoutErr, layoutDirty }) : null;
   if (!unlocked) { st.gen = "lock"; sum.gen = "Nejdřív nahraj podklady (krok 1)."; }
-  else if (gen) { st.gen = "run"; sum.gen = "Generuji G-code… (obvykle 10–30 s)"; }
+  else if (gen) { st.gen = "run"; sum.gen = +j.generate_duration_s > 0 ? `Generuji G-code… (minule ${jbRunDur(j.generate_duration_s)})` : "Generuji G-code… (obvykle 10–30 s)"; }
   else if (j.ready && outdated) {
     st.gen = "warn";
     const where = [st.tools === "chg" ? "2" : "", st.opts === "chg" ? "4" : ""].filter(Boolean);
@@ -956,9 +956,135 @@ function jbSteps(j) {
     : j.double_sided ? "Jedna deska: G-code má počátek v levém dolním rohu desky."
     : "Jedna deska: G-code má počátek v levém dolním rohu desky. Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde.")
     + (j.double_sided ? " Oboustranná deska: rozměr cuprextitu je nutný – podle něj se umístí zarovnávací kolíky." : "");
+  jbGenProgress(j);
   // the "Kopie jobu … vytvořena – G-code se generuje" banner is done once the copy has its G-code
   if (j.cloned_from && j.ready && !gen && j.id === selectedJobId && typeof hideBanner === "function") hideBanner("clone");
 }
+// ---------------------------------------------------------------- generation progress + end notice (ER-09)
+// Step 5 while the job generates: "Generuji G-code… 12 s (minule 18 s)" ticking every second (from the
+// server's generate_elapsed_s, so a phone with a wrong clock still counts right) + "Můžeš odejít". A job
+// this tab saw generating is watched; when it finishes and the user is elsewhere (another job / page,
+// another browser tab) a short banner with a link to the job says so (+ sound / browser notification
+// when the user has switched them on). The end comes from the SSE hook jbOnJobGenerated (app.js) or,
+// as a fallback, from polling the watched job every few seconds.
+const JB_GEN_WATCH_KEY = "cw-gen-watch";
+const JB_GEN = { base: null, timer: null, watch: new Map(), poll: null, banner: "" };
+try {
+  const w = JSON.parse(sessionStorage.getItem(JB_GEN_WATCH_KEY) || "[]");
+  if (Array.isArray(w)) for (const x of w) if (x && typeof x.id === "string") JB_GEN.watch.set(x.id, { name: String(x.name || ""), since: +x.since || Date.now() });
+} catch (e) { /* no sessionStorage */ }
+function jbGenSaveWatch() {
+  try { sessionStorage.setItem(JB_GEN_WATCH_KEY, JSON.stringify([...JB_GEN.watch].map(([id, w]) => ({ id, name: w.name, since: w.since })))); } catch (e) { /* not kept */ }
+}
+// seconds since "Vygenerovat" of the shown job
+function jbGenElapsed() {
+  const b = JB_GEN.base;
+  return b ? Math.max(0, b.elapsed + (Date.now() - b.at) / 1000) : 0;
+}
+function jbGenProgress(j) {
+  const gen = !!(j && j.status === "generating");
+  let box = $("gen-progress");
+  if (gen && !box) {
+    const row = $("btn-generate") && $("btn-generate").closest(".genrow");
+    if (!row) return;
+    box = el("div", { id: "gen-progress", class: "jb-genprog" },
+      el("div", {}, el("b", { class: "jb-gp-t" }), el("span", { class: "hint jb-gp-prev" })),
+      el("div", { class: "hint", text: "Můžeš odejít – až to bude hotové, dám vědět." }));
+    row.after(box);
+  }
+  if (gen) {
+    // a new job object (poll / SSE) -> re-base the counter on the server's elapsed time
+    if (!JB_GEN.base || JB_GEN.base.obj !== j) {
+      const srv = typeof j.generate_elapsed_s === "number" && isFinite(j.generate_elapsed_s) ? j.generate_elapsed_s
+        : +j.generate_started > 0 ? Date.now() / 1000 - j.generate_started : null; // older hub: the client clock
+      const same = JB_GEN.base && JB_GEN.base.id === j.id;
+      JB_GEN.base = { obj: j, id: j.id, at: Date.now(), elapsed: srv !== null ? Math.max(0, srv) : same ? jbGenElapsed() : 0 };
+    }
+    if (!JB_GEN.watch.has(j.id)) { JB_GEN.watch.set(j.id, { name: j.name || "", since: Date.now() }); jbGenSaveWatch(); }
+    jbGenPollArm();
+    box.querySelector(".jb-gp-prev").textContent = +j.generate_duration_s > 0 ? ` · minule ${jbRunDur(j.generate_duration_s)}` : " · obvykle 10–30 s";
+    jbGenTick();
+    if (!JB_GEN.timer) JB_GEN.timer = setInterval(jbGenTick, 1000);
+  } else {
+    JB_GEN.base = null;
+    clearInterval(JB_GEN.timer); JB_GEN.timer = null;
+    if (box) box.remove();
+    // the user sees the finished job right here: no notice (unless the browser tab is in the background)
+    if (j && JB_GEN.watch.has(j.id)) jbGenDone(j.id, j.status, j.name);
+  }
+  // the notice is done once the user looks at that job (a re-render in the background is not looking)
+  if (j && JB_GEN.banner === j.id && jbGenViewing(j.id) && typeof hideBanner === "function") { hideBanner("gen"); JB_GEN.banner = ""; }
+}
+function jbGenTick() {
+  const box = $("gen-progress"), j = currentJob;
+  if (!box || !j || !JB_GEN.base || j.id !== JB_GEN.base.id || j.status !== "generating") {
+    clearInterval(JB_GEN.timer); JB_GEN.timer = null;
+    return;
+  }
+  box.querySelector(".jb-gp-t").textContent = `Generuji G-code… ${jbRunDur(jbGenElapsed())}`;
+}
+// the job detail of `id` is on screen (Joby page, that job, browser tab visible)
+function jbGenViewing(id) {
+  const v = $("view-jobs");
+  return !document.hidden && !!v && !v.classList.contains("hidden") && typeof selectedJobId !== "undefined" && selectedJobId === id;
+}
+// a watched generation ended (status ready | error | draft …): notice when the user is elsewhere
+function jbGenDone(id, status, name) {
+  const w = JB_GEN.watch.get(id);
+  if (!w) return;
+  JB_GEN.watch.delete(id);
+  jbGenSaveWatch();
+  if (jbGenViewing(id)) return;
+  const label = `„${name || w.name || "job"}“`;
+  const ok = status === "ready";
+  const text = ok ? `${label}: G-code je hotový.` : `${label}: generování selhalo.`;
+  const link = ok ? "Otevřít" : "Zobrazit chybu";
+  const href = "#jobs/" + encodeURIComponent(id);
+  if (typeof showBanner === "function") {
+    showBanner(text, ok ? "done" : "warn", "gen");
+    const t = $("banner-text");
+    if (t) t.append(" ", el("a", { href, class: "jb-gen-link", text: link, onclick: () => { if (typeof hideBanner === "function") hideBanner("gen"); } }));
+    JB_GEN.banner = id;
+  }
+  // sound only once the user has switched it on (Zapnout upozornění) – never creates the audio context here
+  try { if (typeof audioCtx !== "undefined" && audioCtx && audioCtx.state === "running" && typeof beep === "function") beep(SOUNDS[ok ? "done" : "warn"]); } catch (e) { /* no sound */ }
+  if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+    try {
+      const n = new Notification(ok ? "G-code je hotový" : "Generování selhalo", { body: `${name || w.name || "Job"} – ${link.toLowerCase()} v hubu`, tag: "carvera-gen-" + id });
+      n.onclick = () => { window.focus(); location.hash = href; n.close(); };
+    } catch (e) { /* some browsers need a service worker; the banner is there */ }
+  }
+}
+// SSE "job_generated" {job_id, name, status} (app.js hook)
+function jbOnJobGenerated(ev) {
+  if (!ev || !ev.job_id || !JB_GEN.watch.has(ev.job_id)) return;
+  if (jbGenViewing(ev.job_id)) return; // the detail reloads and jbGenProgress ends the watch
+  jbGenDone(ev.job_id, ev.status, ev.name);
+}
+// fallback without the SSE hook / after a missed event: ask for the watched jobs that are not on screen
+function jbGenPollArm() {
+  if (JB_GEN.poll || !JB_GEN.watch.size) return;
+  JB_GEN.poll = setInterval(jbGenPoll, 3000);
+}
+async function jbGenPoll() {
+  if (!JB_GEN.watch.size) { clearInterval(JB_GEN.poll); JB_GEN.poll = null; return; }
+  if (JB_GEN.polling || typeof api !== "function") return;
+  JB_GEN.polling = true;
+  try {
+    for (const [id, w] of [...JB_GEN.watch]) {
+      if (jbGenViewing(id)) continue; // loadJob polls the shown job
+      if (Date.now() - w.since > 15 * 60 * 1000) { JB_GEN.watch.delete(id); jbGenSaveWatch(); continue; } // > pcb2gcode limit
+      try {
+        const j = await api("GET", jobUrl(id));
+        if (j && j.status !== "generating") jbGenDone(id, j.status, j.name);
+      } catch (e) {
+        if (e && (e.status === 404 || e.status === 400)) { JB_GEN.watch.delete(id); jbGenSaveWatch(); }
+      }
+    }
+  } finally { JB_GEN.polling = false; }
+}
+if (JB_GEN.watch.size) setTimeout(jbGenPollArm, 0); // watched before a reload of the page
+
 // called by the layout editor when its unsaved state changes (window.jbOnLayoutDirty?.())
 function jbOnLayoutDirty() {
   if (currentJob && currentJob.id === JB.jobId && currentJob.type === "pcb") jbSteps(currentJob);

@@ -224,3 +224,10 @@
   #gen-summary:has(.jb-dlmenu) { gap: 2px; }
   #gen-summary:has(.jb-dlmenu) .jb-gsum-row { row-gap: 4px; }
 }
+
+/* ---------- Joby: průběh generování (ER-09) ---------- */
+/* while generating, the elapsed line below replaces the "pcb2gcode běží…" chip next to the button */
+#ps-gen[data-state="run"] #gen-state { display: none; }
+#ps-gen .jb-genprog { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+#ps-gen .jb-genprog .jb-gp-t { font-weight: 600; font-variant-numeric: tabular-nums; }
+.banner .jb-gen-link { margin-left: 4px; font-weight: 600; color: inherit; text-decoration: underline; }

@@ -795,6 +795,16 @@ def _check_board_files(files_abs: dict, names: dict | None = None) -> list[dict]
     return out[:MAX_CHECKS]
 
 
+def _set_generate_duration(meta: dict) -> None:
+    """ER-09: how long the last generation took [s] (`generate_duration_s`, the web's "minule 18 s")."""
+    try:
+        d = float(meta.get("generate_finished") or 0) - float(meta.get("generate_started") or 0)
+    except (TypeError, ValueError):
+        return
+    if 0 <= d < 86400:
+        meta["generate_duration_s"] = round(d, 1)
+
+
 def _public_rec(rec: dict | None, with_kind: bool = False) -> dict | None:
     if rec is None:
         return None
@@ -852,6 +862,26 @@ def _result_outputs(result) -> list[dict]:
     name = os.path.basename(g) if isinstance(g, str) and g else pcbcam.job.MERGED_NAME
     return [{"file": name, "side": None, "title": "Program", "tools": result.get("tools") or [],
              "size": result.get("gcode_size")}]
+
+
+def _input_file_names(m: dict) -> list[str]:
+    """Original names of the job's input files (board layers + drills, legacy `inputs`, uploaded
+    G-code), sorted and unique – the job list searches them."""
+    names = set()
+    for b in m.get("boards") or []:
+        files = b.get("files") if isinstance(b, dict) else None
+        if not isinstance(files, dict):
+            continue
+        for v in files.values():
+            for rec in (v if isinstance(v, list) else [v]):
+                if isinstance(rec, dict) and (rec.get("name") or rec.get("original")):
+                    names.add(str(rec.get("name") or rec.get("original")))
+    inputs = m.get("inputs")
+    if isinstance(inputs, dict):
+        for rec in inputs.values():
+            if isinstance(rec, dict) and (rec.get("original") or rec.get("name")):
+                names.add(str(rec.get("original") or rec.get("name")))
+    return sorted(names)
 
 
 def _board_has_files(b: dict) -> bool:
@@ -953,6 +983,13 @@ class JobStore:
             m["status"] = "error"
             m["error"] = {"code": "interrupted", "stderr": "",
                           "message": "Generování se nedokončilo (chyba zápisu nebo pád workeru) – spusť ho znovu."}
+        if m.get("status") == "generating":
+            # ER-09: seconds since "Vygenerovat" by the server clock (a phone's clock may be off)
+            try:
+                started = float(m.get("generate_started") or 0)
+            except (TypeError, ValueError):
+                started = 0.0
+            m["generate_elapsed_s"] = round(max(0.0, time.time() - started), 1) if started > 0 else None
         ups = []
         for u in m.get("uploads", []):
             if u.get("status") == "uploading" and not self._upload_active(u):
@@ -1036,7 +1073,7 @@ class JobStore:
                             "created": mtime, "updated": mtime, "uploads": 0, "last_upload": None,
                             "error": e.message, "created_by": None, "uploaded_by": None, "uploaded_at": None,
                             "cloned_from": None, "double_sided": False, "board_count": 0, "est_time_s": None,
-                            "last_upload_at": None, "last_upload_status": None, "sent": False})
+                            "last_upload_at": None, "last_upload_status": None, "sent": False, "input_files": []})
                 continue
             stats = (m.get("result") or {}).get("stats") if isinstance(m.get("result"), dict) else None
             out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated",
@@ -1044,6 +1081,7 @@ class JobStore:
                                               "double_sided")}
                        | {"uploads": len(m.get("uploads", [])), "kind": m.get("type"),
                           "board_count": len(m.get("boards") or []),
+                          "input_files": _input_file_names(m),
                           "design_count": len([b for b in m.get("boards") or [] if not b.get("copy_of")]),
                           "est_time_s": stats.get("est_time_s") if isinstance(stats, dict) else None,
                           "last_upload": (m.get("uploads") or [{}])[-1].get("remote"),
@@ -2408,6 +2446,7 @@ class JobStore:
                 meta["result"] = None
                 meta["error"] = {"code": "internal", "message": str(message)[:MAX_LOG_CHARS], "stderr": ""}
                 meta["generate_finished"] = time.time()
+                _set_generate_duration(meta)
                 self._write(meta)
         except Exception:  # noqa: BLE001
             log.warning("could not mark job %s as failed (it shows as interrupted)", job_id, exc_info=True)
@@ -2474,6 +2513,7 @@ class JobStore:
             except core.ActionError:
                 raise core.ActionError("job_not_found", "Job byl během generování smazán.", 404) from None
             meta["generate_finished"] = time.time()
+            _set_generate_duration(meta)
             if int(meta.get("input_rev") or 0) != int(meta.get("generate_input_rev") or 0):
                 # inputs changed while pcb2gcode was running -> the result belongs to old inputs
                 meta.update(status="draft", result=None, error={
