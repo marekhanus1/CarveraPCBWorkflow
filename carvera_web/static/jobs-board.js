@@ -416,7 +416,7 @@ function jbHeadTip(j) {
   const n = $("job-name"), idl = $("job-id"), k = $("job-kicker");
   if (n) n.title = [k && k.textContent, idl && idl.textContent].filter(Boolean).join(" · ") || String(j.id || "");
   const who = $("job-who");
-  if (who) who.title = who.innerText.replace(/\s*\n\s*/g, " · ").trim(); // the one-line phone version ends in …
+  if (who) who.title = [...who.children].map((x) => x.textContent.trim()).filter(Boolean).join(" · "); // the phone line ends in …
 }
 // V5-08: a double-sided job sends two files – "Soubor na SD" (job header, set by app.js from sd_stem) and
 // the send hint show the real per-side names (<name>_A_top_… / <name>_B_bottom_…, `sd_pattern` of the outputs)
@@ -1004,7 +1004,7 @@ function jbSteps(j) {
 // Step 5 while the job generates: "Generuji G-code… 12 s (minule 18 s)" ticking every second (from the
 // server's generate_elapsed_s, so a phone with a wrong clock still counts right) + "Můžeš odejít". A job
 // this tab saw generating is watched; when it finishes and the user is elsewhere (another job / page,
-// another browser tab) a short banner with a link to the job says so (+ sound / browser notification
+// another browser tab) a banner (tag "gen-done": stays until closed or the job is opened, V6-02) with a link to the job says so (+ sound / browser notification
 // when the user has switched them on). The end comes from the SSE hook jbOnJobGenerated (app.js) or,
 // as a fallback, from polling the watched job every few seconds.
 const JB_GEN_WATCH_KEY = "cw-gen-watch";
@@ -1053,7 +1053,7 @@ function jbGenProgress(j) {
     if (j && JB_GEN.watch.has(j.id)) jbGenDone(j.id, j.status, j.name);
   }
   // the notice is done once the user looks at that job (a re-render in the background is not looking)
-  if (j && JB_GEN.banner === j.id && jbGenViewing(j.id) && typeof hideBanner === "function") { hideBanner("gen"); JB_GEN.banner = ""; }
+  if (j && JB_GEN.banner === j.id && jbGenViewing(j.id) && typeof hideBanner === "function") { hideBanner("gen-done"); JB_GEN.banner = ""; }
 }
 function jbGenTick() {
   const box = $("gen-progress"), j = currentJob;
@@ -1081,9 +1081,9 @@ function jbGenDone(id, status, name) {
   const link = ok ? "Otevřít" : "Zobrazit chybu";
   const href = "#jobs/" + encodeURIComponent(id);
   if (typeof showBanner === "function") {
-    showBanner(text, ok ? "done" : "warn", "gen");
+    showBanner(text, ok ? "done" : "warn", "gen-done");
     const t = $("banner-text");
-    if (t) t.append(" ", el("a", { href, class: "jb-gen-link", text: link, onclick: () => { if (typeof hideBanner === "function") hideBanner("gen"); } }));
+    if (t) t.append(" ", el("a", { href, class: "jb-gen-link", text: link, onclick: () => { if (typeof hideBanner === "function") hideBanner("gen-done"); } }));
     JB_GEN.banner = id;
   }
   // sound only once the user has switched it on (Zapnout upozornění) – never creates the audio context here
