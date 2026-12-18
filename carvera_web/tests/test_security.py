@@ -280,10 +280,11 @@ def test_feedback_posts_behind_security(tmp_path, fake, path, body):
 
 
 @BOTH
-def test_feedback_gets_and_teams_have_security_headers(tmp_path, fake):
+def test_feedback_gets_have_security_headers(tmp_path, fake):
     async def main():
         async with Env(tmp_path, fake) as env:
-            for path in ("/api/feedback", "/api/teams"):
+            assert (await env.client.get("/api/teams")).status == 404  # teams removed
+            for path in ("/api/feedback", "/api/health", "/api/info"):
                 r = await env.client.get(path, headers={"X-CW-User": "%7B%7D"})
                 assert r.status == 200 and r.headers["X-Content-Type-Options"] == "nosniff"
                 r = await env.client.get(path, headers={"Host": "evil.example"})
@@ -437,5 +438,293 @@ def test_sample_job_endpoint_behind_security(tmp_path, fake):
             assert env.store.list() == []
             r = await env.client.post("/api/jobs/sample", data=data, headers=env.headers())
             assert r.status == 201, await r.text()
+
+    run(main())
+
+
+# ---- relay identity (X-CW-Relay / X-CW-Relay-User), limits, request id ------------------------------
+RELAY_USER = {"email": "jan.novak@example.com", "name": "Jan Novák"}
+
+
+def test_relay_secret_config():
+    a, b = security.new_relay_secret(), security.new_relay_secret()
+    assert a != b and len(a) >= 32
+    assert security.SecurityConfig({"localhost:1"}).relay_secret is None
+    assert security.SecurityConfig({"localhost:1"}, relay_secret=a).relay_secret == a
+    assert security.SecurityConfig.for_bind("127.0.0.1", 8765, relay_secret=b).relay_secret == b
+    assert security.SecurityConfig.for_bind("127.0.0.1", 8765).relay_secret is None
+
+
+def test_body_kind_octet():
+    @security.body_kind("octet")
+    async def h(request):
+        pass
+
+    assert h.body_kind == "octet"
+
+
+@BOTH
+def test_relay_identity_and_info(tmp_path, fake):
+    """A valid relay secret marks the request as relayed and carries the login; the browser's
+    X-CW-User is ignored for relay requests."""
+    from urllib.parse import quote
+
+    local_user = quote(json.dumps({"name": "Podvodník"}), safe="")
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            info = await env.call("GET", "/api/info")
+            assert info["relay"] is False and info["user"] is None
+            lim = info["limits"]
+            assert lim["max_request_bytes"] == 200 * 2**20 and lim["chunk_threshold"] == 190 * 2**20
+            assert lim["chunk_bytes"] == 8 * 2**20 and lim["gcode_bytes"] == 200 * 2**20
+            assert lim["import_bytes"] == 100 * 2**20 and lim["gerber_bytes"] == 20 * 2**20
+            assert set(info["git"]) == {"commit", "dirty"} and info["uplink"] is None
+            r = await env.client.get("/api/info", headers=env.relay_headers(RELAY_USER, **{"X-CW-User": local_user}))
+            info = await r.json()
+            assert r.status == 200 and info["relay"] is True
+            assert info["user"] == {"name": "Jan Novák", "email": "jan.novak@example.com"}
+            assert info["limits"]["max_request_bytes"] == 95 * 2**20 and info["limits"]["chunk_threshold"] == 64 * 2**20
+            # name derived from the e-mail when the relay has none
+            r = await env.client.get("/api/info", headers=env.relay_headers({"email": "eva.svobodova@example.com"}))
+            assert (await r.json())["user"] == {"name": "Eva Svobodova", "email": "eva.svobodova@example.com"}
+            # relay request without a user: no identity, X-CW-User still ignored
+            r = await env.client.post("/api/jobs", data=json.dumps({"name": "x", "type": "pcb"}),
+                                      headers=env.relay_headers(None, **{"X-CW-User": local_user}))
+            assert r.status == 201 and (await r.json())["created_by"] is None
+            r = await env.client.post("/api/jobs", data=json.dumps({"name": "y", "type": "pcb"}),
+                                      headers=env.relay_headers(RELAY_USER, **{"X-CW-User": local_user}))
+            assert (await r.json())["created_by"] == {"name": "Jan Novák", "email": "jan.novak@example.com"}
+
+    run(main())
+
+
+@BOTH
+def test_forged_relay_user_without_secret_ignored(tmp_path, fake):
+    from urllib.parse import quote
+
+    forged = quote(json.dumps({"email": "boss@example.com", "name": "Boss"}), safe="")
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            h = env.headers(**{"X-CW-Relay-User": forged})
+            r = await env.client.get("/api/info", headers=h)
+            info = await r.json()
+            assert info["relay"] is False and info["user"] is None
+            r = await env.client.post("/api/jobs", data=json.dumps({"name": "x", "type": "pcb"}), headers=h)
+            assert r.status == 201 and (await r.json())["created_by"] is None
+            h["X-CW-User"] = quote(json.dumps({"name": "Jana"}), safe="")
+            r = await env.client.post("/api/jobs", data=json.dumps({"name": "x", "type": "pcb"}), headers=h)
+            assert (await r.json())["created_by"] == {"name": "Jana", "email": None}
+
+    run(main())
+
+
+@BOTH
+@pytest.mark.parametrize("configured", [True, False])
+def test_wrong_or_unconfigured_relay_secret_403(tmp_path, fake, configured):
+    async def main():
+        async with Env(tmp_path, fake, relay_secret="auto" if configured else None) as env:
+            for secret in ("wrong", "", "x" * 64, security.new_relay_secret()):
+                h = env.relay_headers(RELAY_USER, secret=secret)
+                r = await env.client.get("/api/state", headers=h)
+                assert r.status == 403 and (await r.json())["error"] == "bad_relay", secret
+                r = await env.client.post("/api/jobs", data=json.dumps({"name": "x", "type": "pcb"}), headers=h)
+                assert r.status == 403 and (await r.json())["error"] == "bad_relay"
+            assert env.store.list() == []
+
+    run(main())
+
+
+@BOTH
+def test_relay_requests_keep_host_origin_csrf_checks(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            data = json.dumps({"name": "x", "type": "pcb"})
+            for h, status, err in ((env.relay_headers(RELAY_USER, Origin="http://evil.example"), 403, "bad_origin"),
+                                   (env.relay_headers(RELAY_USER, **{"X-CSRF-Token": "x"}), 403, "bad_csrf"),
+                                   (env.relay_headers(RELAY_USER, **{"Content-Type": "text/plain"}), 415,
+                                    "bad_content_type"),
+                                   (env.relay_headers(RELAY_USER, Host="carvera-hub.example.com"), 403, "bad_host")):
+                r = await env.client.post("/api/jobs", data=data, headers=h)
+                assert r.status == status and (await r.json())["error"] == err, h
+            assert env.store.list() == []
+
+    run(main())
+
+
+def test_relay_never_reaches_fake_endpoints(tmp_path):
+    async def main():
+        async with Env(tmp_path, True) as env:
+            r = await env.client.post("/api/fake/scenario", data=json.dumps({"name": "alarm"}),
+                                      headers=env.relay_headers(RELAY_USER))
+            assert r.status == 404 and (await r.json())["error"] == "not_relayed"
+            r = await env.client.post("/api/fake/scenario", data=json.dumps({"name": "alarm"}), headers=env.headers())
+            assert r.status == 200
+
+    run(main())
+
+
+@BOTH
+@pytest.mark.parametrize("streamed", [False, True], ids=["content_length", "chunked"])
+def test_relay_body_over_limit_413(tmp_path, fake, streamed, monkeypatch):
+    """Relay requests over RELAY_MAX_BODY: refused from Content-Length, or while reading a streamed body;
+    nothing is stored. The same body on the local web passes."""
+    monkeypatch.setattr(security, "RELAY_MAX_BODY", 4000)
+    from aiohttp import FormData
+
+    big = b"G0 X0\n" * 2000  # 12 kB
+
+    def body():
+        fd = FormData(default_to_multipart=True)
+        fd.add_field("files", big, filename="x-F_Cu.gbr", content_type="application/octet-stream")
+        payload = fd()
+        if not streamed:
+            return payload, payload.headers["Content-Type"]
+
+        async def gen():
+            class W:
+                def __init__(self):
+                    self.parts = []
+
+                async def write(self, b):
+                    self.parts.append(bytes(b))
+
+            w = W()
+            await payload.write(w)
+            for chunk in w.parts:
+                yield chunk
+
+        return gen(), payload.headers["Content-Type"]
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            data, ctype = body()
+            r = await env.client.post("/api/jobs", data=data,
+                                      headers=env.relay_headers(RELAY_USER, json_body=False, **{"Content-Type": ctype}))
+            assert r.status == 413, await r.text()
+            assert (await r.json())["error"] == "too_large"
+            assert env.store.list() == []
+            assert not [x for x in env.store.root.iterdir() if x.name.startswith(".import-")]
+            data, ctype = body()
+            r = await env.client.post("/api/jobs", data=data,
+                                      headers=env.headers(json_body=False, **{"Content-Type": ctype}))
+            assert r.status != 413, await r.text()
+
+    run(main())
+
+
+def test_request_id_on_response_and_relay_log(tmp_path, caplog):
+    import logging
+
+    async def main():
+        async with Env(tmp_path, True) as env:
+            r = await env.client.get("/api/state")
+            assert len(r.headers["X-Request-Id"]) == 8  # generated short id
+            with caplog.at_level(logging.INFO, logger="carvera_web"):
+                r = await env.client.get("/api/state", headers=env.relay_headers(RELAY_USER, **{"X-Request-Id": "abc-123"}))
+            assert r.status == 200 and r.headers["X-Request-Id"] == "abc-123"
+            assert "relay GET /api/state rid=abc-123 user=jan.novak@example.com" in caplog.text
+            r = await env.client.get("/api/state", headers={"X-Request-Id": "bad id\twith spaces"})
+            assert r.headers["X-Request-Id"] != "bad id\twith spaces"
+
+    run(main())
+
+
+def test_log_format_has_request_id():
+    import logging
+
+    from carvera_web import logsetup
+
+    f = logsetup.RequestIdFilter()
+    rec = logging.LogRecord("carvera_web.x", logging.INFO, __file__, 1, "msg", (), None)
+    f.filter(rec)
+    assert rec.rid == ""
+    tok = logsetup.REQUEST_ID.set("r1")
+    try:
+        f.filter(rec)
+    finally:
+        logsetup.REQUEST_ID.reset(tok)
+    assert rec.rid == " rid=r1"
+    line = logging.Formatter(logsetup.FORMAT, defaults={"rid": ""}).format(rec)
+    assert "carvera_web.x rid=r1: msg" in line
+
+
+class _Uplink:
+    def __init__(self, fail=False):
+        self.fail = fail
+
+    def status(self):
+        if self.fail:
+            raise RuntimeError("x")
+        return {"enabled": True, "connected": True, "url_host": "relay.example", "since": 1.0, "pod": "p1",
+                "last_error": None, "reconnects": 0, "rtt_ms": 12}
+
+
+@BOTH
+@pytest.mark.parametrize("uplink", [None, "ok", "fail"])
+def test_health_and_info_uplink(tmp_path, fake, uplink):
+    agent = {"ok": _Uplink(), "fail": _Uplink(fail=True), None: None}[uplink]
+
+    async def main():
+        async with Env(tmp_path, fake, uplink=agent) as env:
+            h = await env.call("GET", "/api/health")
+            assert set(h) == {"ok", "boot", "uplink"} and h["ok"] is True and h["boot"] == env.hub.boot
+            info = await env.call("GET", "/api/info")
+            want = _Uplink().status() if uplink == "ok" else None
+            assert h["uplink"] == want and info["uplink"] == want
+            r = await env.client.get("/api/health", headers={"Host": "evil.example"})
+            assert r.status == 403
+            r = await env.client.post("/api/health", data="{}", headers=env.headers())
+            assert r.status == 405
+
+    run(main())
+
+
+# ---- chunked uploads: every endpoint behind the middleware ----------------------------------------
+@BOTH
+def test_upload_endpoints_behind_security(tmp_path, fake):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            body = json.dumps({"filename": "a.nc", "size": 10, "field": "file"})
+            for h, status, err in (
+                    (env.headers(Origin="http://evil.example"), 403, "bad_origin"),
+                    ({k: v for k, v in env.headers().items() if k != "Origin"}, 403, "missing_origin"),
+                    (env.headers(**{"X-CSRF-Token": "wrong"}), 403, "bad_csrf"),
+                    (env.headers(**{"Content-Type": "text/plain"}), 415, "bad_content_type"),
+                    (env.headers(**{"Content-Type": "application/octet-stream"}), 415, "bad_content_type"),
+                    (env.headers(Host="evil.example:%d" % env.port), 403, "bad_host")):
+                r = await env.client.post("/api/uploads", data=body, headers=h)
+                assert r.status == status and (await r.json())["error"] == err, h
+            up = await env.call("POST", "/api/uploads", json.loads(body), expect=201)
+            assert set(up) == {"id", "chunk_bytes"}
+            p = "/api/uploads/%s?offset=0" % up["id"]
+            octet = {"Content-Type": "application/octet-stream"}
+            for h, status, err in (
+                    (env.headers(Origin="http://evil.example", **octet), 403, "bad_origin"),
+                    (env.headers(**{"X-CSRF-Token": "", **octet}), 403, "bad_csrf"),
+                    (env.headers(), 415, "bad_content_type"),  # PUT with JSON
+                    (env.headers(**{"Content-Type": "multipart/form-data; boundary=x"}), 415, "bad_content_type"),
+                    (env.headers(Host="evil.example:%d" % env.port, **octet), 403, "bad_host")):
+                r = await env.client.put(p, data=b"0123456789", headers=h)
+                assert r.status == status and (await r.json())["error"] == err, h
+            r = await env.client.put(p, data=b"0123456789", headers=env.headers(**octet))
+            assert r.status == 200 and (await r.json())["received"] == 10
+            dp = "/api/uploads/%s" % up["id"]
+            for h, status in ((env.headers(Origin="http://evil.example"), 403), (env.headers(**{"X-CSRF-Token": ""}), 403),
+                              (env.headers(**octet), 415)):
+                assert (await env.client.delete(dp, data="{}", headers=h)).status == status
+            r = await env.client.delete(dp, data="{}", headers=env.headers())
+            assert r.status == 200
+            # through the relay too (same checks + relay secret)
+            r = await env.client.post("/api/uploads", data=body, headers=env.relay_headers(RELAY_USER))
+            assert r.status == 201
+            rid = (await r.json())["id"]
+            r = await env.client.put("/api/uploads/%s?offset=0" % rid, data=b"0123456789",
+                                     headers=env.relay_headers(RELAY_USER, json_body=False, **octet))
+            assert r.status == 200
+            r = await env.client.put("/api/uploads/%s?offset=0" % rid, data=b"0123456789",
+                                     headers=env.relay_headers(RELAY_USER, secret="bad", json_body=False, **octet))
+            assert r.status == 403
 
     run(main())

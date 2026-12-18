@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import functools
 import json
 import logging
@@ -20,7 +21,7 @@ import time
 
 from aiohttp import web
 
-from . import core, feedback, history, logsetup, security
+from . import core, feedback, history, logsetup, security, uploads
 from . import jobs as jobs_mod
 from .bugreport import BugReportStore
 from .feedback import FeedbackError, FeedbackStore
@@ -39,8 +40,13 @@ JOBS_KEY = web.AppKey("jobs", JobStore)
 STATE_KEY = web.AppKey("state", dict)
 BUGREPORTS_KEY = web.AppKey("bugreports", BugReportStore)
 FEEDBACK_KEY = web.AppKey("feedback", FeedbackStore)
+UPLINK_KEY = web.AppKey("uplink", object)  # uplink agent (set by the launcher / fake server, may be absent)
 USER_HEADER = "X-CW-User"
 MAX_FEEDBACK_BODY = 256 * 1024  # bytes of a feedback JSON body (description ≤ 5000 chars + client info)
+LOCAL_MAX_REQUEST = 200 * 2**20  # /api/info limits: one request body on the local web …
+LOCAL_CHUNK_THRESHOLD = 190 * 2**20  # … and the file size from which the page uploads in chunks
+RELAY_CHUNK_THRESHOLD = 64 * 2**20  # the same through the relay (requests ≤ security.RELAY_MAX_BODY)
+GIT_INFO_TTL = 300.0  # s between `git rev-parse/status` runs for /api/info
 
 SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
 
@@ -78,13 +84,26 @@ def handle_errors(fn):
 
 
 async def _io(request, fn, *args):
-    """Run blocking disk work (copies, hashing, parsing, rmtree, listing) off the event loop."""
-    return await asyncio.get_running_loop().run_in_executor(request.app[STATE_KEY]["io_executor"], fn, *args)
+    """Run blocking disk work (copies, hashing, parsing, rmtree, listing) off the event loop
+    (with the request's context, so log lines keep the request id)."""
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(request.app[STATE_KEY]["io_executor"], ctx.run, fn, *args)
 
 
 def request_user(request) -> dict | None:
-    """{"name", "team"} from the X-CW-User header (URL-encoded JSON, no login) or None."""
+    """{"name", "email"} of the user of a request or None. Through the relay only the relay's login
+    counts (request["relay_user"], set by the security middleware; name derived from the e-mail when
+    the relay has none) and X-CW-User is ignored; on the local web the X-CW-User header (URL-encoded
+    JSON {"name"}, no login, email None)."""
+    if request.get("relay"):
+        user = request.get("relay_user")
+        return dict(user) if user else None
     return feedback.parse_user(request.headers.get(USER_HEADER))
+
+
+def _who(user) -> str:
+    """User for a log line: e-mail, else name, else '-'."""
+    return (user or {}).get("email") or (user or {}).get("name") or "-"
 
 
 def _require_user(request) -> dict:
@@ -136,6 +155,54 @@ def _basename(path) -> str | None:
     return os.path.basename(str(path)) if path else None
 
 
+def uplink_status(app) -> dict | None:
+    """Status dict of the uplink agent (never its token) or None when there is no agent."""
+    agent = app.get(UPLINK_KEY)
+    if agent is None:
+        return None
+    try:
+        st = agent.status()
+    except Exception:  # noqa: BLE001 - the info must not fail because of the uplink
+        log.exception("uplink status failed")
+        return None
+    return st if isinstance(st, dict) else None
+
+
+_git_cache: dict = {"t": 0.0, "v": None}
+
+
+def _git_short() -> dict:
+    """{"commit", "dirty"} of the running code (cached GIT_INFO_TTL s). Blocking: worker thread."""
+    now = time.monotonic()
+    if _git_cache["v"] is None or now - _git_cache["t"] > GIT_INFO_TTL:
+        from .bugreport import git_info
+
+        g = git_info()
+        _git_cache.update(t=now, v={"commit": g.get("commit"), "dirty": g.get("dirty")})
+    return dict(_git_cache["v"])
+
+
+def request_limits(request) -> dict:
+    """Upload limits for the page: through the relay one request is ≤ 95 MiB and files from 64 MiB go
+    in chunks; locally 200 MiB / 190 MiB."""
+    relay = bool(request.get("relay"))
+    return {
+        "max_request_bytes": security.RELAY_MAX_BODY if relay else LOCAL_MAX_REQUEST,
+        "chunk_bytes": uploads.CHUNK_BYTES,
+        "chunk_threshold": RELAY_CHUNK_THRESHOLD if relay else LOCAL_CHUNK_THRESHOLD,
+        "gcode_bytes": core.MAX_GCODE_BYTES,
+        "import_bytes": jobs_mod.MAX_IMPORT_BYTES,
+        "gerber_bytes": core.MAX_GERBER_BYTES,
+        "gcode_mb": core.MAX_GCODE_BYTES // 2**20,  # older names (MB), kept for the page
+        "gerber_mb": core.MAX_GERBER_BYTES // 2**20,
+    }
+
+
+async def get_health(request):
+    """GET /api/health: the hub answers + uplink status (no machine data)."""
+    return _json({"ok": True, "boot": request.app[HUB_KEY].boot, "uplink": uplink_status(request.app)})
+
+
 async def get_info(request):
     """Versions, mode and limits. No absolute filesystem paths (only base names)."""
     import shutil as _sh
@@ -143,6 +210,10 @@ async def get_info(request):
     from .jobs import pcbcam
 
     adapter = request.app[ADAPTER_KEY]
+    try:
+        git = await _io(request, _git_short)
+    except Exception:  # noqa: BLE001
+        git = {"commit": None, "dirty": None}
     return _json({
         "fake": hasattr(adapter, "set_scenario"),
         "scenarios": list(getattr(adapter, "scenarios", ())) if hasattr(adapter, "set_scenario") else [],
@@ -150,7 +221,11 @@ async def get_info(request):
         "boot": request.app[HUB_KEY].boot,
         "pcb2gcode": _basename(_sh.which(pcbcam.job.PCB2GCODE_BIN)),
         "library_path": _basename(request.app[JOBS_KEY].library.path),
-        "limits": {"gcode_mb": core.MAX_GCODE_BYTES // 2**20, "gerber_mb": core.MAX_GERBER_BYTES // 2**20},
+        "limits": request_limits(request),
+        "relay": bool(request.get("relay")),
+        "user": dict(request["relay_user"]) if request.get("relay") and request.get("relay_user") else None,
+        "uplink": uplink_status(request.app),
+        "git": git,
         # lets the page preview core.sd_stem() while the user types a job name
         "sd_translit": core._TRANSLIT,
         "log_file": _basename(logsetup.current_log_file()),
@@ -310,11 +385,9 @@ async def _read_import(request, store: JobStore, skipped: list | None = None):
     skip: list = skipped if skipped is not None else []
     total = slot = 0
     imp = await _io(request, store.new_import_dir)
+    parts = uploads.iter_parts(request, reader)  # a text part `upload_ref` = a chunked upload
     try:
-        while True:
-            part = await reader.next()
-            if part is None:
-                break
+        async for part in parts:
             if not hasattr(part, "filename"):  # nested multipart
                 await part.release()
                 continue
@@ -382,6 +455,8 @@ async def _read_import(request, store: JobStore, skipped: list | None = None):
     except BaseException:
         await _io(request, store.remove_import_dir, imp)
         raise
+    finally:
+        await parts.aclose()  # removes the staged files of used `upload_ref` parts
     return fields, imp, items
 
 
@@ -623,9 +698,13 @@ async def delete_job(request):
 async def upload_input(request):
     store: JobStore = request.app[JOBS_KEY]
     job_id, role = request.match_info["job_id"], request.match_info["role"]
-    reader = await request.multipart()
+    try:
+        reader = await request.multipart()
+    except (ValueError, AssertionError):
+        raise core.ActionError("invalid_upload", "Neplatný multipart požadavek.", 400) from None
     field = None
-    async for part in reader:
+    parts = uploads.iter_parts(request, reader)  # `upload_ref` = a chunked upload
+    async for part in parts:
         if part.name == "file":
             field = part
             break
@@ -659,6 +738,7 @@ async def upload_input(request):
             os.remove(tmp)  # partial upload / refused file
         except OSError:
             pass
+        await parts.aclose()  # removes the staged file of a used `upload_ref`
     if role == "drill":
         res["drill_suggestion"] = await _io(request, store.drill_suggestion, job_id)
     return _json(res)
@@ -810,6 +890,8 @@ async def send_to_carvera(request):
             log.exception("upload failed")
             raise core.ActionError("upload_failed", "Odeslání selhalo: %s" % e, 500) from None
     user = request_user(request)
+    if request.get("relay"):
+        log.info("relay SEND job=%s file=%s by=%s", job_id, name, _who(user))
     try:
         rec = await _io(request, store.mark_uploaded, job_id, name, user, feedback.now_iso())
         hub.set_last_upload(rec)
@@ -866,6 +948,7 @@ async def create_bugreport(request):
     store: BugReportStore = request.app[BUGREPORTS_KEY]
     user = request_user(request)
     req = store.validate(await _body(request), author=user)
+    req["via_relay"] = bool(request.get("relay"))
     item = None
     if user is not None:
         title = next((ln.strip() for ln in req["description"].splitlines() if ln.strip()), "")
@@ -937,10 +1020,12 @@ async def create_feedback(request):
     body = await _feedback_body(request)
     req = fb.validate_new(body)
     item = await _io(request, functools.partial(fb.create, req["kind"], req["title"], req["description"], user))
-    log.info("feedback %s created (%s) by %s / %s", item["id"], item["kind"], user["name"], user["team"])
+    log.info("feedback %s created (%s) by %s", item["id"], item["kind"], _who(user))
     if item["kind"] == "bug":
         try:
-            res = await _run_bugreport(request, request.app[BUGREPORTS_KEY].for_feedback(item, body.get("client")))
+            req = request.app[BUGREPORTS_KEY].for_feedback(item, body.get("client"))
+            req["via_relay"] = bool(request.get("relay"))
+            res = await _run_bugreport(request, req)
             item = await _io(request, fb.set_bugreport, item["id"], res["name"])
             log.info("bug report %s attached to feedback %s", res["name"], item["id"])
         except Exception:  # noqa: BLE001 - the item is saved; diagnostics are best effort
@@ -972,15 +1057,6 @@ async def status_feedback(request):
     item = await _io(request, functools.partial(request.app[FEEDBACK_KEY].set_status, request.match_info["item_id"],
                                                 user, body.get("status"), body.get("note")))
     return _json(feedback.with_voted(item, user))
-
-
-@handle_errors
-async def get_teams(request):
-    def collect():
-        teams = request.app[FEEDBACK_KEY].teams() + request.app[JOBS_KEY].teams()
-        return feedback.dedupe_teams(teams)
-
-    return _json({"teams": await _io(request, collect)})
 
 
 # ------------------------------------------------------------------ fake mode
@@ -1020,6 +1096,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r = app.router
     r.add_get("/", index)
     r.add_get("/api/info", get_info)
+    r.add_get("/api/health", get_health)
     r.add_get("/api/state", get_state)
     r.add_get("/api/events", sse)
     r.add_get("/api/events/recent", get_recent_events)
@@ -1066,10 +1143,10 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_post("/api/feedback/{item_id}/vote", handle_errors(vote_feedback))
     r.add_post("/api/feedback/{item_id}/comments", handle_errors(comment_feedback))
     r.add_post("/api/feedback/{item_id}/status", handle_errors(status_feedback))
-    r.add_get("/api/teams", get_teams)
     if hasattr(adapter, "set_scenario"):
         r.add_post("/api/fake/scenario", post_fake_scenario)
     history.setup_routes(app)  # GET /api/history, /api/stats (reads HUB_KEY / JOBS_KEY)
+    uploads.setup_routes(app, jobs.root)  # POST/PUT/DELETE /api/uploads[/{id}] (chunked uploads)
     r.add_static("/static/", STATIC_DIR)
 
     async def _static_no_cache(request, response):

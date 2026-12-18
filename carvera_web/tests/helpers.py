@@ -8,6 +8,7 @@ import shutil
 import socket
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
@@ -44,9 +45,10 @@ class StubAdapter:
 
 
 class Env:
-    """App + client on 127.0.0.1:<free port>; library is a temp copy of the repo tool_library.json."""
+    """App + client on 127.0.0.1:<free port>; library is a temp copy of the repo tool_library.json.
+    `relay_secret`: "auto" = a fresh secret (relay_headers() then act like the uplink agent), None = no relay."""
 
-    def __init__(self, tmp_path, fake=True):
+    def __init__(self, tmp_path, fake=True, relay_secret="auto", uplink=None):
         tmp_path.mkdir(parents=True, exist_ok=True)
         self.port = free_port()
         self.hub = core.Hub()
@@ -54,11 +56,16 @@ class Env:
         shutil.copyfile(DEFAULT_LIBRARY_PATH, lib)
         self.store = JobStore(str(tmp_path / "jobs"), LibraryService(str(lib)))
         self.adapter = FakeAdapter(self.hub, upload_delay=0.0) if fake else StubAdapter()
-        self.sec = security.SecurityConfig.for_bind("127.0.0.1", self.port)
+        self.relay_secret = security.new_relay_secret() if relay_secret == "auto" else relay_secret
+        self.sec = security.SecurityConfig.for_bind("127.0.0.1", self.port, relay_secret=self.relay_secret)
         self.bugreports = BugReportStore(str(tmp_path / "bugreports"), log_file_fn=lambda: None)
         self.feedback = FeedbackStore(str(tmp_path / "feedback"))
         self.app = create_app(self.hub, self.adapter, jobs=self.store, security_cfg=self.sec,
                               bugreports=self.bugreports, feedback_store=self.feedback)
+        if uplink is not None:
+            from carvera_web import server
+
+            self.app[server.UPLINK_KEY] = uplink
         self.origin = "http://127.0.0.1:%d" % self.port
         self.client = None
 
@@ -80,6 +87,16 @@ class Env:
         h = {"Origin": self.origin, "X-CSRF-Token": self.sec.csrf_token}
         if json_body:
             h["Content-Type"] = "application/json"
+        h.update(extra)
+        return h
+
+    def relay_headers(self, user=None, json_body=True, secret=None, **extra):
+        """Headers of a request forwarded by the uplink agent: CSRF headers + X-CW-Relay (+ X-CW-Relay-User
+        when `user` = {"email", "name"?} is given)."""
+        h = self.headers(json_body=json_body)
+        h["X-CW-Relay"] = secret if secret is not None else self.relay_secret
+        if user is not None:
+            h["X-CW-Relay-User"] = quote(json.dumps(user, ensure_ascii=False), safe="")
         h.update(extra)
         return h
 
