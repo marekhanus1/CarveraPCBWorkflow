@@ -752,3 +752,19 @@ def test_tool_wear_limit_in_library_api(tmp_path):
             await env.call("PUT", "/api/library/tools/%s" % lib["tools"][0]["id"], t, expect=400)
 
     run(main())
+
+
+def test_drill_sizes_carry_slots(tmp_path):
+    """VAL-05: drill_sizes rows say how many of the holes are slots (G85) and the longest slot length."""
+    async def main():
+        async with Env(tmp_path) as env:
+            files = [(KICAD / n, n) for n in ("blink-F_Cu.gbr", "blink-Edge_Cuts.gbr", "blink-PTH.drl", "blink-NPTH.drl")]
+            job = await env.post_files("/api/jobs", files)
+            job = await env.call("GET", "/api/jobs/" + job["id"])
+            for rows in (job["drill_sizes"], job["boards"][0]["drill_sizes"]):
+                slot = [r for r in rows if r.get("slots")]
+                assert len(slot) == 1 and slot[0]["slots"] == 1 and abs(slot[0]["diameter"] - 1.0) < 0.01
+                assert slot[0]["slot_len_mm"] == 2.0  # 1 mm between the centres + 1 mm cutter (KiCad oval 2 × 1 mm)
+                assert all("slots" not in r for r in rows if r is not slot[0])
+
+    run(main())

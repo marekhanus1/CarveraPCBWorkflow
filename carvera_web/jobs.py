@@ -840,6 +840,9 @@ def _snap_drill_sizes(sizes, library_drills) -> list[dict] | None:
         key = near if near is not None and abs(near - d) <= SAME_DIAMETER_MM + 1e-9 else d
         row = out.setdefault(key, {"diameter": key, "label": format_diameter(key), "count": 0, "measured": []})
         row["count"] += int(s.get("count") or 0)
+        if s.get("slots"):  # VAL-05
+            row["slots"] = int(row.get("slots") or 0) + int(s["slots"])
+            row["slot_len_mm"] = max(float(row.get("slot_len_mm") or 0), float(s.get("slot_len_mm") or 0))
         if d not in row["measured"]:
             row["measured"].append(d)
     rows = [out[k] for k in sorted(out)]
@@ -849,8 +852,17 @@ def _snap_drill_sizes(sizes, library_drills) -> list[dict] | None:
     return rows
 
 
-def _drill_size_list(counts: dict) -> list[dict]:
-    return [{"diameter": d, "label": format_diameter(d), "count": c} for d, c in sorted(counts.items())]
+def _drill_size_list(counts: dict, slots: dict | None = None) -> list[dict]:
+    """[{"diameter", "label", "count"[, "slots", "slot_len_mm"]}]; `count` includes the slots (VAL-05:
+    `slots` = how many of them are slots, `slot_len_mm` = the longest slot, overall length)."""
+    out = []
+    for d, c in sorted(counts.items()):
+        row = {"diameter": d, "label": format_diameter(d), "count": c}
+        n, ln = (slots or {}).get(d, (0, 0.0))
+        if n:
+            row.update(slots=n, slot_len_mm=ln)
+        out.append(row)
+    return out
 
 
 def _measure_board(files_abs: dict) -> tuple[dict | None, list | None, list[str]]:
@@ -869,13 +881,29 @@ def _measure_board(files_abs: dict) -> tuple[dict | None, list | None, list[str]
     sizes = None
     if files_abs.get("drills"):
         counts: dict = {}
+        slots: dict = {}
+        excellon = _pcbcam_module("excellon")
         for d in files_abs["drills"]:
             try:
                 for dia, c in parse_drill_sizes(d["path"]).items():
                     counts[dia] = counts.get(dia, 0) + c
             except (PcbCamError, ValueError, OSError) as e:
                 problems.append("Vrtací soubor %s nejde přečíst: %s" % (os.path.basename(str(d["path"])), e))
-        sizes = _drill_size_list(counts)
+                continue
+            # VAL-05: slots (G85 / routed) per diameter – count and the longest one (overall length)
+            if excellon is not None and hasattr(excellon, "read_excellon"):
+                try:
+                    ex = excellon.read_excellon(d["path"])
+                    for tool, x1, y1, x2, y2 in ex.slots:
+                        dia = round(float(ex.tools.get(tool) or 0), 3)
+                        if dia <= 0:
+                            continue
+                        ln = round(math.hypot(x2 - x1, y2 - y1) + dia, 2)
+                        n, mx = slots.get(dia, (0, 0.0))
+                        slots[dia] = (n + 1, max(mx, ln))
+                except Exception:  # noqa: BLE001 – slots are extra information only
+                    pass
+        sizes = _drill_size_list(counts, slots)
     return size, sizes, problems
 
 
@@ -1524,12 +1552,15 @@ class JobStore:
 
     @staticmethod
     def _job_drill_sizes(meta: dict) -> list | None:
-        counts, found = {}, False
+        counts, slots, found = {}, {}, False
         for b in meta.get("boards") or []:
             for d in b.get("drill_sizes") or []:
                 found = True
                 counts[d["diameter"]] = counts.get(d["diameter"], 0) + int(d.get("count") or 0)
-        return _drill_size_list(counts) if found else None
+                if d.get("slots"):
+                    n, ln = slots.get(d["diameter"], (0, 0.0))
+                    slots[d["diameter"]] = (n + int(d["slots"]), max(ln, float(d.get("slot_len_mm") or 0)))
+        return _drill_size_list(counts, slots) if found else None
 
     def _touch_board(self, meta: dict, b: dict) -> None:
         b["rev"] = int(b.get("rev") or 0) + 1
