@@ -168,7 +168,14 @@ def test_m7_min_milldrill_at_least_tool_plus_margin():
     roles = ToolSelection.coerce({"milldrill": "em-2"}).resolve(lib)
     build = build_config(roles)
     assert build.values["min-milldrill-hole-diameter"] == 2.1
-    assert any("2.1" in w for w in build.warnings)
+    assert any("zvětšena z 1,7 na 2,1 mm" in w and "průměr 2 mm" in w for w in build.warnings)
+    # small end mill: decimal comma also for the original value (0,5 -> 0,8 mm)
+    lib.add({"id": "em-07", "name": "End mill 0.7 mm", "type": "endmill", "diameter_mm": 0.7,
+             "spindle_rpm": 12000, "feed_mm_min": 150, "depth_mm": -1.7})
+    roles = ToolSelection.coerce({"milldrill": "em-07"}).resolve(lib)
+    build = build_config(roles, {"min-milldrill-hole-diameter": 0.5})
+    assert build.values["min-milldrill-hole-diameter"] == 0.8
+    assert any("zvětšena z 0,5 na 0,8 mm" in w and "průměr 0,7 mm" in w for w in build.warnings)
     # the default 0.8 mm end mill keeps the configured 1.7 mm
     assert _default_values().values["min-milldrill-hole-diameter"] == 1.7
 

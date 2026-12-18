@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from .excellon import format_diameter
 from .tool_library import ROLES, Tool, ToolLibrary, ToolLibraryError
+from .validate import cz_dia
 
 # Machine / board settings in pcb2gcode option names; values equal the former config.cfg.
 DEFAULT_SETTINGS = {
@@ -366,8 +367,8 @@ def build_config(roles: dict[str, Tool], settings: dict | None = None,
         if current != "inf" and float(current) < minimum:
             values["min-milldrill-hole-diameter"] = minimum
             build.warnings.append(
-                f"Nejmenší frézovaná díra zvětšena z {format_diameter(float(current))} na "
-                f"{format_diameter(minimum)} mm (fréza {md.name!r} má průměr {format_diameter(md.diameter_mm)} mm)")
+                f"Nejmenší frézovaná díra zvětšena z {cz_dia(float(current))} na "
+                f"{cz_dia(minimum)} mm (fréza {md.name!r} má průměr {cz_dia(md.diameter_mm)} mm)")
 
     build.values = values
     return build
