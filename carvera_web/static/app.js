@@ -154,6 +154,33 @@ function setMsg(id, text, kind) {
   m.classList.toggle("ok", kind === "ok");
   m.classList.toggle("err", kind === "err");
 }
+// KA-10 / ER-11: one inline validation pattern for every form – red text under the field (<p id="<field>-err">),
+// aria-invalid + aria-describedby, cleared on input; no native browser bubbles (forms have novalidate).
+// window.cwFieldError for the page modules (Historie, Kalkulačka).
+function fieldError(inp, msg, anchor = null) {
+  if (!inp) return;
+  const id = (inp.id || inp.name || "f") + "-err";
+  let err = document.getElementById(id);
+  const desc = (inp.getAttribute("aria-describedby") || "").split(/\s+/).filter((x) => x && x !== id);
+  if (msg) {
+    if (!err) {
+      err = el("p", { id, class: "f-err", role: "alert" });
+      (anchor || inp).after(err);
+      if (!inp.dataset.errClear) {
+        inp.dataset.errClear = "1";
+        inp.addEventListener("input", () => { if (inp.getAttribute("aria-invalid") === "true" && !inp.dataset.errKeep) fieldError(inp, null); });
+      }
+    }
+    err.textContent = msg; err.hidden = false;
+    inp.setAttribute("aria-invalid", "true");
+    inp.setAttribute("aria-describedby", [id, ...desc].join(" "));
+  } else {
+    if (err) { err.textContent = ""; err.hidden = true; }
+    inp.removeAttribute("aria-invalid");
+    if (desc.length) inp.setAttribute("aria-describedby", desc.join(" ")); else inp.removeAttribute("aria-describedby");
+  }
+}
+window.cwFieldError = fieldError;
 function logLine(text, err = false, kind = "", atMs = null) {
   const ts = atMs || Date.now();
   const li = el("li", { class: err ? "err" : "", "data-ts": String(ts) },
@@ -387,7 +414,7 @@ function openUserDialog(forced = false) {
   if ($("user-dialog").open) return;
   $("user-name").value = currentUser ? currentUser.name : "";
   $("user-team").value = currentUser ? currentUser.team : "";
-  setMsg("user-msg", "");
+  setMsg("user-msg", ""); fieldError($("user-name"), null); fieldError($("user-team"), null);
   loadTeams();
   $("user-dialog").showModal();
   $("user-name").focus();
@@ -402,8 +429,10 @@ function closeUserDialog(saved) {
 $("user-form").onsubmit = (e) => {
   e.preventDefault();
   const name = $("user-name").value.trim(), team = $("user-team").value.trim();
-  if (!name) { setMsg("user-msg", "Vyplň jméno.", "err"); $("user-name").focus(); return; }
-  if (name.length > USER_MAX || team.length > USER_MAX) { setMsg("user-msg", `Jméno i tým mohou mít nejvýš ${USER_MAX} znaků.`, "err"); return; }
+  fieldError($("user-name"), null); fieldError($("user-team"), null);
+  if (!name) { fieldError($("user-name"), "Vyplň jméno – stačí křestní."); $("user-name").focus(); return; }
+  if (name.length > USER_MAX) { fieldError($("user-name"), `Jméno může mít nejvýš ${USER_MAX} znaků.`); $("user-name").focus(); return; }
+  if (team.length > USER_MAX) { fieldError($("user-team"), `Tým může mít nejvýš ${USER_MAX} znaků.`); $("user-team").focus(); return; }
   const changed = !currentUser || currentUser.name !== name || currentUser.team !== team;
   currentUser = { name, team };
   try { localStorage.setItem(USER_KEY, JSON.stringify(currentUser)); } catch (err) { /* kept for this page only */ }
@@ -3557,7 +3586,9 @@ $("fb-comment-form").onsubmit = async (e) => {
   const it = fbCurrent;
   if (!it || fbCommentBusy) return; // the button is disabled and shows "Ukládám…" meanwhile
   const text = $("fb-d-comment").value.trim();
-  if (!text) { setMsg("fb-comment-msg", "Komentář je prázdný.", "err"); $("fb-d-comment").focus(); return; }
+  fieldError($("fb-d-comment"), null);
+  if (!text) { fieldError($("fb-d-comment"), "Komentář je prázdný – napiš aspoň pár slov."); $("fb-d-comment").focus(); return; }
+  if (text.length > 2000) { fieldError($("fb-d-comment"), `Komentář může mít nejvýš 2000 znaků (teď ${text.length}).`); $("fb-d-comment").focus(); return; }
   fbCommentBusy = true;
   $("fb-comment-save").disabled = true;
   setMsg("fb-comment-msg", "Ukládám…");
@@ -3616,7 +3647,7 @@ async function openFeedbackDialog(kind) {
   if ($("fb-dialog").open) { setNewKind(kind); return; }
   // keep an unsent draft when the dialog is reopened
   if (!$("fb-name").value && !$("fb-desc").value) setNewKind(kind); else if (kind) setNewKind(kind);
-  setMsg("fb-msg", "");
+  setMsg("fb-msg", ""); fieldError($("fb-name"), null); fieldError($("fb-desc"), null);
   $("fb-submit").disabled = false;
   updateUserChip();
   $("fb-dialog").showModal();
@@ -3631,9 +3662,10 @@ $("fb-name").addEventListener("input", () => setMsg("fb-msg", ""));
 $("fb-form").onsubmit = async (e) => {
   e.preventDefault();
   const title = $("fb-name").value.trim(), description = $("fb-desc").value.trim();
-  if (!title) { setMsg("fb-msg", "Vyplň název.", "err"); $("fb-name").focus(); return; }
-  if (title.length > 120) { setMsg("fb-msg", "Název může mít nejvýš 120 znaků.", "err"); return; }
-  if (description.length > 5000) { setMsg("fb-msg", "Popis může mít nejvýš 5000 znaků.", "err"); return; }
+  fieldError($("fb-name"), null); fieldError($("fb-desc"), null);
+  if (!title) { fieldError($("fb-name"), "Vyplň název – jednou větou, co se stalo nebo co chceš."); $("fb-name").focus(); return; }
+  if (title.length > 120) { fieldError($("fb-name"), `Název může mít nejvýš 120 znaků (teď ${title.length}).`); $("fb-name").focus(); return; }
+  if (description.length > 5000) { fieldError($("fb-desc"), `Popis může mít nejvýš 5000 znaků (teď ${description.length}).`); $("fb-desc").focus(); return; }
   const kind = fbNewKind;
   $("fb-submit").disabled = true;
   setMsg("fb-msg", kind === "bug" ? "Ukládám a přikládám diagnostiku…" : "Ukládám…");

@@ -125,13 +125,26 @@
   }
 
   // ---------------------------------------------------------------- UI
+  // KA-10: Czech message under the field (shared pattern: app.js fieldError -> window.cwFieldError)
+  const FIELD_MSG = {
+    angle: "Úhel zadej jako číslo od 1 do 179°, např. 30.",
+    tip: "Hrot zadej jako číslo v mm (0 a víc), např. 0,1.",
+    depth: "Hloubku zadej jako kladné číslo v mm, např. 0,1.",
+    width: "Šířku zadej jako kladné číslo v mm, např. 0,15.",
+    gap: "Mezeru zadej jako kladné číslo v mm, např. 0,2 – nebo pole nech prázdné.",
+  };
+  function showErr(inp, key, bad) {
+    inp.classList.toggle("vb-in-bad", bad);
+    inp.dataset.errKeep = "1"; // the input handler here validates itself
+    if (typeof window.cwFieldError === "function") window.cwFieldError(inp, bad ? FIELD_MSG[key] : null, inp.closest(".vb-stepper") || inp.closest(".vb-unitbox"));
+    else if (bad) inp.setAttribute("aria-invalid", "true"); else inp.removeAttribute("aria-invalid");
+  }
   function numField(id, key, label, unit, { step, wide } = {}) {
     const inp = el("input", { id, type: "text", inputmode: "decimal", autocomplete: "off", spellcheck: "false", class: wide ? "vb-in-big" : "vb-in-sm" });
     inp.addEventListener("input", () => {
       const v = parseNum(inp.value);
-      const ok = Number.isFinite(v) && v >= 0 && (key !== "angle" || (v > 0 && v < 180));
-      inp.classList.toggle("vb-in-bad", !ok);
-      inp.setAttribute("aria-invalid", String(!ok));
+      const ok = Number.isFinite(v) && v >= 0 && (key !== "angle" || (v > 0 && v < 180)) && ((key !== "depth" && key !== "width") || v > 0);
+      showErr(inp, key, !ok);
       if (!ok) return;
       st[key] = v;
       if (key === "tip" && currentTool()) st.tips[st.tool] = v;
@@ -162,7 +175,7 @@
       const inp = refs[k];
       if (!inp) continue;
       inp.value = k === "angle" ? fmt(st[k], 0, 1) : fmtIn(st[k]);
-      inp.classList.remove("vb-in-bad"); inp.removeAttribute("aria-invalid");
+      showErr(inp, k, false);
     }
     if (refs.gap) refs.gap.value = st.gap ? fmtIn(st.gap) : "";
     if (refs.copper) refs.copper.value = String(st.copper);
@@ -222,7 +235,7 @@
       const v = parseNum(gapInp.value);
       const empty = gapInp.value.trim() === "";
       const ok = empty || v > 0;
-      gapInp.classList.toggle("vb-in-bad", !ok);
+      showErr(gapInp, "gap", !ok);
       if (!ok) return;
       st.gap = empty ? null : v; save(); update();
     });

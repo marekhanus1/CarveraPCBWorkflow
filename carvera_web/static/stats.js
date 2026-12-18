@@ -108,11 +108,17 @@
     refs = {};
     const seg = el("div", { class: "seg hs-period", role: "group", "aria-label": "Období" });
     for (const [v, label] of PERIODS) seg.append(el("button", { type: "button", "data-v": v, "aria-pressed": "false",
-      onclick: () => { st.period = v; save(); syncControls(); shown = PAGE; refreshAll(); } }, label));
+      onclick: () => {
+        // HS-10: "Vlastní" starts with the range of the period shown so far (and loads it at once)
+        if (v === "custom" && st.period !== "custom" && !(st.from && st.to)) { const r = range(); if (r.from && r.to) { st.from = r.from; st.to = r.to; } }
+        st.period = v; save(); syncControls(); shown = PAGE; refreshAll();
+      } }, label));
     refs.period = seg;
     refs.from = el("input", { type: "date", id: "hs-from", "aria-label": "Od" });
     refs.to = el("input", { type: "date", id: "hs-to", "aria-label": "Do" });
     const onDate = () => { st.from = refs.from.value; st.to = refs.to.value; save(); shown = PAGE; refreshAll(); };
+    // KA-10 / HS-10: errors under the fields (the change handler validates, typing must not clear it early)
+    refs.from.dataset.errKeep = "1"; refs.to.dataset.errKeep = "1";
     refs.from.addEventListener("change", onDate); refs.to.addEventListener("change", onDate);
     refs.custom = el("div", { class: "hs-custom" }, el("label", { class: "f", for: "hs-from" }, "Od", refs.from), el("label", { class: "f", for: "hs-to" }, "Do", refs.to));
 
@@ -152,11 +158,28 @@
 
   // ---------------------------------------------------------------- stats
   // "Vlastní" without both dates: nothing is loaded and nothing stale stays on the page
-  const customIncomplete = () => st.period === "custom" && !(st.from && st.to);
+  const customIncomplete = () => st.period === "custom" && (!(st.from && st.to) || st.from > st.to);
+  // HS-10: Od > Do must not silently show zeros – say it at the fields
+  function customProblem() {
+    if (st.period !== "custom") return "";
+    if (!st.from && !st.to) return "Zvol datum Od a Do.";
+    if (!st.from) return "Zvol datum Od.";
+    if (!st.to) return "Zvol datum Do.";
+    if (st.from > st.to) return "Datum Od je po Do – oprav období.";
+    return "";
+  }
+  function markDates() {
+    const fe = typeof window.cwFieldError === "function" ? window.cwFieldError : null;
+    if (!fe || !refs.from) return;
+    const only = st.period === "custom";
+    fe(refs.from, only && st.to && !st.from ? "Vyplň datum Od." : only && st.from && st.to && st.from > st.to ? "Datum Od je po Do." : null);
+    fe(refs.to, only && st.from && !st.to ? "Vyplň datum Do." : null);
+  }
   async function loadStats() {
     if (!ctx || typeof ctx.api !== "function") return;
     const seq = ++statsSeq;
-    if (customIncomplete()) { setBanner("Zvol datum Od a Do.", "info"); renderStats(null); return; }
+    markDates();
+    if (customIncomplete()) { const pr = customProblem(); setBanner(pr, st.from && st.to ? "err" : "info"); renderStats(null); return; }
     let s;
     try { s = await ctx.api("/api/stats" + qs(range())); } catch (e) {
       if (seq !== statsSeq) return;
@@ -267,7 +290,7 @@
   async function loadHistory() {
     if (!ctx || typeof ctx.api !== "function") return;
     const seq = ++histSeq;
-    if (customIncomplete()) { refs.hist.replaceChildren(el("p", { class: "hint", text: "Zvol datum Od a Do." })); refs.pager.replaceChildren(); return; }
+    if (customIncomplete()) { refs.hist.replaceChildren(el("p", { class: "hint", text: customProblem() })); refs.pager.replaceChildren(); return; }
     let h;
     // always refetch from the newest run, so a refresh keeps the list consistent with what is shown;
     // the same period as the tiles / chart / wear (from/to = local start date, like /api/stats)
