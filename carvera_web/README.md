@@ -379,7 +379,7 @@ Testy (bez GUI a bez stroje; PCB testy přeskočí, pokud chybí pcb2gcode):
 
 ```bash
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q     # 661 testů
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q     # 689 testů
 ```
 
 `KIVY_HOME` mířící mimo `~/.kivy` je nutný pro testy, které importují moduly Controlleru (jinak Kivy

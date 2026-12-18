@@ -728,3 +728,49 @@ def test_upload_endpoints_behind_security(tmp_path, fake):
             assert r.status == 403
 
     run(main())
+
+
+@BOTH
+@pytest.mark.parametrize("method,path,body", [
+    ("POST", "/api/stocks", {"w": 100, "h": 160}),
+    ("POST", "/api/stocks/{id}", {"name": "Jiný"}),
+    ("POST", "/api/stocks/{id}/areas/a1", {"status": "used"}),
+    ("DELETE", "/api/stocks/{id}/areas/a1", {}),
+    ("DELETE", "/api/stocks/{id}", {}),
+])
+def test_stock_endpoints_behind_security(tmp_path, fake, method, path, body):
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            rec = env.store.stocks.create({"w": 100, "h": 160})
+            env.store.stocks.record_run({"mode": "used", "stock_id": rec["id"],
+                                         "areas": [{"x0": 0, "y0": 0, "x1": 10, "y1": 10, "kind": "board", "label": "a"}]},
+                                        job_id="20260101-000000-abcdef", job_name="j", program_rev=1.0, run_id="r",
+                                        result="aborted")
+            p = path.format(id=rec["id"])
+            data = json.dumps(body)
+            before = env.store.stocks.path.read_text()
+            for h, status, err in (
+                    (env.headers(Origin="http://evil.example"), 403, "bad_origin"),
+                    ({k: v for k, v in env.headers().items() if k != "Origin"}, 403, "missing_origin"),
+                    (env.headers(**{"X-CSRF-Token": "wrong"}), 403, "bad_csrf"),
+                    (env.headers(**{"Content-Type": "text/plain"}), 415, "bad_content_type"),
+                    (env.headers(Host="evil.example:%d" % env.port), 403, "bad_host"),
+                    # relay: a wrong secret is refused, the relay keeps the Origin check
+                    (env.relay_headers(RELAY_USER, secret="bad"), 403, "bad_relay"),
+                    (env.relay_headers(RELAY_USER, Origin="http://evil.example"), 403, "bad_origin")):
+                r = await env.client.request(method, p, data=data, headers=h)
+                assert r.status == status and (await r.json())["error"] == err, (p, h)
+            assert env.store.stocks.path.read_text() == before
+            # a valid relay request goes through like a local one (and carries a request id)
+            r = await env.client.request(method, p, data=data, headers=env.relay_headers(RELAY_USER))
+            assert r.status in (200, 201), await r.text()
+            assert r.headers.get("X-Request-Id")
+            # the GET is same-origin only and has the security headers
+            r = await env.client.get("/api/stocks", headers={"Host": "evil.example:%d" % env.port})
+            assert r.status == 403
+            r = await env.client.get("/api/stocks")
+            assert r.status == 200 and r.headers.get("X-Frame-Options") == "DENY"
+            r = await env.client.get("/api/stocks", headers=env.relay_headers(RELAY_USER, secret="bad"))
+            assert r.status == 403
+
+    run(main())

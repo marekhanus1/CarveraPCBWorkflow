@@ -486,7 +486,6 @@ dialog.dialog.dialog-sm { width: min(440px, calc(100vw - 24px)); }
   .topbar .crumb { display: none; }
   .topbar .btn .lbl { display: none; }
   .topbar .btn { width: 36px; padding: 0; justify-content: center; }
-  #conn.idle { display: none; }
   .topbar .chip { max-width: 46vw; overflow: hidden; text-overflow: ellipsis; }
   .content { padding: 4px 12px 96px; }
   .grid-status, .two, .roles, .form-grid, .files, .lib-side, .lib-side .form-grid { grid-template-columns: 1fr !important; }
@@ -534,10 +533,7 @@ body.usb-lost #view-status table.pos { opacity: .45; filter: grayscale(.7); }
   #fake.chip { display: inline-flex !important; font-size: 0; gap: 0; padding: 2px 8px; }
   #fake.chip.hidden { display: none !important; }
   #fake.chip::after { content: "TEST"; font-size: var(--fs-xs); margin-left: 4px; }
-  #conn.alarm { font-size: 0; gap: 0; padding: 2px 8px; }
-  #conn.alarm::after { content: "offline"; font-size: var(--fs-xs); margin-left: 4px; }
-  #fake.chip, #conn.alarm { flex: none; max-width: none; }
-  body.offline #state { display: none; } /* the sticky offline banner says it */
+  #fake.chip { flex: none; max-width: none; }
   .banner.sticky { top: 58px; }
 }
 body.offline #banner { opacity: .6; }
@@ -926,7 +922,6 @@ body.offline #banner { opacity: .6; }
   .topbar #btn-bug .lbl { display: none; }
   .topbar #btn-bug { width: 36px; padding: 0; justify-content: center; }
   .topbar .user-chip { max-width: 150px; flex: 0 1 auto; min-width: 0; }
-  #conn.idle { display: none; }
 }
 @media (min-width: 721px) and (max-width: 900px) {
   .topbar .crumb { display: none; }
@@ -1001,10 +996,8 @@ details.rowmenu[open] > summary { background: var(--hover); color: var(--fg); }
 .pstep[data-state="ok"]:not(.open) .ps-tt { flex-direction: row; align-items: baseline; gap: 10px; }
 .pstep[data-state="ok"]:not(.open) .ps-tt b { flex: none; white-space: nowrap; }
 @media (max-width: 720px) {
-  /* ST N7: in the Tool state the long state chip gives way (ellipsis), the short page title stays readable */
+  /* ST N7: the short page title stays readable (the state indicator is compact, status-icons.css) */
   .topbar .titles { flex: none; }
-  .topbar #state { display: inline-block; flex: 0 1 auto; min-width: 0; max-width: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
-  .topbar #state::before { display: inline-block; margin-right: 6px; vertical-align: 1px; }
   /* JQ-04: less height above "Odeslat do Carvery" – job icon beside the name, collapsed steps on one row */
   .detail-head .dh-text { flex: 1 1 calc(100% - 64px); }
   .pstep[data-state="ok"]:not(.open) .ps-head { flex-wrap: nowrap; }

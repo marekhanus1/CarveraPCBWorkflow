@@ -98,9 +98,9 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
 
 ```bash
 # venvy: .venv = pcbcam + GUI (PyQt6, pytest); carvera_web/.venv = web (Controller 2.3.0, aiohttp, pytest)
-.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (310 testů)
+.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (322 testů)
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (661 testů, bez GUI a stroje)
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (689 testů, bez GUI a stroje)
 .venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front [--back] --outline --drill (opakovat) [--double-sided --stock W,H[,T] --flip-axis x|y] [--boards JSON] [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]
 .venv/bin/python main.py                                    # PyQt GUI
 ```

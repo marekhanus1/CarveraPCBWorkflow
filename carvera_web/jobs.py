@@ -61,6 +61,8 @@ from pcbcam import (  # noqa: E402
 )
 from pcbcam.tool_library import ROLES  # noqa: E402
 
+from .stock_store import STOCKS_FILE, StockStore  # noqa: E402
+
 log = logging.getLogger("carvera_web.jobs")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,6 +132,9 @@ MAX_INSTANCES = 100  # boards on the stock in total (designs + copies)
 MAX_STOCK_MM = 1000.0
 MAX_POS_MM = 2000.0
 DEFAULT_SPACING_MM = 3.0
+# reused stock (cuprextit, see stock_store.py): meta["stock_mode"] None = no evidence (as before),
+# "new" = a fresh piece (recorded after the first run), "used" = continue on meta["stock_id"]
+STOCK_MODES = ("new", "used")
 # ignored files kept in the job (input/unassigned/) so the user can still give them a role
 KEEP_UNASSIGNED_EXT = core.GERBER_EXT + core.DRILL_EXT + (".gbs", ".gts", ".gto", ".gbo", ".gtp", ".gbp",
                                                           ".gm2", ".gm3", ".gbx", ".g1", ".g2")
@@ -588,6 +593,10 @@ def _validate_boards(meta: dict) -> None:
         except core.ActionError:
             meta["spacing"] = None
     meta.setdefault("spacing", None)
+    if meta.get("stock_mode") not in STOCK_MODES:
+        meta["stock_mode"] = None
+    if meta["stock_mode"] != "used" or not isinstance(meta.get("stock_id"), str):
+        meta["stock_id"] = None
     if not isinstance(meta.get("cloned_from"), str) or not JOB_ID_RE.match(meta["cloned_from"]):
         meta["cloned_from"] = None
     if not isinstance(meta.get("import_report"), dict):
@@ -822,6 +831,11 @@ def _layout_ok(rects: list, stock: dict, spacing: float) -> bool:
             if a[0] < bb[0] + bb[2] - eps and bb[0] < a[0] + a[2] - eps and a[1] < bb[1] + bb[3] - eps and bb[1] < a[1] + a[3] - eps:
                 return False
     return True
+
+
+def _rects_hit(a, b, eps: float = 1e-3) -> bool:
+    """Rectangles (x, y, w, h) overlap (touching is fine)."""
+    return min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) > eps and min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]) > eps
 
 
 def _place_free(rects: list, w: float, h: float, rots: list, stock: dict, spacing: float):
@@ -1135,10 +1149,13 @@ class JobStore:
       _upload_index   SD name -> job id
     """
 
-    def __init__(self, root: str = DEFAULT_JOBS_DIR, library: LibraryService | None = None):
+    def __init__(self, root: str = DEFAULT_JOBS_DIR, library: LibraryService | None = None,
+                 stocks: StockStore | None = None):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.library = library or LibraryService()
+        # evidence of reused stock pieces: <jobs root>/stocks.json unless given (fake server: its own --jobs)
+        self.stocks = stocks or StockStore(self.root / STOCKS_FILE)
         self._lock = threading.RLock()
         self._preview_locks: dict[str, threading.Lock] = {}  # preview file -> render lock (_cached_svg)
         self._preview_locks_guard = threading.Lock()
@@ -1227,6 +1244,8 @@ class JobStore:
         for u in m.get("uploads", []):
             if u.get("status") == "uploading" and not self._upload_active(u):
                 u = dict(u, status=self._upload_final.get(str(u.get("file") or ""), "unknown"))
+            if "stock_plan" in u:  # internal: applied to the stock evidence when the run ends
+                u = {k: v for k, v in u.items() if k != "stock_plan"}
             ups.append(u)
         m["uploads"] = ups
         res = m.get("result")
@@ -1385,6 +1404,8 @@ class JobStore:
         # "oprav rozmístění" after a reload too (rectangles only – cheap)
         if m["type"] == "pcb" and meta.get("boards"):
             m["layout_messages"] = self._layout_messages(meta)
+        if m["type"] == "pcb":
+            m["stock_info"], m["stock_problem"] = self._stock_public(meta)
         return m
 
     def _public_outputs(self, m: dict) -> list[dict]:
@@ -2297,29 +2318,132 @@ class JobStore:
         if panel is None or not hasattr(panel, "check_layout"):
             return []
         boards = [b for b in self._layout_input(meta) if b["size"]]
+        obst = self._stock_obstacles(meta)
+        kw = {"obstacles": obst} if obst and "obstacles" in _params_of(panel.check_layout) else {}
         try:
-            msgs = panel.check_layout(boards, meta.get("stock"), spacing=meta.get("spacing") or 2.0)
+            msgs = panel.check_layout(boards, meta.get("stock"), spacing=meta.get("spacing") or 2.0, **kw)
         except Exception as e:  # noqa: BLE001
             log.warning("check_layout failed: %s", e)
             return [{"level": "warning", "code": "layout_check_failed", "message": "Kontrola rozmístění selhala: %s" % e}]
         return json.loads(json.dumps(list(msgs or []), default=str))
 
+    # ---- reused stock (cuprextit) ----------------------------------------------------------
+    def _stock_obstacles(self, meta: dict, rec: dict | None = None) -> list[dict] | None:
+        """Used areas of the job's stock ("used" mode) that are in the way: every area of other jobs
+        (used or maybe). Areas of this job itself are not – after a stopped run the same job may cut the
+        same place again. None when the job is not on a reused stock."""
+        if meta.get("type") != "pcb" or meta.get("stock_mode") != "used":
+            return None
+        rec = rec or self.stocks.raw(meta.get("stock_id"))
+        if not rec:
+            return None
+        return [{k: a.get(k) for k in ("x0", "y0", "x1", "y1", "kind", "label", "job_name")}
+                for a in rec.get("areas") or [] if a.get("job_id") != meta.get("id")]
+
+    def _obstacle_kw(self, meta: dict, fn) -> dict:
+        obst = self._stock_obstacles(meta)
+        return {"obstacles": obst} if obst and "obstacles" in _params_of(fn) else {}
+
+    def _stock_public(self, meta: dict) -> tuple[dict | None, str | None]:
+        """(stock_info, stock_problem) for the page: the reused stock with its used areas (own = areas of
+        this job) / why the job cannot be generated on it."""
+        mode = meta.get("stock_mode")
+        if mode != "used":
+            return ({"mode": mode} if mode else None), None
+        rec = self.stocks.raw(meta.get("stock_id"))
+        if rec is None:
+            return {"mode": "used", "id": meta.get("stock_id"), "missing": True}, \
+                "Vybraný cuprextit už v evidenci není – v kroku 3 vyber jiný nebo nový."
+        pub = self.stocks.public(rec)
+        for a in pub["areas"]:
+            a["own"] = a.get("job_id") == meta.get("id")
+        info = dict(pub, mode="used")
+        problem = None
+        if rec["status"] != "active":
+            problem = "Cuprextit %s je vyřazený – v kroku 3 vyber jiný nebo nový." % rec["name"]
+        elif meta.get("double_sided"):
+            problem = ("Oboustrannou desku zatím nejde frézovat na rozpracovaném cuprextitu (při otáčení by se musel "
+                       "odlepit a posunul by se počátek) – v kroku 3 zvol „Nový cuprextit“.")
+        elif meta.get("stock") and (abs(float(meta["stock"]["w"]) - rec["w"]) > 1e-6
+                                    or abs(float(meta["stock"]["h"]) - rec["h"]) > 1e-6):
+            problem = "Rozměr cuprextitu neodpovídá evidenci – v kroku 3 ho vyber znovu."
+        return info, problem
+
+    def on_run_ended(self, run: dict) -> dict | None:
+        """A machine run ended (history `history_run_ended` {run}): when the run's SD file was sent with
+        a stock plan, record the areas on the stock (completed -> used, else maybe). Idempotent – the
+        history publishes the same run again when it learns more. Never raises."""
+        try:
+            if not isinstance(run, dict) or run.get("result") not in ("completed", "aborted", "alarm", "disconnected"):
+                return None
+            fname = os.path.basename(str(run.get("file") or ""))
+            job_id = run.get("job_id") if isinstance(run.get("job_id"), str) and JOB_ID_RE.match(run["job_id"]) else None
+            if not job_id and fname:
+                job_id = self.find_job_by_sd_name(fname)
+            if not job_id or not fname:
+                return None
+            with self._lock:
+                try:
+                    meta = self._read(job_id)
+                except core.ActionError:
+                    return None
+            up = None
+            for u in reversed(meta.get("uploads") or []):
+                if u.get("file") == fname or os.path.basename(str(u.get("remote") or "")) == fname:
+                    up = u
+                    break
+            plan = up.get("stock_plan") if up else None
+            if not isinstance(plan, dict):
+                return None
+            return self.stocks.record_run(plan, job_id=job_id, job_name=meta.get("name"), program_rev=up.get("program_rev"),
+                                          run_id=run.get("id"), result=run["result"], by=_user_or_none(up.get("by")))
+        except Exception:  # noqa: BLE001 - statistics of the stock must never break the hub
+            log.exception("stock evidence: could not apply run %s", (run or {}).get("id") if isinstance(run, dict) else run)
+            return None
+
     def set_layout(self, job_id: str, body: dict) -> dict:
-        """{"stock"?: {"w","h"}|null, "placements"?: {board_id: {"x","y","rot"}}, "spacing"?: mm}."""
-        if set(body) - {"stock", "placements", "spacing"}:
-            raise core.ActionError("invalid_layout", "Rozmístění: stock, placements, spacing.", 400)
+        """{"stock"?: {"w","h"}|null, "placements"?: {board_id: {"x","y","rot"}}, "spacing"?: mm,
+        "stock_mode"?: null|"new"|"used", "stock_id"?: id of an active stock (with "used")}.
+        "used" takes the size of the stock record; its size cannot be changed while the mode is "used"."""
+        if set(body) - {"stock", "placements", "spacing", "stock_mode", "stock_id"}:
+            raise core.ActionError("invalid_layout", "Rozmístění: stock, placements, spacing, stock_mode, stock_id.", 400)
         placements = body.get("placements", {})
         if not isinstance(placements, dict):
             raise core.ActionError("invalid_layout", "placements: {id desky: {x, y, rot}}.", 400)
         clean = {bid: validate_placement(p) for bid, p in placements.items()}
         stock = validate_stock(body["stock"]) if "stock" in body else None
         spacing = validate_spacing(body["spacing"]) if body.get("spacing") is not None else None
+        mode_given = "stock_mode" in body
+        mode = body.get("stock_mode")
+        if mode_given and mode is not None and mode not in STOCK_MODES:
+            raise core.ActionError("invalid_stock_mode", "stock_mode: null, \"new\" nebo \"used\".", 400)
+        rec = None
+        if mode == "used":
+            rec = self.stocks.raw(body.get("stock_id"))
+            if rec is None:
+                raise core.ActionError("stock_not_found", "Cuprextit v evidenci není (možná ho někdo smazal).", 404)
+            if rec["status"] != "active":
+                raise core.ActionError("stock_retired", "Cuprextit %s je vyřazený – vyber jiný nebo nový." % rec["name"], 409)
+        elif "stock_id" in body and body["stock_id"] is not None:
+            raise core.ActionError("invalid_layout", "stock_id jen se stock_mode \"used\".", 400)
         with self._lock:
             meta = self._read(job_id)
             self._editable(meta)
             for bid, p in clean.items():
                 self._board(meta, bid)["placement"] = p
-            if "stock" in body:
+            if mode_given:
+                meta["stock_mode"] = mode
+                meta["stock_id"] = rec["id"] if rec else None
+                if rec:
+                    meta["stock"] = {"w": rec["w"], "h": rec["h"]}
+                elif mode == "new" and "stock" not in body and not meta.get("stock"):
+                    d = self.stocks.default_size()
+                    meta["stock"] = {"w": d["w"], "h": d["h"]}
+            if "stock" in body and meta.get("stock_mode") == "used":
+                if stock != meta.get("stock"):
+                    raise core.ActionError("stock_fixed", "Rozměr rozpracovaného cuprextitu nejde změnit – "
+                                           "pro jiný rozměr zvol „Nový cuprextit“.", 409)
+            elif "stock" in body:
                 meta["stock"] = stock
             if spacing is not None:
                 meta["spacing"] = spacing
@@ -2340,7 +2464,11 @@ class JobStore:
         with self._lock:
             meta = self._read(job_id)
             self._editable(meta)
-            if stock_given:
+            if stock_given and meta.get("stock_mode") == "used":
+                if stock != meta.get("stock"):
+                    raise core.ActionError("stock_fixed", "Rozměr rozpracovaného cuprextitu nejde změnit – "
+                                           "pro jiný rozměr zvol „Nový cuprextit“.", 409)
+            elif stock_given:
                 meta["stock"] = stock
             spacing = validate_spacing(body.get("spacing"), meta.get("spacing") or DEFAULT_SPACING_MM)
             meta["spacing"] = spacing
@@ -2348,7 +2476,8 @@ class JobStore:
             if not sizes:
                 raise core.ActionError("no_sizes", "Rozměry desek nejsou známé – nahraj obrys (Edge.Cuts).", 400)
             try:
-                res = panel.auto_arrange(sizes, meta["stock"], spacing=spacing, allow_rotate=allow_rotate)
+                res = panel.auto_arrange(sizes, meta["stock"], spacing=spacing, allow_rotate=allow_rotate,
+                                         **self._obstacle_kw(meta, panel.auto_arrange))
             except (ValueError, TypeError) as e:
                 raise core.ActionError("layout_failed", "Automatické rozmístění selhalo: %s" % e, 400) from None
             fits = bool((res or {}).get("fits"))
@@ -2424,8 +2553,13 @@ class JobStore:
                             rects.append((x["placement"]["x"], x["placement"]["y"], sz["w"], sz["h"]))
                     rot0 = int(b["placement"].get("rot") or 0)
                     got = {}
-                    # a layout that is already broken (overlap / outside the stock) is arranged anew
-                    ok_layout = _layout_ok(rects, meta["stock"], float(spacing))
+                    # a layout that is already broken (overlap / outside the stock / on a used area of a
+                    # reused stock) is arranged anew; the used areas are kept free like placed boards
+                    blocked = [(a["x0"], a["y0"], a["x1"] - a["x0"], a["y1"] - a["y0"])
+                               for a in self._stock_obstacles(meta) or []]
+                    ok_layout = _layout_ok(rects, meta["stock"], float(spacing)) and not any(
+                        _rects_hit(r, o) for r in rects for o in blocked)
+                    rects = rects + blocked
                     for x in meta["boards"] if ok_layout else []:
                         if x["id"] not in new_ids:
                             continue
@@ -2444,7 +2578,8 @@ class JobStore:
                 if not placed_free and meta.get("stock") and sizes and panel is not None and hasattr(panel, "auto_arrange"):
                     spacing = meta.get("spacing") or DEFAULT_SPACING_MM
                     try:
-                        res = panel.auto_arrange(sizes, meta["stock"], spacing=spacing, allow_rotate=True)
+                        res = panel.auto_arrange(sizes, meta["stock"], spacing=spacing, allow_rotate=True,
+                                                 **self._obstacle_kw(meta, panel.auto_arrange))
                     except (ValueError, TypeError) as e:
                         log.warning("auto_arrange for copies failed: %s", e)
                         res = None
@@ -2691,7 +2826,7 @@ class JobStore:
             with self._lock:
                 meta = self._read(nid)
                 for k in ("inputs", "drill_sizes", "gcode_tools", "gcode_stats", "boards", "board_seq", "unassigned",
-                          "stock", "double_sided", "flip_axis", "spacing", "import_report"):
+                          "stock", "double_sided", "flip_axis", "spacing", "import_report", "stock_mode", "stock_id"):
                     if k in src:
                         meta[k] = json.loads(json.dumps(src[k]))
                 meta["selection"] = sel
@@ -2742,6 +2877,9 @@ class JobStore:
                 raise core.ActionError("busy", "Job se už generuje.")
             if not any(_board_has_files(b) for b in meta["boards"]):
                 raise core.ActionError("no_inputs", "Nahraj aspoň jeden vstupní soubor (Gerber / vrtání).", 400)
+            _info, problem = self._stock_public(meta)
+            if problem:
+                raise core.ActionError("stock_problem", problem, 409)
             meta.update(status="generating", selection=selection, result_selection=selection, error=None, result=None,
                         generate_started=time.time(), generate_input_rev=int(meta.get("input_rev") or 0))
             self._generating.add(job_id)
@@ -2815,15 +2953,27 @@ class JobStore:
                            "placement": dict(b["placement"])})
         error = None
         result = None
+        mode = meta.get("stock_mode") if meta.get("stock") else None
+        rec = self.stocks.raw(meta.get("stock_id")) if mode == "used" else None
+        extra = {}
+        obst = self._stock_obstacles(meta, rec) if mode == "used" else None
+        if obst and "obstacles" in _params_of(generate_job):
+            extra["obstacles"] = obst
         try:
             res = _call_generate_job(
                 d / "out", boards, stock=meta.get("stock"), double_sided=meta.get("double_sided", False),
                 flip_axis=meta.get("flip_axis", "x"), spacing=meta.get("spacing"),
                 output_name=core.sd_stem(meta["name"], fallback="deska"),
                 tools=sel.get("tools") or None, options=sel.get("options"),
-                drills_available=sel.get("drills_available"), library_path=str(self.library.path),
+                drills_available=sel.get("drills_available"), library_path=str(self.library.path), **extra,
             )
             result = self._result_summary(res, d / "out")
+            if mode in STOCK_MODES:
+                # what the job cuts away: applied to the stock evidence when the run ends (on_run_ended)
+                result["stock_plan"] = {
+                    "mode": mode, "stock_id": rec["id"] if rec else None, "stock_name": rec["name"] if rec else None,
+                    "stock": dict(meta["stock"], t=rec["t"]) if rec else dict(meta["stock"]),
+                    "areas": json.loads(json.dumps(getattr(res, "used_areas", None) or [], default=str))}
             if dropped_back:
                 result.setdefault("messages", []).append({
                     "level": "info", "code": "back_unused",
@@ -3000,6 +3150,7 @@ class JobStore:
             outs = _result_outputs(meta.get("result")) if meta["type"] == "pcb" else []
             name = core.sd_upload_name(_sd_base(meta, outs, output), taken=taken, fallback=job_id)
             rev = _program_rev(meta)
+            plan = (meta.get("result") or {}).get("stock_plan") if meta["type"] == "pcb" else None
             dest = staging / name
             fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # reserve on disk
             self._sd_names.add(name)
@@ -3017,7 +3168,10 @@ class JobStore:
         except BaseException:
             self._remove_staged(name)
             raise
-        return dest, name, {"size": size, "sha256": h.hexdigest(), "program_rev": rev}
+        info = {"size": size, "sha256": h.hexdigest(), "program_rev": rev}
+        if isinstance(plan, dict):
+            info["stock_plan"] = plan  # the upload entry keeps it: the run of this file updates the stock
+        return dest, name, info
 
     def record_upload(self, job_id: str, entry: dict) -> None:
         with self._lock:

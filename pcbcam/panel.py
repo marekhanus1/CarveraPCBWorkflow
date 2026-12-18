@@ -327,16 +327,32 @@ def _stock_wh(stock):
     return w, h
 
 
+def _obstacles(obstacles) -> list[tuple[tuple[float, float, float, float], dict]]:
+    """[(rect, area)] of the used areas of a stock (pcbcam.stock area dicts); invalid ones raise."""
+    from .stock import area_rect  # stock imports nothing from here; lazy keeps panel import-light
+
+    out = []
+    for a in obstacles or ():
+        out.append((area_rect(a), a))
+    return out
+
+
 def check_layout(boards, stock, *, spacing: float = DEFAULT_SPACING_MM, cutter_diameter: float | None = None,
-                 travel=CARVERA_AIR_TRAVEL_MM) -> list[dict]:
+                 travel=CARVERA_AIR_TRAVEL_MM, obstacles=None) -> list[dict]:
     """Check board placements (rectangles only, fast).
 
     boards: [{"id", "name", "size": {"w", "h"} (or "w"/"h"), "placement": {"x", "y", "rot"}}].
     Errors: overlapping boards, a board outside the stock, outside the Carvera Air work area,
-    invalid rotation / size. Warning: gap between boards smaller than `spacing` (or than
-    2 x outline cutter diameter + 0.2 mm when `cutter_diameter` is given - the two outline cuts
-    would merge)."""
+    invalid rotation / size, a board on a used area of the stock (`obstacles`: pcbcam.stock area
+    dicts {"x0", "y0", "x1", "y1", "kind", "label", "job_name"?} - holes left by earlier jobs).
+    Warning: gap between boards smaller than `spacing` (or than 2 x outline cutter diameter + 0.2 mm
+    when `cutter_diameter` is given - the two outline cuts would merge)."""
     msgs = Messages()
+    try:
+        obst = _obstacles(obstacles)
+    except (KeyError, TypeError, ValueError) as e:
+        msgs.error("stock_areas_invalid", f"Neplatná použitá oblast cuprextitu: {e}")
+        return msgs.to_list()
     try:
         swh = _stock_wh(stock)
     except (KeyError, TypeError, ValueError) as e:
@@ -361,6 +377,15 @@ def check_layout(boards, stock, *, spacing: float = DEFAULT_SPACING_MM, cutter_d
         if x1 > travel[0] + _EPS or y1 > travel[1] + _EPS:
             msgs.error("board_outside_machine",
                        f"Deska {_label(b)} přesahuje pracovní prostor Carvera Air ({_fmt(travel[0])} × {_fmt(travel[1])} mm).")
+        hits = [a for r, a in obst if min(x1, r[2]) - max(x0, r[0]) > 1e-3 and min(y1, r[3]) - max(y0, r[1]) > 1e-3]
+        if hits:
+            from .stock import obstacle_label
+
+            names = list(dict.fromkeys(obstacle_label(a) for a in hits))
+            more = f" a {len(names) - 2} další" if len(names) > 2 else ""
+            msgs.error("board_on_used_area",
+                       f"Deska {_label(b)} zasahuje do už vyfrézované části cuprextitu ({', '.join(names[:2])}{more}) – "
+                       f"posuň ji do volného místa (nebo „Rozmístit automaticky“), případně použij nový cuprextit.")
     if swh and (swh[0] > travel[0] + _EPS or swh[1] > travel[1] + _EPS):
         msgs.warning("stock_large", f"Polotovar {_fmt(swh[0])} × {_fmt(swh[1])} mm je větší než pracovní prostor "
                                     f"Carvera Air ({_fmt(travel[0])} × {_fmt(travel[1])} mm).")
@@ -384,7 +409,7 @@ def check_layout(boards, stock, *, spacing: float = DEFAULT_SPACING_MM, cutter_d
 
 
 def auto_arrange(sizes, stock, *, spacing: float = 3.0, allow_rotate: bool = True,
-                 margin: float = 0.0, travel=CARVERA_AIR_TRAVEL_MM) -> dict:
+                 margin: float = 0.0, travel=CARVERA_AIR_TRAVEL_MM, obstacles=None) -> dict:
     """Pack boards into the stock from the lower-left corner (MaxRects).
 
     sizes: [{"id", "w", "h"}]; returns {"placements": {id: {"x", "y", "rot"}}, "fits": bool,
@@ -392,7 +417,9 @@ def auto_arrange(sizes, stock, *, spacing: float = 3.0, allow_rotate: bool = Tru
     (each board in both orientations when allow_rotate); the first layout that fits with the
     smallest bounding box wins. When nothing fits, the layout placing the most boards is returned,
     with the boards that do not fit in a row right of the stock (outside it, so check_layout
-    flags them) and "fits": False. Without stock the Carvera Air work area is the limit."""
+    flags them) and "fits": False. Without stock the Carvera Air work area is the limit.
+    `obstacles` (used areas of the stock, see check_layout) are kept free: no board is placed on them
+    (the boards keep the spacing gap from them, as from each other)."""
     swh = _stock_wh(stock) or (float(travel[0]), float(travel[1]))
     W, H = swh
     sp = max(float(spacing or 0), 0.0)
@@ -413,11 +440,19 @@ def auto_arrange(sizes, stock, *, spacing: float = 3.0, allow_rotate: bool = Tru
         lambda it: (-(it[1] + it[2]), it[0]),
         lambda it: (-min(it[1], it[2]), -max(it[1], it[2]), it[0]),
     )
+    # used areas -> occupied rectangles of the bin (bin coords = stock - margin); every item is inflated
+    # by sp on its right / top side, the obstacle by sp on its own right / top side -> gap on all sides
+    blocked = []
+    for r, _a in _obstacles(obstacles):
+        x0, y0 = max(r[0] - m, 0.0), max(r[1] - m, 0.0)
+        x1, y1 = min(r[2] - m + sp, bw), min(r[3] - m + sp, bh)
+        if x1 - x0 > _EPS and y1 - y0 > _EPS:
+            blocked.append((x0, y0, x1 - x0, y1 - y0))
     best = None  # (key, placements, overflow)
     for order in orders:
         seq = sorted(items, key=order)
         for rule in _MR_RULES:
-            placed, overflow = _maxrects(seq, bw, bh, sp, allow_rotate, rule)
+            placed, overflow = _maxrects(seq, bw, bh, sp, allow_rotate, rule, blocked)
             if placed:
                 bx = max(p[0] + p[2] for p in placed.values())
                 by = max(p[1] + p[3] for p in placed.values())
@@ -452,10 +487,13 @@ def _mr_score(rule, fr, w, h):
 _MR_RULES = ("bl", "bssf", "baf", "blsf")
 
 
-def _maxrects(seq, bw, bh, sp, allow_rotate, rule):
-    """MaxRects packing of (id, w, h) items (each inflated by sp) into a bw x bh bin.
+def _maxrects(seq, bw, bh, sp, allow_rotate, rule, blocked=()):
+    """MaxRects packing of (id, w, h) items (each inflated by sp) into a bw x bh bin with the
+    rectangles `blocked` [(x, y, w, h)] already occupied.
     Returns ({id: (x, y, w, h, rot)}, [items that did not fit])."""
     free = [(0.0, 0.0, bw, bh)]
+    for used in blocked:
+        free = _mr_prune([r for fr in free for r in _mr_split(fr, used)])
     placed, overflow = {}, []
     for bid, w, h in seq:
         opts = [(w, h, 0)]
@@ -478,15 +516,19 @@ def _maxrects(seq, bw, bh, sp, allow_rotate, rule):
         nf = []
         for fr in free:
             nf.extend(_mr_split(fr, used))
-        # prune contained rectangles
-        nf = [r for r in nf if r[2] > _EPS and r[3] > _EPS]
-        pruned = []
-        for i, r in enumerate(nf):
-            if any(j != i and _mr_contains(o, r) and (not _mr_contains(r, o) or j < i) for j, o in enumerate(nf)):
-                continue
-            pruned.append(r)
-        free = pruned
+        free = _mr_prune(nf)
     return placed, overflow
+
+
+def _mr_prune(nf):
+    """Drop empty free rectangles and those contained in another one."""
+    nf = [r for r in nf if r[2] > _EPS and r[3] > _EPS]
+    pruned = []
+    for i, r in enumerate(nf):
+        if any(j != i and _mr_contains(o, r) and (not _mr_contains(r, o) or j < i) for j, o in enumerate(nf)):
+            continue
+        pruned.append(r)
+    return pruned
 
 
 def _mr_contains(a, b):

@@ -225,8 +225,8 @@ v `DEFAULT_SETTINGS` a v `tool_library.json`.
 ## Testy
 
 ```sh
-.venv/bin/python -m pytest tests -q                           # pcbcam + GUI (310 testů)
-carvera_web/.venv/bin/python -m pytest carvera_web/tests -q   # webový hub (661 testů, bez GUI a stroje)
+.venv/bin/python -m pytest tests -q                           # pcbcam + GUI (322 testů)
+carvera_web/.venv/bin/python -m pytest carvera_web/tests -q   # webový hub (689 testů, bez GUI a stroje)
 ```
 
 `tests/data/` obsahuje malou ručně napsanou testovací desku. Integrační test spouští skutečný pcb2gcode

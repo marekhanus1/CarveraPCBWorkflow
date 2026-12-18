@@ -13,7 +13,7 @@
 // ER-05: whenever the save state changes the root element fires a bubbling "cw-layout-state" event
 // (detail {dirty, error}) and opts.onState(detail) is called, so the step header can say "! neuloženo".
 
-const LE_PRESETS = [[100, 70], [100, 100], [150, 100], [160, 100], [200, 150]];
+const LE_PRESETS = [[100, 70], [100, 100], [100, 160], [150, 100], [160, 100], [200, 150]];
 const LE_STOCK_MIN = 1, LE_STOCK_MAX = 1000; // = server limit for stock w / h [mm]
 const LE_AREA = { w: 302, h: 212 };          // Carvera Air work area [mm]
 const LE_SNAP = 0.5;
@@ -21,9 +21,18 @@ const LE_SAVE_MS = 600;
 // JA-09: the one work-origin sentence of step 3 (lead) and step 6 (above the send buttons) – jobs-board.js
 // uses it too, so the two places never contradict. With a stock size the boards are placed on the stock
 // and X0 Y0 of the G-code is its lower-left corner (the "0,0" mark of the canvas), else the board's.
-function cwOriginText(hasStock) {
+// reused = the job continues on a stock piece used by earlier jobs (it must not move between the jobs).
+function cwOriginText(hasStock, reused) {
+  if (reused) return "Cuprextit neodlepuj ani neposouvej; work origin nastav na levý dolní roh cuprextitu (stejně jako minule).";
   return hasStock ? "Work origin = levý dolní roh cuprextitu (značka 0,0 v náhledu) – nastav ho v Controlleru."
     : "Work origin = levý dolní roh desky – nastav ho v Controlleru.";
+}
+// reused stock: the areas earlier jobs cut away (job.stock_info.areas of other jobs) – drawn hatched, kept free
+function cwUsedAreas(job) {
+  const info = job && job.stock_mode === "used" && job.stock_info;
+  if (!info || !Array.isArray(info.areas)) return [];
+  return info.areas.filter((a) => a && !a.own && [a.x0, a.y0, a.x1, a.y1].every((v) => Number.isFinite(+v)))
+    .map((a) => ({ x0: +a.x0, y0: +a.y0, x1: +a.x1, y1: +a.y1, kind: a.kind, label: a.label || "", job: a.job_name || "", status: a.status }));
 }
 
 function cwLayoutEditor(opts) {
@@ -46,7 +55,7 @@ function cwLayoutEditor(opts) {
   const snap = (v, step) => Math.round(v / step) * step;
 
   const S = {
-    job: null, boards: [], stock: null, spacing: 2, place: {}, selected: null,
+    job: null, boards: [], stock: null, spacing: 2, place: {}, selected: null, areas: [], fixed: false,
     snapBoards: false, custom: false, rev: 0, savedRev: 0, saveTimer: null, saving: false, dragging: null, k: 1, msgs: [], busy: false,
     error: "",      // last failed save (server / network message), "" after a successful save
     inputError: "", // stock size typed but invalid -> not applied, not saved
@@ -79,7 +88,9 @@ function cwLayoutEditor(opts) {
   const spLab = mk("label", "f le-num"); spLab.append("Mezera [mm]");
   const spIn = numInput(); spLab.append(spIn);
   spIn.title = "0 až 50 mm";
-  tools.append(presetLab, wLab, hLab, spLab);
+  // reused stock: the size is the stock's, not editable here (step 3 chooser "Změnit" picks another one)
+  const fixedLab = mk("div", "f le-fixed hidden");
+  tools.append(presetLab, wLab, hLab, fixedLab, spLab);
   // V6-03: what is wrong with a typed number (the text stays in the field until fixed; leaving the field
   // with a wrong value puts the last good value back and says so here)
   const spErr = mk("div", "hint bad le-inerr hidden"); spErr.setAttribute("aria-live", "polite");
@@ -128,6 +139,9 @@ function cwLayoutEditor(opts) {
   const guideV = mk("div", "le-guide le-guide-v"); guideV.style.cssText = guideStyle + "width:1px;";
   const guideH = mk("div", "le-guide le-guide-h"); guideH.style.cssText = guideStyle + "height:1px;";
   stage.append(guideV, guideH);
+  const usedLayer = mk("div", "le-usedlayer");
+  usedLayer.setAttribute("aria-hidden", "true");
+  stage.append(usedLayer);
   stageBox.append(stage, empty);
   const side = mk("div", "le-side");
   const list = mk("ul", "le-list");
@@ -167,6 +181,11 @@ function cwLayoutEditor(opts) {
     const s = rotSize(b, p.rot || 0);
     return { x: p.x, y: p.y, w: s.w, h: s.h };
   }
+  // a board rectangle overlaps a used area of the stock (touching is fine – the area has its own margin)
+  function hitArea(r, a) {
+    const e = 1e-3;
+    return Math.min(r.x + r.w, a.x1) - Math.max(r.x, a.x0) > e && Math.min(r.y + r.h, a.y1) - Math.max(r.y, a.y0) > e;
+  }
   // live hint: outside the stock / overlap incl. spacing
   function problems() {
     const out = {};
@@ -175,6 +194,7 @@ function cwLayoutEditor(opts) {
     for (const [b, r] of rs) {
       const p = [];
       if (S.stock && (r.x < -eps || r.y < -eps || r.x + r.w > S.stock.w + eps || r.y + r.h > S.stock.h + eps)) p.push("mimo cuprextit");
+      if (S.areas.some((a) => hitArea(r, a))) p.push("na vyfrézované ploše");
       out[b.id] = p;
     }
     const sp = Math.max(0, S.spacing || 0);
@@ -219,10 +239,16 @@ function cwLayoutEditor(opts) {
         if (ox > eps && oy > eps) out.push({ code: "overlap", text: `Desky ${a.name} a ${b.name} se překrývají o ${fmt(ox)} × ${fmt(oy, "mm")}.` });
       }
     }
+    for (const [b, r] of rs) {
+      const hit = S.areas.filter((a) => hitArea(r, a));
+      if (!hit.length) continue;
+      const jobs = [...new Set(hit.map((a) => a.job).filter(Boolean))];
+      out.push({ code: "used", text: `Deska ${b.name} zasahuje do vyfrézované části cuprextitu${jobs.length ? ` (job ${jobs.map((x) => `„${x}“`).join(", ")})` : ""} – posuň ji do volného místa.` });
+    }
     return out;
   }
   // server codes that issues() says in words (the server message stays the source of truth for the rest)
-  const LE_SUM_CODES = new Set(["board_outside_stock", "board_negative", "boards_overlap"]);
+  const LE_SUM_CODES = new Set(["board_outside_stock", "board_negative", "boards_overlap", "board_on_used_area"]);
   const LE_SUM_MAX = 4;
   let sumSig = "";
   function renderSum() {
@@ -279,6 +305,7 @@ function cwLayoutEditor(opts) {
     // 10 mm grid
     stage.style.backgroundSize = `${10 * k}px ${10 * k}px`;
     stage.style.backgroundPosition = `0 ${S.stock.h * k}px`;
+    renderAreas(k);
     const probs = problems();
     for (const b of S.boards) {
       const e = boardEls.get(b.id);
@@ -310,6 +337,21 @@ function cwLayoutEditor(opts) {
       e.box.title = `${b.name}: X ${fmt(p.x, "mm")}, Y ${fmt(p.y, "mm")}, ${p.rot || 0}°` + (bad ? ` – ${probs[b.id].join(", ")}` : "");
     }
     renderSum();
+  }
+  let areaSig = "";
+  function renderAreas(k) {
+    const sig = JSON.stringify([S.areas, S.stock, k]);
+    if (sig === areaSig) return;
+    areaSig = sig;
+    usedLayer.replaceChildren(...S.areas.map((a) => {
+      const d = mk("div", "le-used" + (a.status === "maybe" ? " maybe" : "") + (a.kind === "pins" ? " pin" : ""));
+      d.style.left = a.x0 * k + "px";
+      d.style.top = (S.stock.h - a.y1) * k + "px";
+      d.style.width = (a.x1 - a.x0) * k + "px";
+      d.style.height = (a.y1 - a.y0) * k + "px";
+      d.title = (a.status === "maybe" ? "Možná vyfrézováno: " : "Vyfrézováno: ") + (a.kind === "pins" ? "zarovnávací kolík" : `deska ${a.label}`) + (a.job ? ` (job „${a.job}“)` : "");
+      return d;
+    }));
   }
   function buildBoards() {
     // drop elements of removed boards
@@ -430,7 +472,13 @@ function cwLayoutEditor(opts) {
     const isPreset = st && LE_PRESETS.some(([w, h]) => `${w}x${h}` === key);
     if (st && !isPreset) S.custom = true;
     preset.value = S.custom ? "custom" : (st ? key : "");
-    const custom = S.custom;
+    const custom = S.custom && !S.fixed;
+    presetLab.classList.toggle("hidden", S.fixed);
+    fixedLab.classList.toggle("hidden", !S.fixed);
+    if (S.fixed && st) {
+      const name = (S.job && S.job.stock_info && S.job.stock_info.name) || "Cuprextit";
+      fixedLab.replaceChildren(mk("span", "le-fixed-k", "Rozměr cuprextitu"), mk("span", "le-fixed-v", `${name} · ${fmt(st.w)} × ${fmt(st.h, "mm")}`));
+    }
     wLab.classList.toggle("hidden", !custom); hLab.classList.toggle("hidden", !custom);
     // an invalid size stays in the fields (with the error) until fixed – not overwritten by the saved one
     if (document.activeElement !== wIn && !S.inputError) wIn.value = st ? inVal(st.w) : "";
@@ -461,6 +509,9 @@ function cwLayoutEditor(opts) {
     if (S.stock) {
       addX(0, me.w); addX(S.stock.w, me.w); addY(0, me.h); addY(S.stock.h, me.h);
       xs.push([S.stock.w / 2 - me.w / 2, S.stock.w / 2]); ys.push([S.stock.h / 2 - me.h / 2, S.stock.h / 2]);
+    }
+    for (const a of S.areas) { // next to a used area of the stock (its edge already has a margin)
+      addX(a.x0, me.w); addX(a.x1, me.w); addY(a.y0, me.h); addY(a.y1, me.h);
     }
     for (const o of S.boards) {
       if (o.id === id || !S.place[o.id]) continue;
@@ -707,7 +758,9 @@ function cwLayoutEditor(opts) {
       const { job, msgs } = unpack(r);
       const fits = r && (r.fits !== undefined ? r.fits : (job && job.fits));
       S.msgs = msgs.slice();
-      if (fits === false) S.msgs.unshift({ level: "error", message: `Desky se na cuprextit ${fmt(S.stock.w)} × ${fmt(S.stock.h, "mm")} nevejdou – zvětši rozměr nebo uber kusy. Rozmístění zůstalo beze změny.` });
+      if (fits === false) S.msgs.unshift({ level: "error", message: S.areas.length
+        ? "Desky se na volnou část cuprextitu nevejdou – uber kusy, nebo zvol nový cuprextit. Rozmístění zůstalo beze změny."
+        : `Desky se na cuprextit ${fmt(S.stock.w)} × ${fmt(S.stock.h, "mm")} nevejdou – zvětši rozměr nebo uber kusy. Rozmístění zůstalo beze změny.` });
       else if (fits === true && !msgs.length) S.msgs.unshift({ level: "info", code: "le_fits", message: "Všechny desky se vejdou." });
       S.rev++; S.savedRev = S.rev; S.error = "";
       if (job && job.id) { sync(job, true); opts.onJob && opts.onJob(job); }
@@ -742,6 +795,8 @@ function cwLayoutEditor(opts) {
   function sync(job, force) {
     S.job = job;
     S.boards = Array.isArray(job.boards) ? job.boards : [];
+    S.areas = cwUsedAreas(job);
+    S.fixed = job.stock_mode === "used" && !!(job.stock && job.stock.w > 0);
     const local = S.rev !== S.savedRev || S.dragging || S.saving;
     if (force || !local) {
       const st = job.stock;

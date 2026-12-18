@@ -1168,6 +1168,7 @@ function renderAlarmCard(s) {
 }
 // ST-08: outside Stav the header chip carries the progress of a running job ("Běží 42 % · ≈ 18:31",
 // on a phone "42 %"); a click (Enter) opens Stav. Information only.
+// Variant A pictogram (status-icons.js): on Stav "Běží 42 %", elsewhere with the end time too.
 function updateStateChip() {
   const c = $("state");
   if (!c) return;
@@ -1175,7 +1176,6 @@ function updateStateChip() {
     c.dataset.init = "1";
     c.setAttribute("role", "link");
     c.tabIndex = 0;
-    c.style.cursor = "pointer";
     const go = () => { if (location.hash !== "#status") showView("status", { push: true }); };
     c.addEventListener("click", go);
     c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
@@ -1185,14 +1185,17 @@ function updateStateChip() {
   const ms = machineState(s);
   const p = s.progress || {};
   const pct = Math.round(Math.max(0, Math.min(100, p.percent || 0)));
-  const phone = !!(window.matchMedia && window.matchMedia("(max-width: 720px)").matches);
-  let text = ms.label;
-  if (!offline && s.connected && s.playing && ms.key === "run" && !onStatus) {
-    const eta = p.remaining ? ` · ≈ ${fmtEta(p.remaining)}` : "";
-    text = phone ? `${pct} %` : `Běží ${pct} %${eta}`;
-  }
-  if (c.textContent !== text) c.textContent = text;
-  c.setAttribute("aria-label", `${text} – otevřít Stav`);
+  const eta = !offline && s.connected && s.playing && ms.key === "run" && !onStatus && p.remaining ? fmtEta(p.remaining) : "";
+  if (window.cwStatusIcons) cwStatusIcons.apply(c, "car", cwStatusIcons.carView(ms, s, { offline, eta }), " – otevřít Stav");
+  else c.textContent = pct ? `${ms.label} ${pct} %` : ms.label;
+}
+// web link indicator: connected / reconnecting (EventSource retrying) / offline (longer, or the token is gone)
+const WEB_LOST_AFTER_MS = 30000;
+function webLinkState() {
+  if (!offline) return "ok";
+  const rb = $("reload-banner");
+  if (rb && !rb.classList.contains("hidden")) return "lost";
+  return webOutSince !== null && Date.now() - webOutSince > WEB_LOST_AFTER_MS ? "lost" : "retry";
 }
 // ---- ST-11: the tile names the running job (SD file smaller, without /sd/gcodes/) and its tool order
 // "Nástroje: T1 ✓ → T2 → T3" from the job's outputs[].tool_order (when the hub knows the run's job)
@@ -1295,21 +1298,13 @@ function render(s) {
     }
   } else if (!offline && connected) alarmCtx = null;
 
-  // header + sidebar + tile chips: one state model everywhere
-  if (offline) {
-    $("conn").textContent = "Web nedostupný";
-    $("conn").className = "chip alarm";
-  } else {
-    $("conn").textContent = s.ready === false ? "Controller startuje…" : (connected ? "Připojeno" : "Odpojeno");
-    $("conn").className = "chip " + (connected ? "idle" : "off");
+  // header + sidebar + tile: one state model everywhere (variant A pictograms, status-icons.js)
+  if (window.cwStatusIcons) {
+    cwStatusIcons.apply($("conn"), "web", cwStatusIcons.webView(webLinkState()));
+    const tv = cwStatusIcons.carView(ms, s, { offline });
+    if (!offline && connected) tv.aria += ` (firmware: ${ms.raw})`;
+    cwStatusIcons.apply($("dev-pill"), "car", tv);
   }
-  $("conn").title = offline ? "Spojení s web serverem ztraceno – zobrazené hodnoty jsou poslední známé" : "Spojení Controlleru s Carverou";
-  for (const id of ["state", "dev-pill"]) {
-    $(id).textContent = ms.label;
-    $(id).className = "chip " + (offline ? "alarm" : ms.key);
-    $(id).title = offline ? "Stav stroje není známý" : `Stav firmware: ${ms.raw}`;
-  }
-  $("state").classList.toggle("hidden", !connected && !offline);
   updateStateChip();
   $("side-state").textContent = ms.label;
   setStClass($("nav-dot"), offline ? "alarm" : ms.key);
@@ -1608,7 +1603,11 @@ function setOffline(on) {
   offline = on;
   if (on && webOutSince === null) { webOutSince = Date.now(); webOutSinceSrv = Date.now() / 1000 - clockSkew; }
   $("offline-banner").classList.toggle("hidden", !on);
-  if (on) { logLine("Spojení s web serverem ztraceno – zkouším znovu…", true, "off"); stopBeeps(); }
+  if (on) {
+    logLine("Spojení s web serverem ztraceno – zkouším znovu…", true, "off"); stopBeeps();
+    // "Připojuji…" turns into "Web odpojen" after a while without the server
+    setTimeout(() => { if (offline) render(snap); }, WEB_LOST_AFTER_MS + 200);
+  }
   else { $("offline-text").textContent = OFFLINE_DEFAULT_TEXT; offlineProbeAt = 0; hideBanner("relay"); }
   // ER-05: a layout save that failed while the server was away is repeated once it is back
   if (!on && typeof JB !== "undefined" && JB.layout && typeof JB.layout.retry === "function") JB.layout.retry();
@@ -1619,11 +1618,12 @@ function setOffline(on) {
 const TITLES = { status: ["Stav", null], jobs: ["Joby", "PCB a G-code úlohy"], library: ["Nástroje", "knihovna a výchozí role"],
   chyby: ["Chyby a nápady", "hlášení a návrhy od všech uživatelů", "Chyby"],
   kalkulacka: ["Kalkulačka V-bitu", "šířka řezu podle hloubky a úhlu", "V-bit"],
-  historie: ["Historie a statistika", "joby, odeslání a čas na stroji", "Historie"] }; // [title, crumb, short title for phones]
+  historie: ["Historie a statistika", "joby, odeslání a čas na stroji", "Historie"],
+  napoveda: ["Nápověda", "export z KiCadu, příprava desky, počátek v Controlleru", "Nápověda"] }; // [title, crumb, short title for phones]
 
 // ---------------------------------------------------------------- hosted pages (window.CW_PAGES modules)
 // A module registers CW_PAGES[route] = {title, shortTitle, mount(rootEl, ctx), show(), hide()}.
-const PAGE_ROUTES = ["kalkulacka", "historie"];
+const PAGE_ROUTES = ["kalkulacka", "historie", "napoveda"];
 const pageState = {};          // route -> {mounted, visible, failed}
 const stateSubscribers = new Set();
 function pageCtx() {
@@ -1708,7 +1708,8 @@ function pageTitle() {
     if (it) return `${String(it.title || "").trim() || "(bez názvu)"} – ${TITLES.chyby[0]} – Carvera`;
   }
   const mod = PAGE_ROUTES.includes(name) ? pageModule(name) : null;
-  const t = (mod && mod.title) || (TITLES[name] || [])[0];
+  // a module with sub-pages (Nápověda: #napoveda/kicad …) names the open one: docTitle() -> "Gerbery z KiCadu – Nápověda"
+  const t = (mod && typeof mod.docTitle === "function" && mod.docTitle()) || (mod && mod.title) || (TITLES[name] || [])[0];
   return t ? `${t} – Carvera` : "Carvera Hub";
 }
 function updateTitle() {
