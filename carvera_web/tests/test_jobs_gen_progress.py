@@ -150,3 +150,33 @@ def test_job_api_drill_sizes_snapped(tmp_path):
             assert j["boards"][0]["drill_sizes"] == j["drill_sizes"]
 
     run(main())
+
+
+def test_added_board_with_a_taken_name_gets_a_number(tmp_path):
+    """V5-10: two boards "test" in one job -> the new one is "test 2" (then "test 3"); copies keep "(n)"."""
+    files = [(DATA / "test-F_Cu.gbr", "test-F_Cu.gbr"), (DATA / "test-Edge_Cuts.gbr", "test-Edge_Cuts.gbr"),
+             (DATA / "test-PTH.drl", "test-PTH.drl")]
+
+    async def main():
+        async with Env(tmp_path / "e") as env:
+            job = await env.post_files("/api/jobs", files)
+            jid = job["id"]
+            first = job["boards"][0]["name"]
+            job = await env.post_files("/api/jobs/%s/boards" % jid, files)
+            job = await env.post_files("/api/jobs/%s/boards" % jid, files)
+            assert [b["name"] for b in job["boards"]] == [first, first + " 2", first + " 3"]
+            # a rename by the user may repeat a name (only new boards are numbered)
+            job = await env.call("POST", "/api/jobs/%s/boards/b3/rename" % jid, {"name": first})
+            assert job["boards"][2]["name"] == first
+
+    run(main())
+
+
+def test_unique_board_name_helper():
+    from carvera_web.jobs import _unique_board_name
+
+    meta = {"boards": [{"name": "Test"}, {"name": "test 2"}, {"name": "x", "copy_of": "b1"}]}
+    assert _unique_board_name(meta, "test") == "test 3"
+    assert _unique_board_name(meta, "x") == "x"  # copies do not count
+    assert _unique_board_name(meta, "jiná") == "jiná"
+    assert len(_unique_board_name({"boards": [{"name": "a" * 80}]}, "a" * 80)) <= 80

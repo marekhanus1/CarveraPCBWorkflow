@@ -722,6 +722,20 @@ def _merge_stats(stats: list) -> dict | None:
 SAME_DIAMETER_MM = 0.01  # = pcbcam.job.DIAMETER_TOL_MM: inch files give 1.001 mm for a 1 mm hole
 
 
+def _unique_board_name(meta: dict, name: str) -> str:
+    """V5-10: a new board named like a design already in the job gets "test 2", "test 3" … (copies
+    are "test (2)"; a rename by the user may still repeat a name)."""
+    taken = {str(b.get("name") or "").casefold() for b in meta.get("boards") or [] if not b.get("copy_of")}
+    if name.casefold() not in taken:
+        return name
+    i = 2
+    while True:
+        cand = "%s %d" % (name[:76], i)
+        if cand.casefold() not in taken:
+            return cand
+        i += 1
+
+
 def _snap_drill_sizes(sizes, library_drills) -> list[dict] | None:
     """V5-09: hole sizes as the drill picker shows them – a size within SAME_DIAMETER_MM of a library drill
     (0.0394" = 1.001 mm) is that drill's size ("1", one row with the counts merged; pcbcam uses the same
@@ -1737,6 +1751,7 @@ class JobStore:
                     bname = core.sanitize_job_name(pb.get("name") or "")
                 except core.ActionError:
                     bname = "Deska %d" % (len(meta["boards"]) + 1)
+                bname = _unique_board_name(meta, bname)
                 b = {"id": bid, "name": bname, "rev": 1, "files": files, "size": pb.get("size"),
                      "placement": self._next_placement(meta, pb.get("size")), "drill_sizes": pb.get("drill_sizes"),
                      "problems": pb.get("problems") or [], "checks": pb.get("checks")}
