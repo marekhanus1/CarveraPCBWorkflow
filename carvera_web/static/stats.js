@@ -351,6 +351,20 @@
     },
     show() { visible = true; if (mounted) refreshAll(); },
     hide() { visible = false; clearTimeout(refreshTimer); },
+    // V4-04: "Historie běhů ›" on Stav – the stored period (cw.stats) must contain the run started at `startedAt`
+    // (ISO); otherwise switch to the shortest preset that does and drop the result filter
+    revealRun(startedAt) {
+      const d = new Date(startedAt || "");
+      if (Number.isNaN(d.getTime())) return;
+      const day = isoDate(d);
+      const inRange = () => { const r = range(); return !((r.from && day < r.from) || (r.to && day > r.to)); };
+      if (!inRange()) {
+        for (const p of ["7d", "30d", "year", "all"]) { st.period = p; if (inRange()) break; }
+      }
+      st.result = "";
+      save();
+      if (mounted) { syncControls(); shown = PAGE; if (visible) refreshAll(); }
+    },
     // SSE "history_run_ended" (app.js): the backend closed / updated a run record
     onEvent(ev) {
       if (!mounted || !visible || !ev || ev.type !== "history_run_ended") return;

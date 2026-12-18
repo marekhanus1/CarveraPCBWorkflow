@@ -2,11 +2,11 @@
    class names vb-*. */
 #view-kalkulacka .vb-page { display: flex; flex-direction: column; gap: 14px; max-width: 620px; margin: 0 auto; }
 #view-kalkulacka .vb-intro { margin: 0; font-size: var(--fs-base); line-height: 1.45; color: var(--muted); }
-#view-kalkulacka .vb-intro b { display: block; color: var(--fg); font-size: var(--fs-lg); font-weight: 600; margin-bottom: 2px; }
+#view-kalkulacka .vb-intro b { display: block; color: var(--fg); font-size: var(--fs-lg); font-weight: 500; margin-bottom: 2px; }
 #view-kalkulacka .vb-card { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
 #view-kalkulacka .vb-h { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--fs-lg); font-weight: 600; }
 #view-kalkulacka .vb-num { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: var(--radius-round);
-  background: var(--accent-50); color: var(--accent-fg); font-size: var(--fs-sm); font-weight: 600; flex: none; }
+  background: var(--accent-50); color: var(--accent-fg); font-size: var(--fs-sm); font-weight: 500; flex: none; }
 #view-kalkulacka .vb-note { margin: 0; }
 /* compact type (≤ 6 sizes, ≤ 30 % bold): form labels and the visually hidden headings */
 #view-kalkulacka label.f { font-weight: 500; }
@@ -20,7 +20,7 @@
 #view-kalkulacka .vb-unitbox { position: relative; display: inline-flex; align-items: center; }
 #view-kalkulacka .vb-u { position: absolute; right: 10px; color: var(--muted); font-size: var(--fs-md); pointer-events: none; }
 #view-kalkulacka input.vb-in-sm { width: 104px; padding-right: 40px; text-align: right; }
-#view-kalkulacka input.vb-in-big { width: 100%; min-height: 40px; font-size: var(--fs-h6); font-weight: 600; text-align: center; padding-right: 40px; padding-left: 40px; font-variant-numeric: tabular-nums; }
+#view-kalkulacka input.vb-in-big { width: 100%; min-height: 40px; font-size: var(--fs-h6); font-weight: 500; text-align: center; padding-right: 40px; padding-left: 40px; font-variant-numeric: tabular-nums; }
 #view-kalkulacka input.vb-in-big + .vb-u { font-size: var(--fs-lg); right: 14px; }
 #view-kalkulacka input.vb-in-bad { border-color: var(--st-alarm); box-shadow: var(--ring-bad); }
 
@@ -35,7 +35,7 @@
 /* 3) výsledek */
 #view-kalkulacka .vb-result { gap: 6px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent-50) 55%, var(--card)); }
 #view-kalkulacka .vb-res-k { font-size: var(--fs-md); font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
-#view-kalkulacka .vb-res-v { font-size: var(--fs-d4); line-height: 1.1; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; }
+#view-kalkulacka .vb-res-v { font-size: var(--fs-d4); line-height: 1.1; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
 #view-kalkulacka .vb-say { margin: 2px 0 0; font-size: var(--fs-base-up); line-height: 1.45; }
 #view-kalkulacka .vb-culine { margin: 4px 0 0; font-weight: 500; font-size: var(--fs-base); }
 #view-kalkulacka .vb-culine:empty { display: none; }
@@ -53,14 +53,14 @@
 #view-kalkulacka .vb-fix-now { grid-area: now; font-size: var(--fs-sm); color: var(--faint); }
 #view-kalkulacka .vb-fix-now:empty { display: none; }
 #view-kalkulacka .vb-fixlist li.vb-fix-ok .vb-fix-now { color: var(--st-idle-fg); font-weight: 500; }
-#view-kalkulacka .vb-fix-done { color: var(--st-idle-fg); font-weight: 600; }
+#view-kalkulacka .vb-fix-done { color: var(--st-idle-fg); font-weight: 500; }
 #view-kalkulacka .vb-fixbtn { align-self: flex-start; }
 #view-kalkulacka .vb-fixbtn.hidden { display: none; }
 
 /* 5) podrobnosti */
 #view-kalkulacka .vb-more { gap: 0; }
 #view-kalkulacka .vb-more[open] { gap: 12px; }
-#view-kalkulacka .vb-sum { cursor: pointer; font-weight: 600; font-size: var(--fs-base); }
+#view-kalkulacka .vb-sum { cursor: pointer; font-weight: 500; font-size: var(--fs-base); }
 #view-kalkulacka .vb-sum:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-xs); }
 #view-kalkulacka .vb-moregrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 #view-kalkulacka .vb-gapout { margin: 0; font-size: var(--fs-md-up); color: var(--muted); }
@@ -80,3 +80,6 @@
   #view-kalkulacka .vb-res-v { font-size: var(--fs-d3); }
   #view-kalkulacka .vb-moregrid { grid-template-columns: 1fr; }
 }
+/* compact type, round 4: bold only for the section headings and the result value (≤ 16 % bold) */
+#view-kalkulacka b, #view-kalkulacka strong { font-weight: 500; }
+#view-kalkulacka .vb-modes button.on, #view-kalkulacka .btn.primary { font-weight: 500; }

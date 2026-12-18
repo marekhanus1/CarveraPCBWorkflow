@@ -1053,6 +1053,11 @@ details.notes > .warnings .warn > svg { position: absolute; left: 12px; top: 5px
 /* LH-06: three row actions (✓ výchozí, upravit, smazat) stay next to the name in the card layout (LH-07) */
 @media (max-width: 960px) {
   #view-library table.tbl.lib-table td.nm { flex-basis: calc(100% - 190px); }
+  /* V4-05: card meta with labels and units – "· krok 150 mm · hloubka −1,7 mm" */
+  #view-library table.tbl.lib-table td.c-step { display: block; }
+  #view-library table.tbl.lib-table td.c-step:has(.muted-dash) { display: none; }
+  #view-library table.tbl.lib-table td.c-step::before { content: "· krok "; }
+  #view-library table.tbl.lib-table td.c-depth::before { content: "· hloubka "; }
 }
 @media (max-width: 960px) and (pointer: coarse) {
   #view-library table.tbl.lib-table td.nm { flex-basis: calc(100% - 220px); }

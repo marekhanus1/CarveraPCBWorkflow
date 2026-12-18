@@ -663,6 +663,7 @@ function handleEvent(ev, opts = {}) {
       if (!q) showBanner(`Soubor ${ev.remote || file} je v Carveře a vybraný v Controlleru — spusť úlohu tam.`, "done", "upload");
       if (sendPending) { sendPending = false; setMsg("send-msg", `✓ ${ev.remote || file} je v Carveře a vybraný v Controlleru – spusť úlohu tam.`, "ok"); }
       if (selectedJobId) loadJob(selectedJobId);
+      refreshJobList(); // V4-02: the "na SD HH:MM" chip in the job list
       break;
     case "upload_unknown":
       log(`Přenos ${file}: nepotvrzeno – ${ev.message || "zkontroluj Controller"}`, true, "tool");
@@ -962,7 +963,11 @@ function render(s) {
       rem.replaceChildren(el("span", { class: "lr-head lr-" + lr.view.st, text: lr.head }),
         ...(lr.sub ? [el("span", { class: "lr-sub", text: lr.sub })] : []),
         el("span", { class: "lr-links" },
-          el("a", { href: "#historie", text: "Historie běhů ›" }),
+          el("a", { href: "#historie", text: "Historie běhů ›", onclick: () => {
+            // V4-04: Historie opens with a period that contains this run
+            const hp = window.CW_PAGES && window.CW_PAGES.historie;
+            if (hp && typeof hp.revealRun === "function") hp.revealRun(lr.run.started_at || lr.run.ended_at);
+          } }),
           ...(lr.job ? [el("a", { href: "#jobs/" + encodeURIComponent(lr.job.id), text: `Job ${jobName} ›` })] : [])));
       rem.dataset.lr = key;
     }
@@ -2246,7 +2251,7 @@ function renderLibrary() {
         ...(rowFlash && rowFlash.id === t.id ? [el("div", { class: `msg rowmsg ${rowFlash.kind}`, role: "status", text: rowFlash.text })] : [])),
       el("td", { class: "c-type" }, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${cwNum.format(t.angle_deg, { max: 1 })}°` : ""}`)),
       cell(t.diameter_mm, "num c-meta c-dia", "mm"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm", "ot/min", 0), cell(t.feed_mm_min, "num hide-sm c-meta c-feed", "mm/min", 1),
-      cell(t.plunge_mm_min, "num hide-sm hide-md", "", 1), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm c-meta c-depth", "mm"),
+      cell(t.plunge_mm_min, "num hide-sm hide-md", "", 1), cell(t.stepdown_mm, "num hide-sm hide-md c-meta c-step", "mm"), cell(t.depth_mm, "num hide-sm c-meta c-depth", "mm"),
       el("td", { class: "c-act" }, el("div", { class: "rowact" },
         ...roleMenu(t, roles),
         el("button", { type: "button", class: "btn sm ghost icon-btn", title: "Upravit", "aria-label": `Upravit nástroj ${t.name}`, onclick: () => editTool(t) }, icon("edit")),
