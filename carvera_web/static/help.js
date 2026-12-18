@@ -8,7 +8,7 @@
 // The web never controls the machine – every machine step here says "v Controlleru".
 // Styles: help.css (CSP style-src 'self': no style attributes, dynamic values through CSSOM).
 (function () {
-  const LS_MODE = "cw.help.mode", LS_AXIS = "cw.help.axis", LS_CHECK = "cw.help.check";
+  const LS_MODE = "cw.help.mode", LS_AXIS = "cw.help.axis";
   const PHOTO_DIR = "/static/help/img/";
   const TOPICS = [
     { id: "", n: "", title: "Přehled", head: "Od návrhu k vyfrézované desce" },
@@ -334,8 +334,8 @@
       + `<rect class="s-line" x="96" y="8" width="48" height="44" rx="4"/><text class="s-ts" x="120" y="34" text-anchor="middle">vřeteno</text>`
       + `<rect class="s-line" x="108" y="52" width="24" height="58" rx="3"/><text class="s-ts" x="140" y="84">probe</text>`
       + `<path class="s-line" d="M112 110h16l-3 8h-10z"/>`
-      + `<path class="s-arrow" d="M60 128c14-2 34-8 50-14"/><path class="s-muted" d="M40 132c8-4 16-6 22-4M38 142c10-2 18-2 24 0"/>`
-      + `<path class="s-muted" d="M98 122l-6 6M102 128l-8 3M120 124v8"/><text class="s-tb" x="20" y="120">2× klepnout</text>`
+      + `<rect class="s-line" x="62" y="118" width="58" height="14" rx="7" transform="rotate(-24 120 125)"/>`
+      + `<path class="s-arrow" d="M108 110l-6 -6M116 107l-1 -8M100 117l-8 -2"/><text class="s-tb" x="18" y="92">2× klepnout</text><text class="s-ts" x="18" y="106">na spodek probe</text>`
       + `<rect class="s-stock" x="20" y="150" width="220" height="10" rx="1"/>`
       + `<path class="s-laser-glow" d="M133 92L168 152h-6z"/><circle class="s-laser-glow pulse" cx="165" cy="152" r="7"/><circle class="s-laser" cx="165" cy="152" r="2.6"/>`
       + "</svg>";
@@ -387,20 +387,6 @@
     oboustranna: "<p>Hub vytvoří dva programy: A (horní strana) a B (spodní strana po překlopení). Desku drží na místě dva zarovnávací kolíky ⌀3 mm, které program A sám vyfrézuje.</p>",
   };
 
-  const CHECK = [
-    { id: "cu", t: "Cuprextit", s: "FR4 1,6 mm; rozměr zadej do jobu, když deska nejde na roh", m: "" },
-    { id: "wood", t: "Dřevěná podložka (obětní deska)", s: "rovná MDF / překližka, větší než cuprextit, silnější než 3 mm", m: "" },
-    { id: "tape", t: "Oboustranná lepicí páska", s: "tenká, celoplošně lepicí – ne pěnová", m: "" },
-    { id: "ipa", t: "Izopropylalkohol a hadřík", s: "odmaštění mědi i podložky", m: "" },
-    { id: "vbit", t: "V-bit pro izolaci", s: "ten, který má job v roli Izolace", m: "" },
-    { id: "drills", t: "Vrtáky podle děr v desce", s: "krok 2 jobu ukáže potřebné průměry", m: "" },
-    { id: "endmill", t: "Stopková fréza", s: "obrys a frézované díry (podle jobu)", m: "" },
-    { id: "gcode", t: "Program nahraný na SD kartu stroje", s: "v jobu krok 6 – Odeslat", m: "" },
-    { id: "pins", t: "2 zarovnávací kolíky ⌀3 mm", s: "ocelové kolíky nebo hladké stopky vrtáků ⌀3 mm, do díry těsně", m: "double" },
-    { id: "wire", t: "Drátek a páječka na průchody", s: "odizolovaný drát ⌀0,5–0,8 mm nebo odstřižené nožičky součástek", m: "double" },
-    { id: "safety", t: "Odsávání připojené", s: "s relé na Ext Out ho v jobu zapne volba Auto Ext. Out (M331.3, firmware ≥ 2.2.0c)", m: "" },
-  ];
-
   const PAGES = {};
   PAGES[""] = () => {
     const flow = [
@@ -427,12 +413,6 @@
             <span class="hp-cap" aria-live="polite"></span></div>
         </div>
         <p class="hp-small">Mezi kroky s jiným nástrojem stroj zastaví ve stavu Tool a hub ukáže kartu „Je potřeba vyměnit tool…“. Výměnu potvrdíš v Controlleru.</p>
-      </section>
-      <section class="hp-box" data-sec="Co mít připravené">
-        <h3>Co mít připravené</h3>
-        <div class="hp-checkbar"><span class="hp-small hp-checkcount"></span><span class="hp-meter" aria-hidden="true"><span></span></span><button type="button" class="btn ghost sm" data-act="uncheck">Zrušit odškrtnutí</button></div>
-        <ul class="hp-check">${CHECK.map((c) => `<li class="${c.m ? "hp-only-" + c.m : ""}"><label><input type="checkbox" data-check="${c.id}"><span class="hp-ct"><span>${c.t}</span><small>${c.s}</small></span></label></li>`).join("")}</ul>
-        <p class="hp-small">Odškrtnutí si pamatuje tento prohlížeč.</p>
       </section>
       ${photo("prehled-hotova-deska", "Hotová vyfrézovaná deska vedle stejné desky v KiCadu (izolace, díry, obrys) – ukázka výsledku.", { cap: "Výsledek: izolační drážky V-bitem, vyvrtané díry, vyříznutý obrys." })}`;
   };
@@ -630,7 +610,6 @@
         b.textContent = open ? "Sbalit vše" : "Rozbalit vše";
       });
     }
-    wireChecklist(box);
     wireDialogs(box);
     for (const a of qa(box, "[data-anim]")) {
       const kind = a.getAttribute("data-anim");
@@ -641,26 +620,6 @@
     }
     wireAxis(box);
     applyPhotos(box);
-  }
-
-  function wireChecklist(box) {
-    const inputs = qa(box, "input[data-check]");
-    if (!inputs.length) return;
-    let st = {};
-    try { st = JSON.parse(load(LS_CHECK, "{}")) || {}; } catch (e) { st = {}; }
-    const count = () => {
-      const vis = inputs.filter((i) => { const li = i.closest("li"); return !li || !li.classList.contains("hp-only-" + (mode === "single" ? "double" : "single")); });
-      const done = vis.filter((i) => i.checked).length;
-      const c = q1(box, ".hp-checkcount"); if (c) c.textContent = `Připraveno ${done} z ${vis.length}`;
-      const bar = q1(box, ".hp-meter span"); if (bar && bar.style) bar.style.width = `${vis.length ? Math.round(done / vis.length * 100) : 0}%`;
-    };
-    for (const i of inputs) {
-      i.checked = !!st[i.getAttribute("data-check")];
-      i.addEventListener("change", () => { st[i.getAttribute("data-check")] = i.checked; save(LS_CHECK, JSON.stringify(st)); count(); });
-    }
-    const un = q1(box, '[data-act="uncheck"]');
-    if (un) un.addEventListener("click", () => { st = {}; save(LS_CHECK, "{}"); inputs.forEach((i) => { i.checked = false; }); count(); });
-    count();
   }
 
   // table row <-> highlighted option in the dialog drawing
