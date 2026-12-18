@@ -246,8 +246,10 @@
       tile("Nedokončeno", s ? intFmt(bad) : "–", s && runs ? (bad ? breakdown : "vše dokončeno") : null, bad ? "t-bad" : "",
         s && bad ? showUnfinished : null, "Zobrazit nedokončené běhy v seznamu"),
       tile("Strojový čas", s ? fmtDur(t.machine_time_s) : "–", s && timeSub ? timeSub : null));
-    refs.chart.replaceChildren(chart(s && Array.isArray(s.by_month) ? s.by_month : []));
-    refs.tools.replaceChildren(toolTable(s && Array.isArray(s.tools) ? s.tools : []));
+    // V8b-07: no data (invalid / incomplete period, error, loading) -> just "–", the reason is said once (banner)
+    const dash = () => el("p", { class: "hint", text: "–" });
+    refs.chart.replaceChildren(s ? chart(Array.isArray(s.by_month) ? s.by_month : []) : dash());
+    refs.tools.replaceChildren(s ? toolTable(Array.isArray(s.tools) ? s.tools : []) : dash());
   }
   function chart(months) {
     const data = months.filter((m) => m && m.month).slice(-12);
@@ -332,7 +334,8 @@
   async function loadHistory() {
     if (!ctx || typeof ctx.api !== "function") return;
     const seq = ++histSeq;
-    if (customIncomplete()) { refs.hist.replaceChildren(el("p", { class: "hint", text: customProblem() })); refs.pager.replaceChildren(); return; }
+    // V8b-07: the reason is in the banner and under the field – not a third time here
+    if (customIncomplete()) { refs.hist.replaceChildren(el("p", { class: "hint", text: "–" })); refs.pager.replaceChildren(); return; }
     let h;
     // always refetch from the newest run, so a refresh keeps the list consistent with what is shown;
     // the same period as the tiles / chart / wear (from/to = local start date, like /api/stats)

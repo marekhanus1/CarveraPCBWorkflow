@@ -133,7 +133,10 @@
     width: "Šířku zadej jako kladné číslo v mm, např. 0,15.",
     gap: "Mezeru zadej jako kladné číslo v mm, např. 0,2 – nebo pole nech prázdné.",
   };
+  // V8b-07: fields whose current text is invalid – the result must not show the last valid value as if current
+  const badKeys = new Set();
   function showErr(inp, key, bad) {
+    if (bad) badKeys.add(key); else badKeys.delete(key);
     inp.classList.toggle("vb-in-bad", bad);
     inp.dataset.errKeep = "1"; // the input handler here validates itself
     if (typeof window.cwFieldError === "function") window.cwFieldError(inp, bad ? FIELD_MSG[key] : null, inp.closest(".vb-stepper") || inp.closest(".vb-unitbox"));
@@ -145,7 +148,7 @@
       const v = parseNum(inp.value);
       const ok = Number.isFinite(v) && v >= 0 && (key !== "angle" || (v > 0 && v < 180)) && ((key !== "depth" && key !== "width") || v > 0);
       showErr(inp, key, !ok);
-      if (!ok) return;
+      if (!ok) { update(); return; }
       st[key] = v;
       if (key === "tip" && currentTool()) st.tips[st.tool] = v;
       save(); update();
@@ -236,7 +239,7 @@
       const empty = gapInp.value.trim() === "";
       const ok = empty || v > 0;
       showErr(gapInp, "gap", !ok);
-      if (!ok) return;
+      if (!ok) { update(); return; }
       st.gap = empty ? null : v; save(); update();
     });
     refs.gap = gapInp;
@@ -286,6 +289,17 @@
     const angle = st.angle, tip = st.tip, cuMm = st.copper / 1000;
     const t = currentTool();
     const toolTxt = `fréza ${fmt(angle, 0, 1)}° s hrotem ${fmt(tip, 1, 3)} mm`;
+    // V8b-07: an invalid field of the current input -> no result, no "Upravit … s těmito hodnotami"
+    const FIELD_NAME = { angle: "úhel", tip: "hrot", depth: "hloubku", width: "šířku" };
+    const badNow = ["angle", "tip", st.mode === "width" ? "width" : "depth"].filter((k) => badKeys.has(k));
+    if (badNow.length) {
+      const what = badNow.map((k) => FIELD_NAME[k]).join(" a ");
+      setResult("Výsledek", "–", `Oprav ${what} – výsledek se spočítá z platné hodnoty.`, null);
+      refs.fix.replaceChildren(el("p", { class: "hint", text: `Nejdřív oprav ${what}.` }));
+      refs.fixBtn.classList.add("hidden");
+      refs.draw.replaceChildren(); refs.gapOut.textContent = "";
+      return;
+    }
     if (!(angle > 0 && angle < 180) || !(tip >= 0)) {
       setResult("Výsledek", "–", "Zadej úhel frézy (1–179°) a hrot.", null);
       refs.fix.replaceChildren(el("p", { class: "hint", text: "Nejdřív vyplň frézu." }));
@@ -396,6 +410,7 @@
   function renderGap(angle, tip, depth, width, cuMm) {
     const out = refs.gapOut;
     out.className = "vb-gapout";
+    if (badKeys.has("gap")) { out.textContent = ""; return; } // V8b-07: the message is under the field
     if (!st.gap) { out.textContent = "Vyplň nejmenší mezeru z návrhu (DRC clearance) a uvidíš, jestli se tam drážka vejde."; return; }
     const gap = st.gap;
     if (width <= gap + 1e-9) {
