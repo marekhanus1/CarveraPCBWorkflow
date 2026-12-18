@@ -138,3 +138,18 @@
   .detail-head .dh-lbl { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .detail-head #job-id { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
+
+/* V3-01: souhrn hotového G-code nízký – na telefonu Odeslat a Stáhnout vedle sebe */
+.jb-gsum-last { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 720px) {
+  .jb-gsum-act.one { flex-wrap: nowrap; }
+  .jb-gsum-act.one .btn.primary { min-width: 0; }
+}
+
+/* V3-03 / V3-05: krátký stav kroku 1 a méně tučného písma v průvodci (barvy beze změny) */
+#src-status { font-weight: 500; }
+.ck-label { font-weight: 500; }
+.ck-miss .ck-note, .ck-fix .ck-note, .ck.err .ck-note, .ck-warn .ck-note { font-weight: 500; }
+.jb-out-body b, .jb-order b { font-weight: 500; }
+.jb-details > summary { font-weight: 500; }
+.src-opt b { font-weight: 500; }

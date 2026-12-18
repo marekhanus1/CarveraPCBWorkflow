@@ -247,11 +247,10 @@ function jbNoBoardText(job) {
   const kept = new Set((Array.isArray(job && job.unassigned) ? job.unassigned : []).map((u) => String(u.name || "")));
   const keptNow = ign.filter((x) => kept.has(String(x.name || "")));
   if (keptNow.length) return `Žádná nová deska – v nahraných souborech není přední měď, obrys ani vrtání. ${keptNow.length} ${jbPlural(keptNow.length, "soubor je", "soubory jsou", "souborů je")} v seznamu „Nepoužité soubory“ níže – když se rozpoznal špatně, přiřaď mu roli.`;
-  // N-04: the reason of each file (an empty Gerber is "prázdný soubor", not "není Gerber ani vrtání")
-  const short = (x) => `${String(x.name || "").split("/").pop()} – ${jbReasonHead(x.reason)}`;
+  // N-04: the reason of each file is in the "Nepoužito" list below (V3-03: said once, not here again);
+  // an empty Gerber is "prázdný soubor", not "není Gerber ani vrtání"
   const empty = ign.filter((x) => /^prázdný/.test(String(x.reason || "")));
-  const what = ign.length ? ` (${ign.slice(0, 3).map(short).join("; ")}${ign.length > 3 ? ` a ${ign.length - 3} další` : ""})` : "";
-  return `Žádná deska – v nahraných souborech není přední měď, obrys ani vrtání${what}.`
+  return `Žádná deska – v nahraných souborech není přední měď, obrys ani vrtání${ign.length ? " (důvod u každého souboru v seznamu „Nepoužito“ níže)" : ""}.`
     + (empty.length ? " Prázdný soubor: v KiCadu zkontroluj, že je vrstva při vykreslení zaškrtnutá, a exportuj znovu."
       : " V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.");
 }
@@ -284,11 +283,10 @@ async function jbAddFiles(files, skipped) {
     // "Přidána 1 deska – chybí přední měď": the board was added but cannot be machined yet
     const added = n && Array.isArray(job.boards) ? job.boards.filter((b) => job.added_boards.includes(b.id)) : [];
     const bad = added.map((b) => [b, jbBoardState(job, b)]).filter(([, st]) => st === "miss" || st === "fix");
-    const issue = bad.length ? jbBoardIssue(job, bad[0][0]) : "";
     const txt = n ? `Přidán${n === 1 ? "a 1 deska" : n < 5 ? `y ${n} desky` : `o ${n} desek`}` : "";
     JB.importStale = false;
     jbSrcStatus((!n ? "✗ " + jbNoBoardText(job)
-      : bad.length ? `! ${txt}${n > 1 ? ` – ${bad[0][0].name}:` : " –"} ${issue}` : `✓ ${txt}.`) + skipTxt, n && !bad.length ? "ok" : "err");
+      : bad.length ? `! ${txt} – ${n > 1 ? `deska ${bad[0][0].name} má` : "má"} chybu v podkladech, podrobnosti níže.` : `✓ ${txt}.`) + skipTxt, n && !bad.length ? "ok" : "err");
     jbSrcSkipped(skipped);
     JB.adding = false;
     if (job && job.id) jbApply(job); else loadJob(id);
@@ -781,6 +779,8 @@ function jbSteps(j) {
   // N-08: the last generation failed with a finding fixed in step 2 / 3 / 4 -> "! oprav" there
   const failAt = jbGenFailPlaces(j);
   const FAIL_SUM = { tools: "Generování selhalo – oprav nástroje", layout: "Generování selhalo – oprav rozmístění", opts: "Generování selhalo – oprav možnosti" };
+  // V3-04: also step 1 (KiCad export) when the failed generation points there ("Otevřít krok 1")
+  if (failAt.has("src") && st.src && st.src !== "miss" && st.src !== "fix") { st.src = "fix"; sum.src = "Generování selhalo – oprav podklady · " + sum.src; }
   for (const k of ["tools", "layout"]) if (failAt.has(k) && st[k] !== "lock" && st[k] !== "dirty") { st[k] = "fix"; sum[k] = FAIL_SUM[k] + " · " + sum[k]; }
   // 4 options
   if (!unlocked) { st.opts = "lock"; sum.opts = "Nejdřív nahraj podklady (krok 1)."; }
@@ -1059,12 +1059,16 @@ function jbRenderSummary(j, outdated) {
   });
   const dls = outs.map((o, i) => el("a", { class: "btn ghost sm", href: jbOutputDownload(j, i), download: "" }, icon("download"),
     outs.length > 1 ? `Stáhnout ${i + 1}.` : "Stáhnout"));
-  kids.push(el("div", { class: "jb-gsum-row" }, head, el("div", { class: "jb-gsum-act" }, ...btns, ...dls)));
+  kids.push(el("div", { class: "jb-gsum-row" }, head, el("div", { class: "jb-gsum-act" + (outs.length === 1 ? " one" : "") }, ...btns, ...dls)));
   kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
   if (last && !outdated) {
+    // V3-01: one short line "Odesláno 18:59 · Eva · nahráno ✓", the full record in the tooltip
     const UPT = { uploading: "nahrává se…", done: "nahráno ✓ – spusť úlohu v Controlleru", unknown: "nepotvrzeno – zkontroluj v Controlleru" };
-    kids.push(el("div", { class: "hint jb-gsum-last" }, `Naposledy odesláno ${fmtDate(last.ts)}: `, el("span", { class: "mono", text: String(last.remote || "") }),
-      ` – ${UPT[last.status] || last.status}`));
+    const UPS = { uploading: "nahrává se…", done: "nahráno ✓", unknown: "nepotvrzeno" };
+    const who = j.uploaded_by && typeof personLabel === "function" ? personLabel(j.uploaded_by) : "";
+    const when = typeof fmtWhen === "function" ? fmtWhen(last.ts).replace(/^dnes /, "") : fmtDate(last.ts);
+    kids.push(el("div", { class: "hint jb-gsum-last", title: `Naposledy odesláno ${fmtDate(last.ts)}: ${last.remote || ""} – ${UPT[last.status] || last.status}${who ? ` (${who})` : ""}`,
+      text: ["Odesláno " + when, who, UPS[last.status] || String(last.status || "")].filter(Boolean).join(" · ") }));
   }
   if (outs.length > 1 && j.double_sided) kids.push(el("div", { class: "hint", text: "Pořadí stran a postup otočení desky najdeš v kroku 6." }));
   box.replaceChildren(...kids);
