@@ -247,3 +247,9 @@
 /* "1. blink" sat on the board artwork (a pad under "1." read as "1ublink"): own opaque background */
 .le-board .le-blabel { z-index: 1; left: 0; top: 0; padding: 0 4px; border-bottom-right-radius: 4px; text-shadow: none;
   background: color-mix(in srgb, var(--board-bg) 88%, transparent); max-width: calc(100% - 2px); }
+
+/* ---------- Joby: chybové řádky u polí a méně tučného písma (V6-03, V6-01, V3-05) ---------- */
+#job-detail .le-inerr, #job-detail .jb-gsum-stale { color: var(--st-alarm-fg); }
+#job-detail .le-inerr { margin-top: 4px; }
+/* V3-05: a red line is told by its colour (and its "!" / ✗); medium weight instead of bold */
+#double-hint.bad, .jb-cnt-msg.bad, #drill-none.bad { font-weight: 500; }
