@@ -1129,3 +1129,14 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 #view-historie button.hs-tile-btn { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 #view-historie button.hs-tile-btn:hover { background: var(--hover); }
 #view-historie button.hs-tile-btn .s { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
+
+/* LH-04: tool wear cell in Nástroje (stats.js wearCell) – the Historie bar colours, click -> Historie */
+.tw-wear { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; padding: 2px 0; font: inherit; font-size: var(--fs-sm-up); color: var(--fg); cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tw-wear:hover .tw-t { text-decoration: underline; text-underline-offset: 2px; }
+.tw-wear.w-none { color: var(--muted); }
+.tw-bar { display: inline-block; width: 48px; height: 6px; border-radius: var(--radius-xs); background: var(--line); overflow: hidden; flex: none; }
+.tw-bar span { display: block; height: 100%; background: var(--st-idle); }
+.tw-wear.w-warn .tw-bar span { background: var(--st-tool); }
+.tw-wear.w-bad .tw-bar span { background: var(--st-alarm); }
+.tw-wear.w-warn .tw-t { color: var(--st-tool-fg); font-weight: 600; }
+.tw-wear.w-bad .tw-t { color: var(--st-alarm-fg); font-weight: 600; }

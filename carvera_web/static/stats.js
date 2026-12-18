@@ -196,6 +196,8 @@
       return;
     }
     if (seq !== statsSeq) return;
+    await loadLibIds();
+    if (seq !== statsSeq) return;
     setBanner("");
     renderStats(s && typeof s === "object" ? s : null);
   }
@@ -305,7 +307,7 @@
         const pct = typeof t.wear_pct === "number" && Number.isFinite(t.wear_pct) ? t.wear_pct : null;
         const cls = pct === null ? "" : pct >= 100 ? "w-bad" : pct >= 80 ? "w-warn" : "w-ok";
         const wear = pct === null
-          ? el("span", { class: "hint", text: "limit nenastaven" })
+          ? el("span", { class: "hint" }, "limit nenastaven", limitLink(t))
           : el("div", { class: "hs-wear " + cls },
             el("div", { class: "hs-prog", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(Math.min(pct, 100))),
               "aria-label": `Opotřebení ${Math.round(pct)} %` }, barSpan(Math.min(pct, 100))),
@@ -328,6 +330,68 @@
           el("td", { class: "num hs-nw", text: len + lim }),
           el("td", {}, wear));
       })));
+  }
+
+  // ---------------------------------------------------------------- LH-04: wear where the tools are
+  // tool number -> library id (for "Nastavit limit"); refreshed with every stats load
+  let libIds = {};
+  async function loadLibIds() {
+    try {
+      const lib = await apiGet("/api/library");
+      const map = {};
+      for (const t of (lib && Array.isArray(lib.tools) ? lib.tools : [])) if (Number.isInteger(t.number) && t.id) map[t.number] = String(t.id);
+      libIds = map;
+    } catch (e) { /* the link then just opens Nástroje */ }
+  }
+  // GET through the page ctx when mounted, else plain same-origin fetch (Nástroje may ask before Historie was opened)
+  async function apiGet(url) {
+    if (ctx && typeof ctx.api === "function") return ctx.api(url);
+    const r = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
+    return r.json();
+  }
+  // LH-04 (b): "limit nenastaven" -> open the tool's edit form at the limit field (nothing saved here)
+  function openLimit(number) {
+    const id = libIds[number];
+    if (id && ctx && typeof ctx.editToolField === "function") { ctx.editToolField(id, "wear_limit_m"); return; }
+    if (ctx && typeof ctx.navigate === "function") ctx.navigate("#library"); else location.hash = "#library";
+  }
+  function limitLink(t) {
+    if (!Number.isInteger(t.number)) return null;
+    return el("span", {}, " · ", el("button", { type: "button", class: "linkbtn", onclick: () => openLimit(t.number),
+      "aria-label": `Nastavit limit opotřebení T${t.number}` }, "Nastavit limit"));
+  }
+  const wearLen = (t) => (t.wear_unit === "holes" ? holesFmt(t.holes)
+    : `${n(t.cut_length_m).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} m`);
+  const wearCls = (pct) => (pct >= 100 ? "w-bad" : pct >= 80 ? "w-warn" : "w-ok");
+  // all-time wear per tool number for Nástroje (GET /api/stats without a period), cached a few seconds
+  let wearCache = null, wearAt = 0;
+  async function toolWear(force) {
+    if (!force && wearCache && Date.now() - wearAt < 15000) return wearCache;
+    const s = await apiGet("/api/stats");
+    const map = {};
+    for (const t of (s && Array.isArray(s.tools) ? s.tools : [])) if (Number.isInteger(t.number)) map[t.number] = t;
+    wearCache = map; wearAt = Date.now();
+    return map;
+  }
+  // Historie with "Vše" and the wear card in view
+  function revealWear() {
+    st.period = "all"; st.result = ""; save();
+    if (mounted) { syncControls(); shown = PAGE; }
+    const go = () => { if (refs.grid && refs.grid.scrollIntoView) refs.grid.scrollIntoView({ behavior: "smooth", block: "start" }); };
+    if (ctx && typeof ctx.navigate === "function") ctx.navigate("#historie"); else location.hash = "#historie";
+    if (mounted && visible) refreshAll();
+    setTimeout(go, 400);
+  }
+  // one table cell for Nástroje: "12,3 m · 62 %" with a mini bar (same colours as Historie), click -> Historie
+  function wearCell(t) {
+    if (!t) return el("span", { class: "muted-dash", text: "–", title: "Zatím žádný běh s tímto nástrojem v Historii" });
+    const pct = typeof t.wear_pct === "number" && Number.isFinite(t.wear_pct) ? t.wear_pct : null;
+    const text = pct === null ? wearLen(t) : `${wearLen(t)} · ${Math.round(pct)} %`;
+    const label = `Opotřebení T${t.number}: ${text}${pct === null ? ", limit nenastaven" : ""} – otevřít Historii`;
+    return el("button", { type: "button", class: "tw-wear" + (pct === null ? " w-none" : " " + wearCls(pct)), title: label, "aria-label": label, onclick: revealWear },
+      pct === null ? null : el("span", { class: "tw-bar", "aria-hidden": "true" }, barSpan(Math.min(pct, 100))),
+      el("span", { class: "tw-t", text }));
   }
 
   // ---------------------------------------------------------------- history
@@ -440,8 +504,12 @@
       save();
       if (mounted) { syncControls(); shown = PAGE; if (visible) refreshAll(); }
     },
+    // LH-04 (a) for Nástroje (app.js): toolWear() -> Promise<{number: stats tool}> (all time),
+    // wearCell(tool | undefined) -> cell content (mini bar, click -> Historie "Vše" at the wear card)
+    toolWear, wearCell,
     // SSE "history_run_ended" (app.js): the backend closed / updated a run record
     onEvent(ev) {
+      if (ev && ev.type === "history_run_ended") wearCache = null;
       if (!mounted || !visible || !ev || ev.type !== "history_run_ended") return;
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(refreshAll, 300);
