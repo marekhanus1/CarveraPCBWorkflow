@@ -338,7 +338,7 @@ def test_path_policy():
     assert uplink.normalize_phase("bogus") == "read"
     assert uplink.never_abort("POST", "/api/jobs/abc/send") and not uplink.never_abort("GET", "/api/jobs/abc/send")
     assert not uplink.never_abort("POST", "/api/jobs/abc/generate")
-    assert uplink.loopback_host("0.0.0.0") == "127.0.0.1" and uplink.loopback_host("::") == "127.0.0.1"
+    assert uplink.loopback_host("0.0.0.0") == "127.0.0.1" and uplink.loopback_host("::") == "[::1]"
     assert uplink.loopback_host("::1") == "[::1]" and uplink.loopback_host("192.168.1.5") == "192.168.1.5"
 
 

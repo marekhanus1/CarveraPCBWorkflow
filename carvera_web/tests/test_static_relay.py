@@ -131,3 +131,16 @@ def test_chunked_upload_helper(tmp_path):
     script.write_text(NODE_TEST)
     r = subprocess.run([NODE, str(script), str(STATIC / "upload.js")], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "OK" in r.stdout, (r.stdout + r.stderr)[-3000:]
+
+
+def test_uplink_offline_note_local_page_only():
+    """Local page: a quiet note when the uplink is enabled but not connected; never on relayed pages."""
+    html, js, css = _read("index.html"), _read("app.js"), _read("style.css")
+    m = re.search(r'<p id="uplink-note" class="([^"]+)"[^>]*>(.*?)</p>', html)
+    assert m and "hidden" in m.group(1).split() and "uplink-note" in m.group(1).split()
+    assert "Vzdálený přístup (relay) je offline – hub běží lokálně" in m.group(2)
+    assert ".uplink-note {" in css
+    assert ("infoKnown && !relayMode && !!uplinkState && uplinkState.enabled === true "
+            "&& uplinkState.connected === false") in js
+    assert "setUplinkNote(info.uplink);" in js and "else refreshUplink();" in js
+    assert "if (uplinkState) refreshUplink();" in js  # periodic re-check (30 s timer)

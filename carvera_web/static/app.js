@@ -1598,6 +1598,22 @@ async function probeOffline() {
   } catch (e) { /* the web server (or the relay) itself is not reachable */ }
   if (offline) $("offline-text").textContent = OFFLINE_TEXT[code] || OFFLINE_DEFAULT_TEXT;
 }
+// Local page only (/api/info.relay false): the relay uplink is enabled but not connected -> a quiet note
+// under the header (the hub works locally as always). Hidden without an uplink, once it connects and on
+// relayed pages. Refreshed from /api/info, on every stream (re)connect and every 30 s (/api/health, cheap).
+let uplinkState = null;
+function setUplinkNote(st) {
+  uplinkState = st && typeof st === "object" ? st : null;
+  const show = infoKnown && !relayMode && !!uplinkState && uplinkState.enabled === true && uplinkState.connected === false;
+  $("uplink-note").classList.toggle("hidden", !show);
+}
+async function refreshUplink() {
+  if (!infoKnown || relayMode) return;
+  try {
+    const r = await fetch("/api/health", { cache: "no-store", headers: { Accept: "application/json" } });
+    if (r.ok) { const j = await r.json(); setUplinkNote(j && j.uplink); }
+  } catch (e) { /* web server away: the offline banner says so */ }
+}
 function setOffline(on) {
   if (offline === on) return;
   offline = on;
@@ -4057,6 +4073,7 @@ async function loadInfo() {
     const was = currentUser;
     setRelayUser(info.user);
     infoKnown = true; infoReadyResolve();
+    setUplinkNote(info.uplink);
     if (relayUser && $("user-dialog").open && !$("user-name").readOnly) closeUserDialog(false); // asked before /api/info came
     updateUserChip();
     if (currentUser !== was && (!was || !currentUser || was.name !== currentUser.name)) onUserChanged();
@@ -4088,6 +4105,7 @@ function connect() {
     const initial = !everOnline;
     everOnline = true;
     if (!infoKnown) loadInfo(); // /api/info failed while the notebook / web server was away
+    else refreshUplink(); // the hub may have restarted with / without the uplink
     logLine(initial ? "Spojení s web serverem OK" : "Spojení s web serverem obnoveno", false, "info");
     const out = webOutSince !== null ? { since: webOutSince, sinceSrv: webOutSinceSrv } : null;
     webOutSince = webOutSinceSrv = null;
@@ -4154,6 +4172,7 @@ infoReady.then(() => {
 });
 setInterval(() => {
   if (document.hidden || offline) return;
+  if (uplinkState) refreshUplink();
   if (!$("view-chyby").classList.contains("hidden")) { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId, { quiet: true }); }
   else if (!$("view-status").classList.contains("hidden")) refreshFbMini();
 }, 30000);

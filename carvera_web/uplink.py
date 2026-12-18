@@ -156,10 +156,14 @@ class UplinkConfig:
 
 
 def loopback_host(bind_host: str) -> str:
-    """Address the agent calls the hub on: the bind host, 127.0.0.1 for wildcard / 'localhost'."""
+    """Address the agent calls the hub on: the bind host (e.g. a LAN IP – its Host is in the allowlist),
+    127.0.0.1 for the IPv4 wildcard / '' / 'localhost', [::1] for the IPv6 wildcard (asyncio binds '::'
+    IPv6-only, so 127.0.0.1 would not reach it)."""
     h = (bind_host or "").strip()
-    if h in ("", "0.0.0.0", "::", "[::]", "localhost"):
+    if h in ("", "0.0.0.0", "localhost"):
         return "127.0.0.1"
+    if h in ("::", "[::]"):
+        return "[::1]"
     h = h.strip("[]")
     return "[%s]" % h if ":" in h else h
 

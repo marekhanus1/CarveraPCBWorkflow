@@ -105,6 +105,8 @@
     </header>
 
     <div class="content">
+      <!-- local page only: the relay uplink is enabled but not connected (app.js setUplinkNote) -->
+      <p id="uplink-note" class="uplink-note hidden" role="status"><svg class="i sm" aria-hidden="true"><use href="#i-plug"/></svg><span>Vzdálený přístup (relay) je offline – hub běží lokálně</span></p>
       <div id="offline-banner" class="banner alarm sticky hidden" role="alert"><svg class="i sm" aria-hidden="true"><use href="#i-plug"/></svg><span class="banner-text" id="offline-text">Spojení s web serverem ztraceno – stav stroje není známý, zobrazené hodnoty jsou poslední známé. Zkouším se znovu připojit…</span></div>
       <div id="reload-banner" class="banner alarm hidden" role="alert"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="banner-text">Web server byl restartován a bezpečnostní token nejde obnovit – obnov stránku, jinak nepůjde nic uložit.</span><button type="button" id="reload-btn" class="btn sm">Obnovit stránku</button></div>
       <div id="banner" class="banner hidden" role="status" aria-live="polite"><svg class="i sm" aria-hidden="true"><use id="banner-ic" href="#i-info"/></svg><span id="banner-text"></span><button type="button" id="banner-close" class="btn ghost sm icon-btn" aria-label="Zavřít oznámení"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>

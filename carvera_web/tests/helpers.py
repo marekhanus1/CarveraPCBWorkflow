@@ -46,9 +46,11 @@ class StubAdapter:
 
 class Env:
     """App + client on 127.0.0.1:<free port>; library is a temp copy of the repo tool_library.json.
-    `relay_secret`: "auto" = a fresh secret (relay_headers() then act like the uplink agent), None = no relay."""
+    `relay_secret`: "auto" = a fresh secret (relay_headers() then act like the uplink agent), None = no relay.
+    `lan_host`: simulate a hub bound to that LAN address (allowlist as for `--host <lan_host>`); headers()
+    then send Host/Origin of the LAN address like a browser on another computer in the LAN."""
 
-    def __init__(self, tmp_path, fake=True, relay_secret="auto", uplink=None):
+    def __init__(self, tmp_path, fake=True, relay_secret="auto", uplink=None, lan_host=None):
         tmp_path.mkdir(parents=True, exist_ok=True)
         self.port = free_port()
         self.hub = core.Hub()
@@ -57,7 +59,13 @@ class Env:
         self.store = JobStore(str(tmp_path / "jobs"), LibraryService(str(lib)))
         self.adapter = FakeAdapter(self.hub, upload_delay=0.0) if fake else StubAdapter()
         self.relay_secret = security.new_relay_secret() if relay_secret == "auto" else relay_secret
-        self.sec = security.SecurityConfig.for_bind("127.0.0.1", self.port, relay_secret=self.relay_secret)
+        if lan_host:
+            self.sec = security.SecurityConfig(
+                security.build_allowed_hosts(lan_host, self.port, discover=lambda: {lan_host}),
+                relay_secret=self.relay_secret)
+        else:
+            self.sec = security.SecurityConfig.for_bind("127.0.0.1", self.port, relay_secret=self.relay_secret)
+        self.host_header = "%s:%d" % (lan_host, self.port) if lan_host else None
         self.bugreports = BugReportStore(str(tmp_path / "bugreports"), log_file_fn=lambda: None)
         self.feedback = FeedbackStore(str(tmp_path / "feedback"))
         self.app = create_app(self.hub, self.adapter, jobs=self.store, security_cfg=self.sec,
@@ -66,7 +74,7 @@ class Env:
             from carvera_web import server
 
             self.app[server.UPLINK_KEY] = uplink
-        self.origin = "http://127.0.0.1:%d" % self.port
+        self.origin = "http://%s" % (self.host_header or "127.0.0.1:%d" % self.port)
         self.client = None
 
     def set_idle_connected(self):
@@ -85,6 +93,8 @@ class Env:
 
     def headers(self, json_body=True, **extra):
         h = {"Origin": self.origin, "X-CSRF-Token": self.sec.csrf_token}
+        if self.host_header:
+            h["Host"] = self.host_header
         if json_body:
             h["Content-Type"] = "application/json"
         h.update(extra)

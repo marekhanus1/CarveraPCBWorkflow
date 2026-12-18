@@ -294,6 +294,15 @@ jako `relay <METODA> <cesta> rid=… user=<e-mail>`, odeslání na SD `relay SEN
 Jen omezit na čtení: `CARVERA_WEB_RELAY_PHASE=read` + restart. Bez restartu lze uplink odříznout jen na
 straně relay (správce relay změní token; agent pak jen zkouší znovu a lokální web běží dál). Rotace tokenu = nová hodnota na relay i v souboru + restart.
 
+**Lokální přístup jako záloha.** I se zapnutým uplinkem hub dál funguje na své adrese v LAN
+(`http://<IP notebooku>:8765` při `CARVERA_WEB_HOST=0.0.0.0` / IP notebooku, u stroje `http://localhost:8765`)
+úplně stejně jako bez relay: bez přihlášení, může ho použít kdokoli v lokální síti, jméno se zadává přes
+„Kdo jsi?“ (jen jméno, bez e-mailu). Pravidla relay (tajemství procesu, limit 95 MiB, identita z přihlášení,
+zákaz `/api/fake/*`) platí jen pro požadavky, které opravdu přišly přes uplink. Když relay nejede, použij
+lokální adresu; stránka otevřená lokálně pak pod hlavičkou ukazuje nenápadný řádek „Vzdálený přístup (relay)
+je offline – hub běží lokálně“ (kontroluje se při připojení a každých 30 s, po připojení relay zmizí). Kdo
+používá hub střídavě přes relay a lokálně, má v datech dvě identity (e-mail / jen jméno) – je to v pořádku.
+
 ## Oprava chyby s Claude Code
 
 1. V prohlížeči **Nahlásit problém** → popis → Uložit. Vznikne `carvera_web/bugreports/<název>/`.

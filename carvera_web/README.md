@@ -268,8 +268,11 @@ Web nemá přihlášení, ale nedovolí zneužití z cizích webů (CSRF, DNS re
 - `index.html` a API mají `Cache-Control: no-store`, statické soubory `no-cache` (po nasazení se vždy
   načte nový JS/CSS).
 
-**Požadavky přes relay** (uplink agent je přehrává na loopbacku s `Host`/`Origin` = vlastní adresa hubu a
-přeposílá `X-CSRF-Token` z prohlížeče, takže projdou stejnými kontrolami jako výše):
+**Požadavky přes relay** (uplink agent je přehrává na loopbacku s `Host`/`Origin` = vlastní adresa hubu –
+adresa z `--host`, pro `0.0.0.0` `127.0.0.1`, pro `::` `[::1]` – a přeposílá `X-CSRF-Token` z prohlížeče, takže
+projdou stejnými kontrolami jako výše). Lokální požadavky (bez `X-CW-Relay`) se se zapnutým uplinkem nemění:
+bez přihlášení, jméno z `X-CW-User`, lokální limity – hub v LAN je záloha, když relay nejede (stránka pak
+pod hlavičkou ukáže řádek „Vzdálený přístup (relay) je offline – hub běží lokálně“, podle `/api/health`):
 
 - Hlavička **`X-CW-Relay`** = náhodné tajemství procesu (`security.new_relay_secret()`, jen v paměti, vzniká
   jen se zapnutým uplinkem). Porovnání v konstantním čase; špatné, nebo žádné nastavené → 403 `bad_relay`.

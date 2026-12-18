@@ -204,6 +204,9 @@ p.hint { margin: 0; }
 /* ---------- attention cards (tool change / alarm / banner) ---------- */
 .banner { display: flex; align-items: center; gap: 10px; padding: 4px 6px 4px 12px; min-height: 36px; border-radius: var(--radius-sm); background: var(--info-bg); color: var(--info-fg); font-size: var(--fs-md); font-weight: 500; line-height: 1.35; margin-bottom: 12px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 .banner #banner-text, .banner .banner-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* local page: relay uplink enabled but offline – a quiet line under the header, not a banner */
+.uplink-note { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: var(--fs-sm); color: var(--muted); }
+.uplink-note .i { color: var(--faint); flex: none; }
 .banner.sticky { position: sticky; top: 72px; z-index: 9; box-shadow: var(--shadow); }
 .banner .btn { color: inherit; }
 .banner.alarm { background: var(--st-alarm-bg); color: var(--st-alarm-fg); }
