@@ -1509,8 +1509,29 @@ function jbLastSend(j, n) {
 }
 function jbSendBtn(n, cls, ...label) {
   const b = el("button", { type: "button", class: cls + " js-send-output", "data-n": String(n) }, ...label);
-  b.onclick = () => sendJob(n);
+  b.onclick = async () => {
+    // JA-12 (d): side B before side A – only a question (the web just uploads to the SD, the machine is not touched)
+    const j = currentJob;
+    if (n === 1 && j && j.double_sided && (jbOutputs(j) || []).length === 2 && !jbLastSend(j, 0)
+      && !(await jbConfirm("Nejdřív strana B?", "Strana A ještě není na SD – opravdu poslat nejdřív B? Spodní strana se frézuje až po horní a po překlopení desky.", "Poslat stranu B"))) return;
+    sendJob(n);
+  };
   return b;
+}
+// in-page confirmation (dialog #jb-confirm, the pattern of the name / user dialogs) -> Promise<bool>
+function jbConfirm(title, text, okLabel) {
+  const d = $("jb-confirm");
+  if (!d || typeof d.showModal !== "function") return Promise.resolve(window.confirm(text));
+  if (d.open) d.close("cancel");
+  $("jb-confirm-title").textContent = title;
+  $("jb-confirm-desc").textContent = text;
+  $("jb-confirm-ok").textContent = okLabel || "Pokračovat";
+  d.returnValue = "";
+  return new Promise((resolve) => {
+    d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true });
+    d.showModal();
+    $("jb-confirm-no").focus();
+  });
 }
 // "Stáhnout ▾" – side A, side B and the whole job as ZIP in one small menu (<details>, no script)
 function jbDownloadMenu(j, outs) {

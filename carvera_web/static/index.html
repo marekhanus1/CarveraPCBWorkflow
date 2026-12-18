@@ -731,6 +731,18 @@
   </form>
 </dialog>
 
+<!-- ============================ Potvrzení (jobs-board.js jbConfirm) ============================ -->
+<dialog id="jb-confirm" class="dialog dialog-sm" aria-labelledby="jb-confirm-title" aria-describedby="jb-confirm-desc">
+  <form method="dialog">
+    <div class="dlg-h"><svg class="i accent" aria-hidden="true"><use href="#i-alert"/></svg><h2 id="jb-confirm-title">Opravdu?</h2></div>
+    <div class="dlg-b"><p class="hint" id="jb-confirm-desc"></p></div>
+    <div class="dlg-f">
+      <button type="submit" value="cancel" id="jb-confirm-no" class="btn">Zrušit</button>
+      <button type="submit" value="ok" id="jb-confirm-ok" class="btn primary">Pokračovat</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/static/preview.js"></script>
 <script src="/static/layout-editor.js"></script>
 <script src="/static/jobs-board.js"></script>
