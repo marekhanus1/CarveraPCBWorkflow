@@ -525,6 +525,10 @@ dialog.dialog.dialog-sm { width: min(440px, calc(100vw - 24px)); }
 body.offline #view-status .device-body, body.offline #view-status .card:not(.testmode) .toolslot,
 body.offline #view-status table.pos, body.offline #view-status .kv, body.offline .attn { opacity: .45; filter: grayscale(.7); }
 body.offline .attn .ic { animation: none; }
+/* ST-05: USB link lost during a job – the last known progress stays, greyed like an offline web */
+#device.usb-lost .ringbox, #device.usb-lost .remain .usb-last, #device.usb-lost .remain .eta, #device.usb-lost .stats { opacity: .45; filter: grayscale(.7); }
+body.usb-lost #view-status table.pos { opacity: .45; filter: grayscale(.7); }
+#device.usb-lost .remain .lr-sub { color: var(--st-tool-fg, var(--fg)); }
 @media (max-width: 720px) {
   /* compact indicators: the test-mode chip and an outage stay visible on phones */
   #fake.chip { display: inline-flex !important; font-size: 0; gap: 0; padding: 2px 8px; }

@@ -452,8 +452,9 @@ const SOUNDS = {
 };
 
 // kind: alarm | warn | tool | done | info. opts.tag: banner tag (cleared by state), opts.silent: no sound / re-notify
+// opts.bannerText: other text for the banner than "title: body" (the notification keeps title + body)
 function notify(title, body, kind, opts = {}) {
-  showBanner(body ? `${title}: ${body}` : title, kind, opts.tag || kind);
+  showBanner(opts.bannerText || (body ? `${title}: ${body}` : title), kind, opts.tag || kind);
   if (!opts.silent) beep(SOUNDS[kind] || SOUNDS.done);
   if ("Notification" in window && Notification.permission === "granted") {
     try {
@@ -647,15 +648,26 @@ function handleEvent(ev, opts = {}) {
       break;
     case "job_connection_lost":
       log(`Spojení s Carverou přerušeno během úlohy${fs}`, true, "tool");
-      if (!q) notify("Spojení s Carverou přerušeno", `úloha${fs} možná pořád běží – zkontroluj stroj`, "warn", { tag: "conn-lost" });
+      // page loaded during the outage: the tile still shows the job as "možná dál běží" (ST-05)
+      if (snap.connected === false && !usbOut) {
+        const pr = snap.progress || {};
+        usbOut = { since: at || Date.now(), tool: snap.tool, outcome: "", backAt: 0,
+          job: lastLive || { pct: Math.round(pr.percent || 0), remaining: pr.remaining || null, lines: pr.lines, at: at || Date.now(), file: file || snap.file || "", tool: snap.tool } };
+      } else if (usbOut && !usbOut.job) usbOut.job = lastLive || { pct: 0, remaining: null, at: at || Date.now(), file, tool: snap.tool };
+      if (!q) notify("Spojení s Carverou přerušeno", `úloha${fs} možná dál běží ze SD karty – zkontroluj stroj a USB kabel`, "warn", { tag: "conn-lost" });
+      if (!q || usbOut) render(snap);
       break;
     case "job_resumed":
       log(`Spojení obnoveno, úloha${fs} pořád běží`, false, "run");
+      if (usbOut && q) usbOut = null; // an old outage (replayed log)
+      if (usbOut) { usbOut.outcome = "resumed"; if (snap.connected) finishUsbOut(snap); break; } // ST-05: one summary banner
       hideBanner("conn-lost");
       if (!q) showBanner(`Spojení s Carverou obnoveno – úloha${fs} pořád běží.`, "info", "conn");
       break;
     case "job_ended_unknown":
       log(`Úloha${fs} během výpadku skončila – výsledek neznámý`, true, "tool");
+      if (usbOut && q) usbOut = null;
+      if (usbOut) { usbOut.outcome = "ended"; if (snap.connected) { finishUsbOut(snap); render(snap); } break; }
       if (!q) notify("Úloha během výpadku skončila", `${file ? file + " – " : ""}výsledek neznámý, zkontroluj obrobek`, "warn", { tag: "conn" });
       break;
     case "connected":
@@ -699,7 +711,7 @@ function handleEvent(ev, opts = {}) {
 
 // Events emitted while the SSE stream was down. The first load only fills the log.
 const CATCHUP_NOTIFY_S = 300;
-async function catchUpEvents(initial) {
+async function catchUpEvents(initial, out = null) {
   let list;
   try { list = await api("GET", "/api/events/recent"); } catch (e) { return; }
   if (!Array.isArray(list)) return;
@@ -709,14 +721,82 @@ async function catchUpEvents(initial) {
     const fresh = typeof ev.ts === "number" && nowSrv - ev.ts <= CATCHUP_NOTIFY_S;
     handleEvent(ev, { quiet: initial || !fresh });
   }
+  // ST-05: after a web outage one quiet banner with what happened meanwhile (also events older than 5 min)
+  if (!initial && out && out.sinceSrv !== null) {
+    const missed = missedSummary(list, out.sinceSrv - 2);
+    const text = `Spojení s webem obnoveno po ${fmtAgo(Date.now() - out.since)}${missed.length ? ` · mezitím: ${missed.join(" · ")}` : ""}`;
+    logLine(text, false, "info");
+    // a machine alarm / tool change banner that is still valid keeps its place
+    if (!(bannerState && bannerState.critical) && (missed.length || Date.now() - out.since > 15000)) showBanner(text, "info", "web-back");
+  }
 }
 
 // ---------------------------------------------------------------- status rendering
 const RING_C = 552.92;  // 2 * pi * r (r = 88)
 const MODEL_NAMES = { CA1: "Carvera AIR", C1: "Carvera" };
 
+// ---- ST-05: outages. The machine keeps cutting from its SD card when the USB link (Controller ↔ Carvera)
+// or the web stream drops; the tile keeps the last known progress greyed out instead of dropping it, and
+// a banner after the reconnect says how long it took and what happened meanwhile.
+let lastModel = "";      // last known model: the name stays "Carvera AIR" while disconnected
+let lastLive = null;     // last connected snapshot of a running job {pct, remaining, lines, at, file, tool}
+let prevConnected = false;
+let usbOut = null;       // USB link lost {since, job: lastLive | null, tool, outcome: "" | "resumed" | "ended", backAt}
+const USB_SETTLE_MS = 8000; // after the reconnect: wait this long for job_resumed / job_ended_unknown
+let webOutSince = null;  // client ms: the web stream dropped (offline)
+let webOutSinceSrv = null; // the same in server seconds (to pick the events missed meanwhile)
+function fmtAgo(ms) { return fmtDur(Math.max(1, Math.round(ms / 1000))); }
 function machineName(s) {
-  return MODEL_NAMES[s.model] || (s.model ? `Carvera ${s.model}` : "Carvera");
+  const model = s.model || lastModel;
+  return MODEL_NAMES[model] || (model ? `Carvera ${model}` : "Carvera");
+}
+// the USB link is back and the job outcome is known (or USB_SETTLE_MS passed): one summary banner
+function finishUsbOut(s) {
+  const o = usbOut;
+  if (!o) return;
+  usbOut = null;
+  const parts = [];
+  const file = (o.job && o.job.file) || s.file || "";
+  const fs = file ? ` ${baseName(file)}` : "";
+  let ended = false;
+  if (o.job) {
+    if (o.outcome === "resumed" || (o.outcome !== "ended" && s.playing)) {
+      const pct = s.progress && typeof s.progress.percent === "number" ? Math.round(s.progress.percent) : null;
+      parts.push(`úloha${fs} dál běží${pct !== null ? ` (${pct} %)` : ""}`);
+    } else {
+      ended = true;
+      parts.push(`úloha${fs} skončila – výsledek neznámý, zkontroluj obrobek`);
+    }
+  }
+  if (typeof o.tool === "number" && o.tool >= 0 && typeof s.tool === "number" && s.tool >= 0 && s.tool !== o.tool) {
+    parts.push(`výměna nástroje T${o.tool} → T${s.tool}`);
+  }
+  const text = `Spojení s Carverou obnoveno po ${fmtAgo((o.backAt || Date.now()) - o.since)}${parts.length ? ` · mezitím: ${parts.join(" · ")}` : ""}`;
+  logLine(text, ended, ended ? "tool" : "idle");
+  hideBanner("conn-lost");
+  if (ended) notify("Úloha během výpadku USB skončila", `${file ? baseName(file) + " – " : ""}výsledek neznámý, zkontroluj obrobek`, "warn", { tag: "conn", bannerText: text });
+  else showBanner(text, "info", "conn");
+}
+// summary of what happened while the web stream was down (events from /api/events/recent)
+const MISSED_TEXT = {
+  job_started: (e) => `úloha spuštěna ${e.at}`,
+  job_finished: (e) => `úloha dokončena ${e.at}`,
+  job_aborted: (e) => (e.source === "stopped" ? `úloha zastavena ${e.at}` : `úloha přerušena ${e.at}`),
+  job_ended_unknown: (e) => `úloha skončila během výpadku USB ${e.at}`,
+  tool_change: (e) => `výměna nástroje T${e.tool}`,
+  alarm: (e) => `alarm ${e.at}`,
+  job_connection_lost: (e) => `výpadek USB ${e.at}`,
+  upload_done: (e) => `soubor ${baseName(e.remote || e.file)} odeslán do Carvery`,
+};
+function missedSummary(list, sinceSrv) {
+  const out = [];
+  for (const ev of list) {
+    if (!ev || typeof ev.ts !== "number" || ev.ts < sinceSrv || !MISSED_TEXT[ev.type]) continue;
+    const at = new Date(serverToClientMs(ev.ts)).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+    const t = MISSED_TEXT[ev.type](Object.assign({}, ev, { at }));
+    if (!out.includes(t)) out.push(t);
+  }
+  return out;
 }
 // One state model for every indicator: key -> color class, label -> Czech text, raw -> firmware state
 function machineState(s) {
@@ -800,9 +880,19 @@ function lastRunInfo(s, ms) {
 function renderRingCenter(s, ms, pct) {
   const c = $("ring-center");
   let kids, aria;
-  if (offline) {
+  if (offline && s.playing && webOutSince !== null) {
+    // ST-05: web outage during a job – the last % stays, greyed, with the time it was last seen
+    const at = new Date(webOutSince).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+    kids = [el("div", { class: "pct" }, String(pct), el("small", { text: "%" })), el("div", { class: "lab", text: `naposledy v ${at}` })];
+    aria = `Naposledy ${pct} % v ${at} – spojení s webem ztraceno`;
+  } else if (offline) {
     kids = [icon("plug", "i"), el("div", { class: "lab", text: "Stav neznámý" })];
     aria = "Stav neznámý – spojení s webem ztraceno";
+  } else if (s.usbView) {
+    const j = s.usbView.job;
+    const lab = s.connected ? "ověřuji…" : "naposledy";
+    kids = [el("div", { class: "pct" }, String(j.pct), el("small", { text: "%" })), el("div", { class: "lab", text: lab })];
+    aria = `Naposledy ${j.pct} % – spojení se strojem ${s.connected ? "obnoveno, ověřuji stav úlohy" : "ztraceno, úloha možná dál běží"}`;
   } else if (s.lastRunInfo) {
     const lr = s.lastRunInfo;
     kids = [icon(lr.view.ic, "i"), el("div", { class: "lab", text: lr.view.ring })];
@@ -894,6 +984,26 @@ function render(s) {
   const pct = Math.max(0, Math.min(100, p.percent || 0));
   document.body.classList.toggle("offline", offline);
 
+  // ST-05: remember the last live job state; detect the USB link dropping / coming back
+  if (!offline && s.ready !== false && typeof s.connected === "boolean") {
+    if (connected) {
+      if (s.model) lastModel = s.model;
+      if (s.playing) lastLive = { pct: Math.round(pct), remaining: p.remaining || null, lines: p.lines, at: Date.now(), file: s.file || "", tool: s.tool };
+    }
+    if (!connected && prevConnected && !usbOut) {
+      usbOut = { since: Date.now(), job: prevPlaying ? lastLive : null, tool: prevPlaying && lastLive ? lastLive.tool : null, outcome: "", backAt: 0 };
+    }
+    if (connected && usbOut) {
+      if (!usbOut.backAt) usbOut.backAt = Date.now();
+      if (!usbOut.job || usbOut.outcome || Date.now() - usbOut.backAt > USB_SETTLE_MS) finishUsbOut(s);
+    }
+    prevConnected = connected;
+  }
+  // the job the USB outage interrupted: shown greyed (last %, remaining time) until its outcome is known
+  const usbView = usbOut && usbOut.job && !offline && (!connected || !s.playing) ? usbOut : null;
+  $("device").classList.toggle("usb-lost", !!usbView);
+  document.body.classList.toggle("usb-lost", !!usbView && !connected);
+
   // header + sidebar + tile chips: one state model everywhere
   if (offline) {
     $("conn").textContent = "Web nedostupný";
@@ -920,7 +1030,8 @@ function render(s) {
   $("side-name").textContent = name;
   if ($("view-status") && !$("view-status").classList.contains("hidden")) $("crumb").textContent = `${name} · přehled`;
   const ctl = s.controller_version || "";
-  $("dev-sub").textContent = offline ? "Spojení s web serverem ztraceno – hodnoty níže jsou poslední známé" : [
+  $("dev-sub").textContent = offline ? "Spojení s web serverem ztraceno – hodnoty níže jsou poslední známé"
+    : usbView && !connected ? "Controller ztratil spojení se strojem (USB) – hodnoty níže jsou poslední známé" : [
     connected && s.model ? s.model : null,
     connected && s.firmware_version ? `firmware ${s.firmware_version}` : null,
     ctl ? `Controller ${ctl}` : null,
@@ -930,25 +1041,37 @@ function render(s) {
   renderOperator(s);
 
   // progress ring + remaining time (while idle: the last finished run, ST-01)
-  const lr = lastRunInfo(s, ms);
+  const lr = usbView ? null : lastRunInfo(s, ms);
   if (prevPlaying && !s.playing && !offline) setTimeout(refreshLastRun, 1500); // job just ended
   if (s.playing) lastRun = null; // a new job: the old result is history
   prevPlaying = !!s.playing && !offline;
-  const ringPct = s.playing ? pct : (lr && lr.pct !== null ? lr.pct : 0);
+  const offPlaying = offline && !!s.playing; // web outage during a job: the last % stays (greyed)
+  const ringPct = usbView ? usbView.job.pct : s.playing ? pct : (lr && lr.pct !== null ? lr.pct : 0);
   $("ring").setAttribute("stroke-dashoffset", String(RING_C * (1 - ringPct / 100)));
   const ringbox = $("ring").closest(".ringbox");
   if (ringbox) {
     ringbox.classList.remove(...ST_KEYS);
     if (lr) ringbox.classList.add("st-" + lr.view.st);
+    else if (usbView || offPlaying) ringbox.classList.add("st-off");
   }
   $("device").classList.toggle("lastrun", !!lr);
-  renderRingCenter(Object.assign({}, s, { lastRunInfo: lr }), ms, pct);
+  renderRingCenter(Object.assign({}, s, { lastRunInfo: lr, usbView }), ms, pct);
   const rem = $("remaining"), lab = $("remain-lab");
   rem.classList.remove("text");
   if (!lr) delete rem.dataset.lr;
   if (offline) {
     lab.textContent = "Spojení s webem ztraceno";
     rem.textContent = "Stav neznámý"; rem.classList.add("text");
+  } else if (usbView) {
+    const j = usbView.job;
+    const at = new Date(j.at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+    lab.textContent = connected ? "Spojení obnoveno" : `Naposledy ${j.pct} % v ${at}`;
+    const left = j.remaining ? j.remaining - (Date.now() - j.at) / 1000 : null;
+    rem.replaceChildren(
+      ...(j.remaining ? [el("span", { class: "usb-last", text: fmtTime(j.remaining) }), el("span", { class: "eta", text: `konec ≈ ${fmtEta(Math.max(0, left))}` })] : []),
+      el("span", { class: "lr-sub", text: connected ? "Ověřuji, jestli úloha během výpadku doběhla…"
+        : "Úloha možná dál běží – Controller ztratil spojení se strojem. Zkontroluj stroj a USB kabel." }));
+    if (!j.remaining) rem.classList.add("text");
   } else if (!connected) {
     lab.textContent = s.ready === false ? "Controller" : "Carvera není připojená";
     rem.textContent = s.ready === false ? "Startuje…" : "Čekám na připojení…"; rem.classList.add("text");
@@ -986,7 +1109,7 @@ function render(s) {
     lab.textContent = "Stav";
     rem.textContent = ms.label; rem.classList.add("text");
   }
-  $("file").textContent = s.file || (lr && lr.run.file) || "–";
+  $("file").textContent = s.file || (usbView && usbView.job.file) || (lr && lr.run.file) || "–";
   $("elapsed").textContent = fmtTime(p.seconds);
   $("lines").textContent = (p.lines === null || p.lines === undefined || p.lines < 0) ? "–" : p.lines;
   $("rpm").textContent = cwNum.format(Math.round(s.spindle_rpm || 0));
@@ -1048,6 +1171,7 @@ function render(s) {
 
   // tab title: the machine state (offline, alarm, tool change, %, done note) wins over the page title (KA-13)
   if (offline) machineTitle = "⚠ Web nedostupný – Carvera";
+  else if (usbOut && !connected && s.ready !== false) machineTitle = "⚠ USB odpojeno – Carvera";
   else if (inAlarm) machineTitle = "⚠ ALARM – Carvera";
   else if (inTool) machineTitle = `⚠ Vyměň T${s.target_tool} – Carvera`;
   else machineTitle = s.playing ? `${p.percent || 0} % – Carvera` : (titleNote ? `${titleNote} – Carvera` : "");
@@ -1166,6 +1290,7 @@ function updateSendButton() {
 function setOffline(on) {
   if (offline === on) return;
   offline = on;
+  if (on && webOutSince === null) { webOutSince = Date.now(); webOutSinceSrv = Date.now() / 1000 - clockSkew; }
   $("offline-banner").classList.toggle("hidden", !on);
   if (on) { logLine("Spojení s web serverem ztraceno – zkouším znovu…", true, "off"); stopBeeps(); }
   // ER-05: a layout save that failed while the server was away is repeated once it is back
@@ -3342,7 +3467,9 @@ function connect() {
     const initial = !everOnline;
     everOnline = true;
     logLine(initial ? "Spojení s web serverem OK" : "Spojení s web serverem obnoveno", false, "info");
-    catchUpEvents(initial);
+    const out = webOutSince !== null ? { since: webOutSince, sinceSrv: webOutSinceSrv } : null;
+    webOutSince = webOutSinceSrv = null;
+    catchUpEvents(initial, out);
   };
   es.onerror = () => {
     if (unloading) return; // navigation / reload aborts the stream – not an outage
