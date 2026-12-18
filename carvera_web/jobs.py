@@ -65,6 +65,10 @@ log = logging.getLogger("carvera_web.jobs")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_JOBS_DIR = os.path.join(HERE, "jobs")
+# FT-02: "Vyzkoušet na ukázkové desce" – fixed files of the repository (never a path from the client)
+SAMPLE_DIR = Path(HERE).parent / "tests" / "data" / "import" / "kicad"
+SAMPLE_FILES = ("blink-F_Cu.gbr", "blink-Edge_Cuts.gbr", "blink-PTH.drl", "blink-NPTH.drl")
+SAMPLE_JOB_NAME = "Ukázková deska"
 DEFAULT_LIBRARY_PATH = str(pcbcam.DEFAULT_LIBRARY_PATH)
 
 JOB_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
@@ -1395,6 +1399,20 @@ class JobStore:
         d = Path(import_dir) / ("u%04d" % index)
         d.mkdir()
         return d / safe_basename(display)
+
+    @classmethod
+    def sample_items(cls, import_dir) -> list[dict]:
+        """Copy the sample board (SAMPLE_DIR / SAMPLE_FILES, fixed on the server) into an import dir
+        -> items for prepare_import. Blocking."""
+        items = []
+        for i, name in enumerate(SAMPLE_FILES):
+            src = SAMPLE_DIR / name
+            if not src.is_file():
+                raise core.ActionError("sample_missing", "Ukázková deska na serveru chybí (%s)." % name, 404)
+            dest = cls.import_slot(import_dir, i, name)
+            shutil.copyfile(src, dest)
+            items.append({"path": str(dest), "name": name, "size": dest.stat().st_size})
+        return items
 
     @staticmethod
     def remove_import_dir(import_dir) -> None:

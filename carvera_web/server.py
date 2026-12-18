@@ -259,6 +259,34 @@ async def create_job(request):
     return _json(job, status=201)
 
 
+@body_kind("json")
+@handle_errors
+async def create_sample_job(request):
+    """POST /api/jobs/sample {"job_id"?} (FT-02): the sample board – fixed files on the server
+    (jobs.SAMPLE_DIR, never a client path) – into the empty PCB job `job_id`, else a new job."""
+    store: JobStore = request.app[JOBS_KEY]
+    body = await _body(request)
+    if set(body) - {"job_id"}:
+        raise core.ActionError("invalid_body", "Ukázková deska: jen job_id.", 400)
+    job_id = body.get("job_id")
+    if job_id is not None:
+        job = store.get(job_id)  # 400 bad id / 404
+        if job["type"] != "pcb" or job.get("boards"):
+            raise core.ActionError("job_not_empty", "Ukázkovou desku lze nahrát jen do prázdného PCB jobu.", 409)
+    imp = await _io(request, store.new_import_dir)
+    try:
+        items = await _io(request, store.sample_items, imp)
+        prepared = await _io(request, functools.partial(store.prepare_import, imp, items))
+        if job_id is not None:
+            job = await _io(request, store.apply_import, job_id, prepared)
+        else:
+            job = await _io(request, functools.partial(store.create_from_import, jobs_mod.SAMPLE_JOB_NAME, prepared,
+                                                       created_by=request_user(request)))
+    finally:
+        await _io(request, store.remove_import_dir, imp)
+    return _json(job, status=201)
+
+
 IMPORT_FIELDS = ("name", "type", "auto_name", "mode", "target")
 
 
@@ -997,6 +1025,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_get("/api/csrf", get_csrf)
     r.add_get("/api/jobs", list_jobs)
     r.add_post("/api/jobs", create_job)
+    r.add_post("/api/jobs/sample", create_sample_job)
     r.add_get("/api/jobs/{job_id}", get_job)
     r.add_delete("/api/jobs/{job_id}", delete_job)
     r.add_post("/api/jobs/{job_id}/rename", rename_job)

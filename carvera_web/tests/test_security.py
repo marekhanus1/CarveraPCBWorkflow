@@ -417,3 +417,25 @@ def test_body_kind_accepts_several_kinds():
     assert h.body_kind == ("json", "multipart")
     with pytest.raises(ValueError):
         security.body_kind("text")
+
+
+@BOTH
+def test_sample_job_endpoint_behind_security(tmp_path, fake):
+    """FT-02: POST /api/jobs/sample creates a job from fixed server files – same guards as every POST."""
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            data = json.dumps({})
+            for h, status, err in (
+                    (env.headers(Origin="http://evil.example"), 403, "bad_origin"),
+                    ({k: v for k, v in env.headers().items() if k != "Origin"}, 403, "missing_origin"),
+                    (env.headers(**{"X-CSRF-Token": "wrong"}), 403, "bad_csrf"),
+                    (env.headers(**{"Content-Type": "text/plain"}), 415, "bad_content_type"),
+                    (env.headers(**{"Content-Type": "multipart/form-data; boundary=x"}), 415, "bad_content_type"),
+                    (env.headers(Host="evil.example:%d" % env.port), 403, "bad_host")):
+                r = await env.client.post("/api/jobs/sample", data=data, headers=h)
+                assert r.status == status and (await r.json())["error"] == err, h
+            assert env.store.list() == []
+            r = await env.client.post("/api/jobs/sample", data=data, headers=env.headers())
+            assert r.status == 201, await r.text()
+
+    run(main())

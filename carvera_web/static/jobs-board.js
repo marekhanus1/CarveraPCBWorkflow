@@ -339,6 +339,24 @@ async function jbAddFiles(files, skipped, target) {
   } finally { JB.busy = false; $("ps-src").classList.remove("busy"); }
 }
 
+// FT-02: the sample board (fixed files on the server) into the empty job shown
+async function jbLoadSample() {
+  const j = currentJob, id = j && j.id;
+  if (!id || JB.busy || jbDesigns(j).length) return;
+  JB.busy = true;
+  $("btn-sample").disabled = true;
+  jbSrcStatus("Nahrávám ukázkovou desku…");
+  try {
+    const job = jbUnwrap(await api("POST", "/api/jobs/sample", { job_id: id }));
+    if (JB.jobId !== id) return;
+    const b = job && Array.isArray(job.boards) ? job.boards[0] : null;
+    jbSrcStatus(`✓ Nahrána ukázková deska${b ? " " + b.name : ""} – pokračuj krokem 2.`, "ok");
+    if (job && job.id) jbApply(job); else loadJob(id);
+  } catch (e) {
+    if (JB.jobId === id) jbSrcStatus("✗ " + jbUploadError(e), "err");
+  } finally { JB.busy = false; $("btn-sample").disabled = false; }
+}
+
 // ---------------------------------------------------------------- render (called from renderJob)
 function jbRender(j, reset) {
   const boards = jbBoards(j);
@@ -352,6 +370,7 @@ function jbRender(j, reset) {
   $("src-pick").classList.toggle("compact", has);
   $("src-title").textContent = has ? "Další deska – jak přidáš její podklady?" : "Jak přidáš podklady z KiCadu?";
   $("src-cancel-row").classList.toggle("hidden", !has);
+  $("btn-sample").classList.toggle("hidden", has); // FT-02: the sample board only into an empty job
   $("src-more").classList.toggle("hidden", !has || JB.adding);
   if (!v2) return;
   jbRenderBoards(j);
@@ -967,6 +986,7 @@ function jbInit() {
     if (files.length || skipped.length) jbAddFiles(files, skipped);
   });
   $("btn-add-board").addEventListener("click", () => { JB.adding = true; JB.open.src = true; jbSrcStatus(""); if (currentJob) renderJob(false); $("src-pick").scrollIntoView({ block: "nearest" }); });
+  $("btn-sample").addEventListener("click", jbLoadSample);
   $("src-cancel").addEventListener("click", () => { JB.adding = false; jbSrcStatus(""); if (currentJob) renderJob(false); });
   for (const id of ["opt-m118", "opt-autoext"]) $(id).addEventListener("change", jbSaveSelection);
   $("drill-avail").addEventListener("change", jbSaveSelection);

@@ -177,3 +177,14 @@
 .jb-choice { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--info-bg); }
 .jb-choice-t { font-size: var(--fs-md); margin-bottom: 6px; overflow-wrap: anywhere; }
 .jb-choice .btnrow { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* FT-02: návod k exportu z KiCadu (sbalený na jeden řádek) + ukázková deska */
+.src-help { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
+.jb-kicad-help { flex: 1 1 260px; min-width: 0; font-size: var(--fs-md); }
+.jb-kicad-help > summary { cursor: pointer; list-style: none; color: var(--accent-fg); padding: 4px 0; }
+.jb-kicad-help > summary::-webkit-details-marker { display: none; }
+.jb-kicad-help ol { margin: 4px 0 0; padding-left: 20px; }
+.jb-kicad-help li { margin: 3px 0; }
+.jb-kicad-help b { font-weight: 500; color: var(--fg); }
+.jb-kicad-help > summary::after { content: " ▸"; }
+.jb-kicad-help[open] > summary::after { content: " ▾"; }

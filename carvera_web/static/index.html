@@ -307,6 +307,17 @@
                         <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><b>Vybrat soubory</b><span>F_Cu, Edge_Cuts, .drl … (víc najednou)</span><input type="file" id="src-files" class="vh" multiple accept=".gbr,.ger,.gtl,.gbl,.gko,.gm1,.gml,.gm,.gbo,.gto,.gbs,.gts,.gbp,.gtp,.pho,.art,.drl,.xln,.exc,.txt,.zip,.gbrjob"></label>
                       </div>
                       <div class="hint src-drop">nebo sem přetáhni soubory, ZIP nebo celou složku</div>
+                      <!-- FT-02: short KiCad export guide (collapsed) + the sample board (fixed files on the server) -->
+                      <div class="src-help">
+                        <details class="jb-kicad-help" id="kicad-help"><summary>Jak exportovat z KiCadu</summary>
+                          <ol class="hint">
+                            <li><b>Soubor → Výrobní výstupy → Gerbery</b>: vrstvy <b>F.Cu</b> a <b>Edge.Cuts</b> (<b>B.Cu</b> jen u oboustranné desky), formát Gerber, jednotky mm.</li>
+                            <li><b>Soubor → Výrobní výstupy → Vrtací soubory</b>: formát <b>Excellon</b>, jednotky <b>mm</b>, počátek stejný jako u Gerberů (absolutní). PTH a NPTH můžou být zvlášť i v jednom souboru.</li>
+                            <li>Výstupní složku zabal do <b>ZIPu</b> (nebo zvol „Vybrat složku“) a nahraj ji sem.</li>
+                          </ol>
+                        </details>
+                        <button type="button" class="btn ghost sm" id="btn-sample">Vyzkoušet na ukázkové desce</button>
+                      </div>
                       <div class="src-cancel hidden" id="src-cancel-row"><button type="button" class="btn ghost sm" id="src-cancel">Zrušit</button></div>
                     </div>
                     <div class="dz-status hidden" id="src-status" role="status"></div>
