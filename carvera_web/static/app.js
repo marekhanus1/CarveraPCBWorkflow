@@ -1910,7 +1910,7 @@ $("btn-new-pcb").onclick = () => createJob("pcb");
 $("btn-new-gcode").onclick = () => createJob("gcode");
 jbInit();
 
-// "Opakovat": clone (+ generate) and open the copy
+// "Kopie jobu": clone (+ generate) and open the copy
 async function cloneJob(generate) {
   const j = currentJob;
   if (!j || j.id !== selectedJobId) return;
@@ -1925,7 +1925,7 @@ async function cloneJob(generate) {
       openJob(nj.id, { scroll: true });
       showBanner(generate ? `Kopie jobu „${j.name}“ vytvořena – G-code se generuje.` : `Kopie jobu „${j.name}“ vytvořena – uprav nastavení a vygeneruj.`, "info", "clone");
     }
-  } catch (e) { showBanner("Opakování jobu: " + e.message, "alarm", "clone"); }
+  } catch (e) { showBanner("Kopie jobu: " + e.message, "alarm", "clone"); }
   finally { btns.forEach((b) => { b.disabled = false; }); }
 }
 $("btn-repeat").onclick = () => cloneJob(true);
@@ -2198,6 +2198,9 @@ function renderJobError(j) {
     }
     box.replaceChildren(top);
     if (stale) box.append(el("div", { class: "hint", text: "Vstupy se od té doby změnily – vygeneruj znovu." }));
+    // JQ-06: a finding in the KiCad export -> upload the fixed export right here (pieces / placement stay)
+    if (places.includes("src") && typeof jbReplaceExport === "function")
+      box.append(el("div", { class: "btnrow" }, el("button", { type: "button", class: "btn sm", onclick: () => jbReplaceExport() }, "Nahrát opravený export")));
     for (const place of places) {
       if (!one) box.append(fixStepRow(place));
       box.append(el("ul", { class: "warnings" }, ...messageItems(groups.get(place))));
@@ -2223,6 +2226,8 @@ function renderJobError(j) {
   if (stale) box.append(el("div", { class: "hint", text: "Vstupy se od té doby změnily – vygeneruj znovu." }));
   const place = err.code === "pcbcam" ? fixPlaceOfText(short) : "";
   if (place && !stale) box.append(fixStepRow(place, place === "tools" ? "Vyber vrtáky a nástroje v kroku 2" : null));
+  if (place === "src" && !stale && typeof jbReplaceExport === "function")
+    box.append(el("button", { type: "button", class: "btn sm", onclick: () => jbReplaceExport() }, "Nahrát opravený export"));
   if (detail) box.append(el("pre", { text: detail }));
 }
 
@@ -2268,6 +2273,14 @@ function renderJob(resetForm = false) {
   $("job-sd").classList.toggle("hidden", !headName);
   $("job-sd-name").textContent = sdReal.length > 1 ? sdReal.map((p) => p.replace(/_RRRRMMDD-HHMMSS\.nc$/, "_…")).join(" · ") : headName;
   $("job-sd-name").title = headName;
+  // V7-06: sd_name only for the current revision; an older program on the SD only greyed, never as the name
+  const sdOld = outs.filter((o) => o && !o.sd_name && o.sd_name_old).map((o) => baseName(String(o.sd_name_old)));
+  let oldSpan = $("job-sd-old");
+  if (!oldSpan && sdOld.length) { oldSpan = el("span", { id: "job-sd-old", class: "up-old" }); $("job-sd").append(oldSpan); }
+  if (oldSpan) {
+    oldSpan.textContent = sdOld.length ? ` · na SD starší verze: ${sdOld.join(" · ")}` : "";
+    oldSpan.classList.toggle("hidden", !sdOld.length);
+  }
   $("send-sd-name").textContent = sdName || "název_RRRRMMDD-HHMMSS.nc";
   $("send-sd-name").title = sdName;
   $("job-id").textContent = j.created ? `${j.id} · vytvořeno ${fmtDate(j.created)}` : j.id;
@@ -2373,10 +2386,11 @@ function renderJob(resetForm = false) {
   if (sendHint) sendHint.classList.toggle("hidden", !!(j.double_sided && (j.outputs || []).length > 1));
   const ups = (j.uploads || []).slice().reverse();
   const UPD = { uploading: "info", done: "idle", unknown: "alarm" };
-  $("upload-history").replaceChildren(...(ups.length ? ups.map((u) => el("li", { class: u.status === "unknown" ? "err" : "" },
+  $("upload-history").replaceChildren(...(ups.length ? ups.map((u) => el("li", { class: [u.status === "unknown" ? "err" : "", u.current === false ? "up-old" : ""].filter(Boolean).join(" ") },
     el("span", { class: "t", text: fmtDate(u.ts) }), el("span", { class: "d " + (UPD[u.status] || "") }),
     el("span", { class: "m" }, el("span", { class: "mono", text: u.remote }), ` – ${({ uploading: "nahrává se…", done: "nahráno ✓", unknown: "nepotvrzeno" })[u.status] || u.status}`,
-      ...(personLabel(u.by || u.uploaded_by || u.user) ? [` · ${personLabel(u.by || u.uploaded_by || u.user)}`] : []))))
+      ...(personLabel(u.by || u.uploaded_by || u.user) ? [` · ${personLabel(u.by || u.uploaded_by || u.user)}`] : []),
+      ...(u.current === false ? [" · starší verze"] : []))))
     : [el("li", { class: "empty", text: "Zatím neodesláno." })]));
   // pending send message: the newest upload of this job already finished (event missed)
   if (sendPending && ups.length && ups[0].status !== "uploading") {
