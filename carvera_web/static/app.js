@@ -1062,6 +1062,34 @@ function renderAlarmCard(s) {
     where.classList.remove("hidden");
   } else where.classList.add("hidden");
 }
+// ST-08: outside Stav the header chip carries the progress of a running job ("Běží 42 % · ≈ 18:31",
+// on a phone "42 %"); a click (Enter) opens Stav. Information only.
+function updateStateChip() {
+  const c = $("state");
+  if (!c) return;
+  if (!c.dataset.init) {
+    c.dataset.init = "1";
+    c.setAttribute("role", "link");
+    c.tabIndex = 0;
+    c.style.cursor = "pointer";
+    const go = () => { if (location.hash !== "#status") showView("status", { push: true }); };
+    c.addEventListener("click", go);
+    c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+  }
+  const s = snap || {};
+  const onStatus = !$("view-status").classList.contains("hidden");
+  const ms = machineState(s);
+  const p = s.progress || {};
+  const pct = Math.round(Math.max(0, Math.min(100, p.percent || 0)));
+  const phone = !!(window.matchMedia && window.matchMedia("(max-width: 720px)").matches);
+  let text = ms.label;
+  if (!offline && s.connected && s.playing && ms.key === "run" && !onStatus) {
+    const eta = p.remaining ? ` · ≈ ${fmtEta(p.remaining)}` : "";
+    text = phone ? `${pct} %` : `Běží ${pct} %${eta}`;
+  }
+  if (c.textContent !== text) c.textContent = text;
+  c.setAttribute("aria-label", `${text} – otevřít Stav`);
+}
 function stopBeeps() {
   if (toolBeepTimer) { clearInterval(toolBeepTimer); toolBeepTimer = null; }
   if (alarmBeepTimer) { clearInterval(alarmBeepTimer); alarmBeepTimer = null; }
@@ -1121,6 +1149,7 @@ function render(s) {
     $(id).title = offline ? "Stav stroje není známý" : `Stav firmware: ${ms.raw}`;
   }
   $("state").classList.toggle("hidden", !connected && !offline);
+  updateStateChip();
   $("side-state").textContent = ms.label;
   setStClass($("nav-dot"), offline ? "alarm" : ms.key);
   setStClass($("device"), ms.key);
@@ -1528,6 +1557,7 @@ function showView(name, opts = {}) {
   hidePages(name);
   if (PAGE_ROUTES.includes(name)) showPage(name);
   updateTitle();
+  updateStateChip();
   if (name !== "library") hideBanner("library-del"); // LH-02: a delete error belongs to Nástroje only
   // VAL-10: a message of another page / an ok-info notice does not follow the user to other tabs
   if (changed && bannerState && !bannerState.critical && !bannerState.sticky) hideBanner();
