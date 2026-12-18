@@ -1059,6 +1059,8 @@ details.notes > .warnings .warn > svg { position: absolute; left: 12px; top: 5px
   summary { min-height: 44px; padding-block: 10px; box-sizing: border-box; }
   .rowact, .tf-offer { gap: 8px; }
   #tool-form .tf-adv > summary { padding-block: 12px; }
+  /* V5-06: quiet "Strana A odeslána … · znovu" link – ≥ 44 px hit area (beats extra.css .jb-sentrow .jb-again) */
+  .jb-sentrow .linkbtn.jb-again { min-height: 44px; min-width: 44px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
 }
 /* LH-06: three row actions (✓ výchozí, upravit, smazat) stay next to the name in the card layout (LH-07) */
 @media (max-width: 960px) {
