@@ -317,6 +317,12 @@ table.tbl td.empty { color: var(--muted); }
 .seg { display: flex; background: var(--hover); border-radius: var(--radius-sm); padding: 3px; gap: 2px; border: 1px solid var(--line); }
 .seg button { all: unset; box-sizing: border-box; flex: 1; text-align: center; padding: 5px 0; border-radius: var(--radius-chip); font-size: var(--fs-sm-up); font-weight: 500; color: var(--muted); cursor: pointer; }
 .seg button.on { background: var(--card); color: var(--fg); box-shadow: var(--shadow); font-weight: 600; }
+/* JQ-12 / FT-07: job list filter + sort (collapsed by default) */
+.jl-filter > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm-up); font-weight: 500; padding: 2px 0; }
+.jl-filter-on { color: var(--accent-fg); }
+.jl-filter-body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; align-items: center; margin-top: 8px; font-size: var(--fs-sm-up); color: var(--muted); }
+.jl-filter-body select { min-height: 32px; padding: 4px 8px; }
+.job-list li.empty .btn { margin-top: 8px; }
 .job-list { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 290px); min-height: 120px; overflow: auto; }
 .job-list li.empty { padding: 16px; color: var(--muted); }
 .job-item { display: flex; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); cursor: pointer; position: relative; }

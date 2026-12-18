@@ -247,12 +247,34 @@
         <div class="jobs-layout">
           <section class="card joblist" aria-label="Seznam jobů">
             <div class="head">
-              <div class="search"><svg class="i sm" aria-hidden="true"><use href="#i-search"/></svg><input id="job-search" type="search" placeholder="Hledat job" aria-label="Hledat job"></div>
+              <div class="search"><svg class="i sm" aria-hidden="true"><use href="#i-search"/></svg><input id="job-search" type="search" placeholder="Hledat název, autora, soubor" aria-label="Hledat job podle názvu, autora, týmu nebo souboru"></div>
               <div class="seg" role="group" aria-label="Filtr typu jobu">
                 <button type="button" class="on" data-filter="all" aria-pressed="true">Vše</button>
                 <button type="button" data-filter="pcb" aria-pressed="false">PCB</button>
                 <button type="button" data-filter="gcode" aria-pressed="false">G-code</button>
               </div>
+              <!-- JQ-12 / FT-07: status + author filter and sort, behind a small disclosure -->
+              <details class="jl-filter" id="job-filter">
+                <summary>Filtr a řazení<span class="jl-filter-on" id="job-filter-on"></span></summary>
+                <div class="jl-filter-body">
+                  <label for="job-f-status">Stav</label>
+                  <select id="job-f-status">
+                    <option value="">Všechny stavy</option>
+                    <option value="wip">Rozpracované</option>
+                    <option value="ready">Hotové, neodeslané</option>
+                    <option value="sent">Odeslané na SD</option>
+                    <option value="error">Chyba</option>
+                  </select>
+                  <label for="job-f-author">Autor</label>
+                  <select id="job-f-author"><option value="">Všichni</option></select>
+                  <label for="job-f-sort">Řadit</label>
+                  <select id="job-f-sort">
+                    <option value="updated">Naposledy upravené</option>
+                    <option value="used">Naposledy použité / odeslané</option>
+                    <option value="name">Název</option>
+                  </select>
+                </div>
+              </details>
               <div class="newjob">
                 <input id="new-job-name" type="text" placeholder="Název nového jobu (nepovinné)" maxlength="80" aria-label="Název nového jobu">
                 <div class="row">

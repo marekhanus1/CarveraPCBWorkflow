@@ -382,6 +382,7 @@ $("btn-user").onclick = () => openUserDialog(false);
 // "voted" flags depend on who asks
 function onUserChanged() {
   if (!$("view-chyby").classList.contains("hidden")) { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId); }
+  renderJobList(); // "Moje" in the job filter follows the name
 }
 
 // ---------------------------------------------------------------- theme (system / light / dark)
@@ -1320,23 +1321,115 @@ async function refreshJobList() {
   let jobs;
   try { jobs = await api("GET", "/api/jobs"); } catch (e) { logLine("Joby: " + e.message, true); return; }
   if (!Array.isArray(jobs)) return;
-  jobsCache = jobs.slice().sort((a, b) => (b.created || 0) - (a.created || 0) || String(b.id).localeCompare(String(a.id)));
+  jobsCache = jobs.slice(); // sorted by renderJobList (JQ-12 / FT-07 sort option)
   $("nav-jobs-count").textContent = String(jobs.length);
   $("nav-jobs-count").classList.toggle("hidden", !jobs.length);
   renderJobList();
   if (lastRun && lastRun.job_id && snap) render(snap); // HS-09: the last-run job link needs the job list
 }
+// ---- JQ-12 / FT-07: filter by status + author, sort, search in author / team / files; kept in localStorage
+const JOB_LIST_KEY = "cw.jobs.list";
+const JOB_SORTS = ["updated", "used", "name"];
+const JOB_STATUS_F = {
+  wip: (j) => j.status === "draft" || j.status === "generating",
+  ready: (j) => j.status === "ready" && !j.sent,
+  sent: (j) => !!j.sent,
+  error: (j) => j.status === "error" || j.status === "corrupt",
+};
+const jobView = (() => {
+  const v = { type: "all", status: "", author: "", sort: "updated" };
+  try {
+    const o = JSON.parse(localStorage.getItem(JOB_LIST_KEY) || "null");
+    if (o && typeof o === "object") {
+      if (["all", "pcb", "gcode"].includes(o.type)) v.type = o.type;
+      if (o.status in JOB_STATUS_F) v.status = o.status;
+      if (typeof o.author === "string" && o.author.length <= 100) v.author = o.author;
+      if (JOB_SORTS.includes(o.sort)) v.sort = o.sort;
+    }
+  } catch (e) { /* defaults */ }
+  return v;
+})();
+jobFilter = jobView.type;
+function saveJobView() {
+  jobView.type = jobFilter;
+  try { localStorage.setItem(JOB_LIST_KEY, JSON.stringify(jobView)); } catch (e) { /* this page only */ }
+}
+const sameName = (a, b) => String(a || "").trim().toLocaleLowerCase(LOCALE) === String(b || "").trim().toLocaleLowerCase(LOCALE);
+const jobPeople = (j) => [j.created_by, j.uploaded_by].filter((p) => p && typeof p === "object" && p.name);
+function jobIsMine(j) { return !!currentUser && jobPeople(j).some((p) => sameName(p.name, currentUser.name)); }
+function jobMatchesAuthor(j) {
+  if (!jobView.author) return true;
+  if (jobView.author === "@me") return jobIsMine(j);
+  return jobPeople(j).some((p) => personLabel(p) === jobView.author);
+}
+// epoch seconds of a number (s or ms) or an ISO string; 0 = unknown
+function epochS(v) {
+  if (typeof v === "number" && isFinite(v)) return v > 1e12 ? v / 1000 : v;
+  if (typeof v === "string" && v) { const t = Date.parse(v); return isNaN(t) ? 0 : t / 1000; }
+  return 0;
+}
+// "naposledy použité": last send to SD or last machine run
+const jobUsedAt = (j) => Math.max(epochS(j.last_upload_at), epochS(j.uploaded_at), epochS(j.last_run && j.last_run.started_at));
+const jobUpdatedAt = (j) => epochS(j.updated) || epochS(j.created);
+function jobFileNames(j) {
+  // FT-07: input file names, if the list API provides them (input_files: ["blink-F_Cu.gbr", …] or [{name}])
+  const f = Array.isArray(j.input_files) ? j.input_files : [];
+  return f.map((x) => (x && typeof x === "object" ? x.name || x.file || "" : String(x || ""))).join(" ");
+}
+function jobHaystack(j) {
+  return [j.name, j.id, ...jobPeople(j).map(personLabel), j.last_upload || "", jobFileNames(j)].join(" ").toLocaleLowerCase(LOCALE);
+}
+function sortJobs(list) {
+  const byCreated = (a, b) => (b.created || 0) - (a.created || 0) || String(b.id).localeCompare(String(a.id));
+  if (jobView.sort === "name") return list.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), LOCALE, { numeric: true, sensitivity: "base" }) || byCreated(a, b));
+  if (jobView.sort === "used") return list.sort((a, b) => jobUsedAt(b) - jobUsedAt(a) || jobUpdatedAt(b) - jobUpdatedAt(a) || byCreated(a, b));
+  return list.sort((a, b) => jobUpdatedAt(b) - jobUpdatedAt(a) || byCreated(a, b));
+}
+function renderJobFilterControls() {
+  const sel = $("job-f-author");
+  const labels = new Set();
+  for (const j of jobsCache) for (const p of jobPeople(j)) labels.add(personLabel(p));
+  if (jobView.author && jobView.author !== "@me") labels.add(jobView.author); // keep the remembered choice visible
+  const opts = [el("option", { value: "", text: "Všichni" })];
+  if (currentUser || jobView.author === "@me") opts.push(el("option", { value: "@me", text: currentUser ? `Moje (${currentUser.name})` : "Moje" }));
+  for (const l of [...labels].sort((a, b) => a.localeCompare(b, LOCALE))) opts.push(el("option", { value: l, text: l }));
+  sel.replaceChildren(...opts);
+  sel.value = jobView.author;
+  $("job-f-status").value = jobView.status;
+  $("job-f-sort").value = jobView.sort;
+  document.querySelectorAll("[data-filter]").forEach((x) => {
+    x.classList.toggle("on", x.dataset.filter === jobFilter);
+    x.setAttribute("aria-pressed", x.dataset.filter === jobFilter ? "true" : "false");
+  });
+  // what is active, shown on the collapsed "Filtr a řazení"
+  const on = [];
+  if (jobView.status) on.push($("job-f-status").selectedOptions[0].textContent);
+  if (jobView.author) on.push(jobView.author === "@me" ? "Moje" : jobView.author);
+  if (jobView.sort !== "updated") on.push($("job-f-sort").selectedOptions[0].textContent.toLocaleLowerCase(LOCALE));
+  $("job-filter-on").textContent = on.length ? " · " + on.join(" · ") : "";
+}
+function resetJobFilter() {
+  jobFilter = "all"; jobView.status = ""; jobView.author = "";
+  $("job-search").value = "";
+  saveJobView();
+  renderJobList();
+}
 function renderJobList() {
   const ul = $("job-list");
+  renderJobFilterControls();
   const q = $("job-search").value.trim().toLocaleLowerCase(LOCALE);
-  const list = jobsCache.filter((j) => (jobFilter === "all" || j.type === jobFilter)
-    && (!q || `${j.name} ${j.id}`.toLocaleLowerCase(LOCALE).includes(q)));
+  const sf = JOB_STATUS_F[jobView.status];
+  const list = sortJobs(jobsCache.filter((j) => (jobFilter === "all" || j.type === jobFilter)
+    && (!sf || sf(j)) && jobMatchesAuthor(j) && (!q || jobHaystack(j).includes(q))));
   // KA-13: keep keyboard focus on the same job across re-renders (polling refreshes the list)
   const focusedId = ul.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.id : null;
   ul.replaceChildren();
   if (list.length) ul.setAttribute("role", "listbox"); else ul.removeAttribute("role");
   if (!jobsCache.length) ul.append(el("li", { class: "empty", text: "Zatím žádné joby." }));
-  else if (!list.length) ul.append(el("li", { class: "empty", text: "Žádný job neodpovídá filtru." }));
+  else if (!list.length) {
+    ul.append(el("li", { class: "empty" }, el("span", { text: "Žádný job neodpovídá filtru." }),
+      el("button", { type: "button", class: "btn sm", text: "Zrušit filtr", onclick: resetJobFilter })));
+  }
   for (const j of list) {
     const pcb = j.type === "pcb";
     const li = el("li", { class: "job-item" + (selectedJobId === j.id ? " active" : ""), tabindex: "-1",
@@ -1421,15 +1514,14 @@ function markActiveJob() {
 }
 $("job-search").addEventListener("input", renderJobList);
 document.querySelectorAll("[data-filter]").forEach((b) => {
-  b.onclick = () => {
-    jobFilter = b.dataset.filter;
-    document.querySelectorAll("[data-filter]").forEach((x) => {
-      x.classList.toggle("on", x === b);
-      x.setAttribute("aria-pressed", x === b ? "true" : "false");
-    });
-    renderJobList();
-  };
+  b.onclick = () => { jobFilter = b.dataset.filter; saveJobView(); renderJobList(); };
 });
+$("job-f-status").onchange = (e) => { jobView.status = e.target.value; saveJobView(); renderJobList(); };
+$("job-f-author").onchange = (e) => { jobView.author = e.target.value; saveJobView(); renderJobList(); };
+$("job-f-sort").onchange = (e) => { jobView.sort = e.target.value; saveJobView(); renderJobList(); };
+// a remembered status / author filter is not hidden behind the collapsed disclosure
+if (jobView.status || jobView.author) $("job-filter").open = true;
+renderJobFilterControls();
 
 async function createJob(type) {
   const typed = $("new-job-name").value.trim();
