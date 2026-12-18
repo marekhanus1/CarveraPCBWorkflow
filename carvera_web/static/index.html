@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/extra.css">
 <link rel="stylesheet" href="/static/help.css">
+<link rel="stylesheet" href="/static/status-icons.css">
 <script src="/static/theme.js"></script>
 </head>
 <body>
@@ -95,8 +96,9 @@
       </div>
       <span class="spacer"></span>
       <span id="fake" class="chip test hidden" title="Fake server – žádný Controller ani stroj">Testovací režim</span>
-      <span id="conn" class="chip off">Odpojeno</span>
-      <span id="state" class="chip off">Odpojeno</span>
+      <!-- status indicators, variant A (status-icons.js): Carvera pictogram (link to Stav) + web link -->
+      <span id="state" class="si car s-off k-off" role="link" aria-label="Carvera odpojena – otevřít Stav"></span>
+      <span id="conn" class="si web s-muted k-ok" role="img" aria-label="Web připojen"></span>
       <button type="button" class="btn ghost icon-btn js-theme" id="btn-theme-top" aria-label="Vzhled: podle systému" title="Vzhled: podle systému"><svg class="i" aria-hidden="true"><use class="theme-ic" href="#i-auto"/></svg></button>
       <button type="button" id="btn-user" class="btn user-chip" aria-label="Kdo jsi? Nastavit jméno" title="Kdo jsi? Nastavit jméno"><svg class="i sm" aria-hidden="true"><use href="#i-user"/></svg><span class="lbl" id="user-chip-text">Kdo jsi?</span></button>
       <button type="button" id="btn-bug" class="btn" aria-label="Nahlásit problém" title="Nahlásit chybu – zapíše se do Chyby a nápady"><svg class="i sm" aria-hidden="true"><use href="#i-bug"/></svg><span class="lbl">Nahlásit problém</span></button>
@@ -134,7 +136,7 @@
               <div class="device-thumb"><svg class="i" aria-hidden="true"><use href="#i-cnc"/></svg></div>
               <div class="device-id"><div class="n" id="dev-name">Carvera</div><div class="s" id="dev-sub">–</div></div>
               <span class="spacer"></span>
-              <span class="chip off" id="dev-pill">Odpojeno</span>
+              <span class="si car s-off k-off" id="dev-pill" role="img" aria-label="Carvera odpojena"></span>
             </div>
             <div class="operator hidden" id="operator" role="status"></div>
             <div class="device-body">
@@ -757,6 +759,7 @@
 <script src="/static/vbit.js"></script>
 <script src="/static/stats.js"></script>
 <script src="/static/help.js"></script>
+<script src="/static/status-icons.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

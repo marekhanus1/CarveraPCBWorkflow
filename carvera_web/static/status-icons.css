@@ -1,0 +1,76 @@
+/* Status indicators – variant A "piktogram stroje" (design/stav-ikony/, built by status-icons.js).
+   Drawing colours ≥ 3:1 on the page / card in both themes, the word in --st-*-fg (≥ 4.5:1).
+   No pill, dot or tinted background; motion only while running / waiting / reconnecting. */
+:root {
+  --si-idle: #1f8f3c; --si-run: #e0571f; --si-tool: #b56200; --si-alarm: #c92e24; --si-off: #767676; --si-muted: #767676;
+  --si-track: #d6d6d6;
+}
+:root[data-theme="dark"] {
+  --si-idle: #73dc67; --si-run: #fa6831; --si-tool: #ffc107; --si-alarm: #f07a70; --si-off: #8f8f8f; --si-muted: #8f8f8f;
+  --si-track: #45484d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --si-idle: #73dc67; --si-run: #fa6831; --si-tool: #ffc107; --si-alarm: #f07a70; --si-off: #8f8f8f; --si-muted: #8f8f8f;
+    --si-track: #45484d;
+  }
+}
+.si.s-idle  { --g: var(--si-idle);  --t: var(--st-idle-fg); }
+.si.s-run   { --g: var(--si-run);   --t: var(--st-run-fg); }
+.si.s-tool  { --g: var(--si-tool);  --t: var(--st-tool-fg); }
+.si.s-alarm { --g: var(--si-alarm); --t: var(--st-alarm-fg); }
+.si.s-off   { --g: var(--si-off);   --t: var(--st-off-fg); }
+.si.s-muted { --g: var(--si-muted); --t: var(--muted); }
+
+.si { position: relative; display: inline-flex; align-items: center; gap: 8px; color: var(--fg); white-space: nowrap; flex: none; min-height: 30px; }
+.si.hidden { display: none; }
+#state.si { cursor: pointer; border-radius: var(--radius-sm, 4px); }
+#state.si:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.si svg.pic { flex: none; fill: none; stroke: var(--g); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.si svg.car { width: 28px; height: 28px; }
+.si svg.web { width: 28px; height: 24px; }
+.si svg.pic .thick { stroke-width: 2.2; }
+.si svg.pic .dash { stroke-dasharray: 2.2 1.8; }
+.si svg.pic .flute { stroke-width: 2.8; stroke-linecap: butt; stroke-dasharray: 1.25 1.25; animation: si-flute .35s linear infinite; }
+.si svg.pic .march { stroke-dasharray: 2 2; animation: si-march .8s linear infinite; }
+.si svg.pic .loose { animation: si-nudge 1.6s ease-in-out infinite; }
+@keyframes si-flute { to { stroke-dashoffset: -2.5; } }
+@keyframes si-march { to { stroke-dashoffset: -8; } }
+@keyframes si-nudge { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.si .tx { display: inline-flex; align-items: baseline; gap: 6px; }
+.si .t { font-weight: 600; font-size: var(--fs-base); font-variant-numeric: tabular-nums; }
+.si .s { font-size: var(--fs-md); color: var(--muted); font-variant-numeric: tabular-nums; }
+.si .t.short { display: none; }
+.si.s-alarm .t, .si.s-tool .t { color: var(--t); }
+.si.s-off .t { color: var(--t); font-weight: 500; }
+.si.web .t { color: var(--t); }
+.si.web.k-ok .t { font-weight: 500; }
+.si .s.hidden, .si .prog.hidden { display: none; }
+/* 2 px progress line under the indicator (running job) */
+.si .prog { position: absolute; left: 0; right: 0; bottom: -4px; height: 2px; background: var(--si-track); }
+.si .prog::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--p, 0%); background: var(--si-run); }
+.topbar .si + .si { margin-left: 8px; }
+.topbar #state.si { order: 0; }
+
+/* tablet: the quiet "Web připojen" is only the drawing (the word stays in aria-label / tooltip) */
+@media (min-width: 721px) and (max-width: 1100px) {
+  .topbar #conn.k-ok .tx { display: none; }
+  .topbar .si .s { display: none; }
+}
+/* phone: compact – short word, web only when something is wrong (as before) */
+@media (max-width: 720px) {
+  .si { gap: 5px; min-height: 28px; }
+  .si svg.car { width: 24px; height: 24px; }
+  .si .t:not(.short), .si .s { display: none; }
+  .si .t.short { display: inline; font-size: var(--fs-md); }
+  .si .prog { bottom: -3px; }
+  .topbar #conn.k-ok { display: none; }
+  .topbar #conn .tx { display: none; }
+  .topbar .si + .si { margin-left: 2px; }
+  .topbar #state.si { flex: 0 1 auto; min-width: 0; }
+  .topbar #state.si .tx { min-width: 0; overflow: hidden; }
+  .topbar #state.si .t.short { overflow: hidden; text-overflow: ellipsis; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .si svg.pic .flute, .si svg.pic .march, .si svg.pic .loose { animation: none; }
+}
