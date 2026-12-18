@@ -812,7 +812,7 @@ def _sd_base(meta: dict, outs: list, output: int) -> str:
 
 def _unique_board_name(meta: dict, name: str) -> str:
     """V5-10: a new board named like a design already in the job gets "test 2", "test 3" … (copies
-    are "test (2)"; a rename by the user may still repeat a name)."""
+    are "test ×2", V7-05; a rename by the user may still repeat a name)."""
     taken = {str(b.get("name") or "").casefold() for b in meta.get("boards") or [] if not b.get("copy_of")}
     if name.casefold() not in taken:
         return name
@@ -957,7 +957,8 @@ def _resolved(meta: dict, b: dict) -> dict:
     src = next((x for x in meta["boards"] if x["id"] == b["copy_of"]), None)
     if src is None:
         return b
-    return dict(b, name="%s (%d)" % (src["name"], b["copy_index"]), files=src["files"], size=src.get("size"),
+    # V7-05: a copy is "blink ×2" (a new design with the same name is "blink 2", _unique_board_name)
+    return dict(b, name="%s ×%d" % (src["name"], b["copy_index"]), files=src["files"], size=src.get("size"),
                 drill_sizes=src.get("drill_sizes"), problems=src.get("problems") or [],
                 checks=src.get("checks"))
 
@@ -2280,7 +2281,7 @@ class JobStore:
                     p = self._next_placement(meta, b.get("size"))
                     p["rot"] = b["placement"]["rot"]
                     meta["boards"].append({
-                        "id": "b%d" % meta["board_seq"], "name": "%s (%d)" % (b["name"], i), "copy_of": board_id,
+                        "id": "b%d" % meta["board_seq"], "name": "%s ×%d" % (b["name"], i), "copy_of": board_id,
                         "copy_index": i, "rev": b["rev"], "size": None, "drill_sizes": None, "placement": p,
                         "files": {"front": None, "back": None, "outline": None, "drills": []}})
                 sizes = self._sizes(meta)

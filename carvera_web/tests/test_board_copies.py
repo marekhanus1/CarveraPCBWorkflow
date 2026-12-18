@@ -30,7 +30,7 @@ def test_create_reduce_and_names(tmp_path):
             b1, c2, c3 = job["boards"]
             assert b1["copies"] == 3 and "copy_of" not in b1
             assert (c2["copy_of"], c2["copy_index"], c3["copy_index"]) == ("b1", 2, 3)
-            assert c2["name"] == "test (2)" and c3["name"] == "test (3)"
+            assert c2["name"] == "test ×2" and c3["name"] == "test ×3"
             # copies show the files / size / drill sizes of their design
             assert c2["files"] == b1["files"] and c2["size"] == size and c2["drill_sizes"] == b1["drill_sizes"]
             assert c2["placement"]["x"] == pytest.approx(size["w"] + 3, abs=0.01)
@@ -44,7 +44,7 @@ def test_create_reduce_and_names(tmp_path):
             assert lst[0]["board_count"] == 3 and lst[0]["design_count"] == 1
             # rename of the design renames the copies
             job = await env.call("POST", "/api/jobs/%s/boards/b1/rename" % jid, {"name": "Blik"})
-            assert [b["name"] for b in job["boards"]] == ["Blik", "Blik (2)", "Blik (3)"]
+            assert [b["name"] for b in job["boards"]] == ["Blik", "Blik ×2", "Blik ×3"]
             # fewer pieces: the highest-numbered copy goes first
             job = await env.call("POST", copies_url(jid), {"count": 2})
             assert [b["id"] for b in job["boards"]] == ["b1", c2["id"]] and job["boards"][0]["copies"] == 2
