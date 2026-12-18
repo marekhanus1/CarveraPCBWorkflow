@@ -531,9 +531,8 @@
       ${photo("pocatek-laser-roh", "Makro: červený laserový bod přesně na levém dolním rohu cuprextitu.")}` },
     { t: "Nastavit počátek X a Y", s: "Set Origin → Current Pos", b: `
       <p>V Controlleru ${ui("Set Origin")} → záložka ${ui("Auto-Set By Offset")} → ${ui("Current Pos")}, X a Y Offset 0 → ${ui("Ok")}. Počátek se nastaví hned. ${verify()}</p>
-      <p>Laserový bod je od osy vřetena posunutý – počátek má být tam, kam svítil laser. ${verify("Ověř na stroji, že Controller posun laseru započítá: po nastavení počátku a vypnutí laseru najeď nástrojem na X0 Y0 a zkontroluj, že stojí nad rohem.")}</p>
+      <p>Laserový bod je od osy vřetena posunutý – počátek má být tam, kam svítil laser. ${verify("Ověř na stroji, že Controller posun laseru započítá: po nastavení počátku najeď nástrojem na X0 Y0 a zkontroluj, že stojí nad rohem.")}</p>
       ${photo("controller-origin", "Snímek obrazovky Controlleru: okno Set Origin, záložka Auto-Set By Offset, zvolené Current Pos.", { wide: true })}` },
-    { t: "Vypnout laser", s: "před nástrojem a spuštěním", b: `<p>Laser před spuštěním programu vypni – zřejmě stejně, dvojím klepnutím na spodek probe. ${verify("Ověř na stroji, jak se laser vypíná (dvojí klepnutí na spodek probe / výměna nástroje).")}</p>` },
     { t: "Výška Z a autolevel", s: "povrch mědi = Z0", b: `
       <p>Nulová výška je povrch mědi. Změř ji podle zvyklosti – ${ui("ZProbe…")} na cuprextitu – a při spuštění programu zapni ${ui("Auto Leveling")} pro oblast desky. Izolace V-bitem je na výšku citlivá. ${verify()}</p>
       <p class="hp-only-double">U strany B počátek X a Y neměň; Z můžeš změřit znovu.</p>` },
