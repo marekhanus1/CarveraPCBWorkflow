@@ -193,6 +193,7 @@ function jbReset(jobId) {
   JB.layout = null;
   JB.outPrev = null; JB.outSel = 0; JB.outSig = "";
   JB.open = {}; JB.adding = false; JB.importStale = false; JB.srcSkipped = [];
+  JB.stockPick = false; JB.stockErr = ""; JB.stockBusy = false; JB_STOCK.sig = "";
   JB.selSaving = false; JB.sumSig = ""; // a pending save of the previous job still goes out (its own values)
   $("boards").replaceChildren();
   delete $("import-report").dataset.sig;
@@ -407,6 +408,7 @@ function jbRender(j, reset) {
     }
     JB.layout.update(j);
   }
+  jbRenderStock(j);
   jbRenderDouble(j);
   jbSdNames(j);
   jbHeadTip(j);
@@ -868,6 +870,7 @@ function jbToolName(role) {
 }
 // why "Vygenerovat" cannot run now: {step, text} or null (the button is disabled and says why)
 function jbGenBlock(j, st, ctx) {
+  if (j.stock_problem) return { step: "layout", text: String(j.stock_problem) };
   if (st.src === "miss" || st.src === "fix") {
     const b = ctx.boards.find((x) => { const s = jbBoardState(j, x); return s === "miss" || s === "fix"; });
     const issue = b ? jbBoardIssue(j, b) : "";
@@ -960,13 +963,14 @@ function jbSteps(j) {
   if (!unlocked || !boards.length) { st.layout = "lock"; sum.layout = "Nejdřív nahraj podklady (krok 1)."; }
   else if (multi || j.double_sided) {
     st.layout = layoutErr ? "fix" : !stock ? "warn" : "ok";
-    sum.layout = stock ? (layoutErr ? `${layoutIssue || "Desky se překrývají nebo leží mimo cuprextit."} · ` : "") + `${jbCountText(j)} na cuprextitu ${jbStockText(j.stock)}`
+    sum.layout = stock ? (layoutErr ? `${layoutIssue || "Desky se překrývají nebo leží mimo cuprextit."} · ` : "") + `${jbCountText(j)} na ${jbStockLabel(j)}`
       : `Nastav rozměr cuprextitu a rozmísti ${multi ? "desky" : "desku"}.`;
   } else {
     st.layout = layoutErr ? "fix" : "ok";
     const sz = jbSizeText(boards[0]);
-    sum.layout = (layoutErr && layoutIssue ? `${layoutIssue} · ` : "") + `1 deska${sz ? ", " + sz : ""}` + (stock ? ` · cuprextit ${jbStockText(j.stock)} · work origin v rohu cuprextitu` : " · work origin v levém dolním rohu desky");
+    sum.layout = (layoutErr && layoutIssue ? `${layoutIssue} · ` : "") + `1 deska${sz ? ", " + sz : ""}` + (stock ? ` · na ${jbStockLabel(j)} · work origin v rohu cuprextitu` : " · work origin v levém dolním rohu desky");
   }
+  if (j.stock_problem && st.layout !== "lock") { st.layout = "fix"; sum.layout = `${j.stock_problem} · ${sum.layout}`; }
   if (layoutDirty && st.layout !== "lock") {
     const le = typeof JB.layout.lastError === "function" ? JB.layout.lastError() : "";
     st.layout = "dirty";
@@ -1036,7 +1040,8 @@ function jbSteps(j) {
   const auto = {
     src: (st.src !== "ok" && st.src !== "warn") || JB.adding || (!j.ready && !gen),
     tools: st.tools === "chg" || st.tools === "fix" || (unlocked && !j.ready && !gen && st.tools !== "ok" ? true : unlocked && !j.ready && !j.error && j.status === "draft"),
-    layout: st.layout === "dirty" || st.layout === "fix" || (unlocked && (multi || !!j.double_sided) && !j.ready),
+    layout: st.layout === "dirty" || st.layout === "fix" || (unlocked && (multi || !!j.double_sided) && !j.ready)
+      || (unlocked && !j.ready && !j.stock_mode && (JB_STOCK.list || []).some((s) => s.status === "active")),
     opts: st.opts === "miss" || st.opts === "chg" || st.opts === "fix",
     gen: unlocked,
     send: !!j.ready && !outdated,
@@ -1425,7 +1430,7 @@ function jbRenderSummary(j, outdated) {
   box.classList.toggle("hidden", !show);
   if (!show) { box.replaceChildren(); JB.sumSig = ""; return; }
   const last = jbLastSend(j, 0); // V6-01: only an upload of the current program counts
-  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last, j.generate_finished, j.double_sided, j.upload_stale, j.stock, (j.uploads || []).slice(-1)[0]]);
+  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last, j.generate_finished, j.double_sided, j.upload_stale, j.stock, j.stock_mode, (j.uploads || []).slice(-1)[0]]);
   if (sig === JB.sumSig) { jbUpdateSendButtons(); return; }
   JB.sumSig = sig;
   const parts = [];
@@ -1485,7 +1490,12 @@ function jbRenderSummary(j, outdated) {
 // JA-09: "Work origin = levý dolní roh desky / cuprextitu (značka 0,0 v náhledu) …" (cwOriginText, layout-editor.js)
 function jbOriginText(j) {
   const stock = !!(j && j.stock && j.stock.w > 0 && j.stock.h > 0);
-  return typeof cwOriginText === "function" ? cwOriginText(stock) : "";
+  return typeof cwOriginText === "function" ? cwOriginText(stock, !!(stock && j.stock_mode === "used")) : "";
+}
+// "cuprextitu 100 × 160 mm" / "cuprextitu Cuprextit 2 (100 × 160 mm, rozpracovaný)" – step 3 summary
+function jbStockLabel(j) {
+  const info = j.stock_mode === "used" && j.stock_info && !j.stock_info.missing ? j.stock_info : null;
+  return info ? `rozpracovaném cuprextitu ${info.name} (${jbStockText(j.stock)})` : `cuprextitu ${jbStockText(j.stock)}`;
 }
 function jbOriginLine(j) { return el("div", { class: "hint jb-origin", text: jbOriginText(j) }); }
 // V7-01: SD file of THIS program (sd_name = sent current revision, else the name pattern); a file of an
@@ -1855,4 +1865,200 @@ function jbRenderRuns(j) {
 function jbRunsChanged() {
   JB.runsAt = 0;
   if (currentJob && currentJob.id === selectedJobId) jbRenderRuns(currentJob);
+}
+
+// ---------------------------------------------------------------- step 3: reused stock (cuprextit evidence)
+// A stock piece stays glued on the bed between jobs; the server remembers where earlier jobs cut (GET
+// /api/stocks). First choice: continue on an active piece (its free part, origin unchanged), second: a new
+// piece (recorded after its first run). Job: POST /layout {stock_mode: null|"new"|"used", stock_id}.
+// "Možná vyfrézováno" areas (a stopped run) are confirmed / removed here; "Vyřadit" = a new piece glued on.
+const JB_STOCK = { list: null, ts: 0, loading: null, err: "", sig: "" };
+function jbStocksLoad(force) {
+  if (JB_STOCK.loading) return JB_STOCK.loading;
+  if (!force && JB_STOCK.list && Date.now() - JB_STOCK.ts < 15000) return Promise.resolve(JB_STOCK.list);
+  JB_STOCK.loading = api("GET", "/api/stocks").then((r) => {
+    JB_STOCK.list = Array.isArray(r && r.stocks) ? r.stocks : [];
+    JB_STOCK.def = (r && r.default_size) || { w: 100, h: 160 };
+    JB_STOCK.ts = Date.now(); JB_STOCK.err = "";
+    return JB_STOCK.list;
+  }).catch((e) => { JB_STOCK.err = (e && e.message) || "evidence se nenačetla"; JB_STOCK.ts = Date.now(); return JB_STOCK.list || []; })
+    .finally(() => {
+      JB_STOCK.loading = null;
+      // the step 3 header / auto-open depends on whether an active piece exists
+      if (currentJob && currentJob.id === JB.jobId && currentJob.type === "pcb") { jbRenderStock(currentJob); jbSteps(currentJob); }
+    });
+  return JB_STOCK.loading;
+}
+function jbStockFree(s) { return `volné ~${jbN(Math.round(+s.free_pct || 0), 0)} %`; }
+function jbStockSize(s) { return jbStockText({ w: s.w, h: s.h }); }
+// mini map of a stock piece: outline + used areas (hatched; dashed = "možná")
+function jbStockMap(s, cls, size = 40) {
+  const NS = "http://www.w3.org/2000/svg";
+  const W = +s.w || 1, H = +s.h || 1, k = size / Math.max(W, H);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("class", "jb-stock-map" + (cls ? " " + cls : ""));
+  svg.setAttribute("viewBox", `-1 -1 ${W * k + 2} ${H * k + 2}`);
+  svg.setAttribute("width", String(Math.round(W * k + 2))); svg.setAttribute("height", String(Math.round(H * k + 2)));
+  svg.setAttribute("aria-hidden", "true");
+  const r = (x, y, w, h, c) => { const e = document.createElementNS(NS, "rect"); e.setAttribute("x", x); e.setAttribute("y", y); e.setAttribute("width", Math.max(w, 0.5)); e.setAttribute("height", Math.max(h, 0.5)); e.setAttribute("class", c); svg.append(e); };
+  r(0, 0, W * k, H * k, "st");
+  for (const a of s.areas || []) r(a.x0 * k, (H - a.y1) * k, (a.x1 - a.x0) * k, (a.y1 - a.y0) * k, a.status === "maybe" ? "ar maybe" : "ar");
+  return svg;
+}
+function jbStockHost() {
+  let h = $("stock-choice");
+  if (!h) {
+    h = el("div", { id: "stock-choice", class: "jb-stock" });
+    const host = $("layout-host");
+    host.parentElement.insertBefore(h, host);
+  }
+  return h;
+}
+async function jbStockSet(body, note) {
+  const j = currentJob;
+  if (!j || JB.busy) return;
+  JB.stockBusy = true;
+  jbRenderStock(j);
+  try {
+    if (JB.layout && typeof JB.layout.flush === "function") await JB.layout.flush();
+    let job = jbUnwrap(await jbPost("/layout", body));
+    // continuing on a used piece: the board usually sits on an old hole at 0,0 – arrange it into the free part
+    if (body.stock_mode === "used" && (job.layout_messages || []).some((m) => m && m.code === "board_on_used_area")) {
+      try { job = jbUnwrap(await jbPost("/layout/auto", { allow_rotate: true })); } catch (e) { /* the layout check says what is wrong */ }
+    }
+    JB.stockPick = false; JB.stockErr = "";
+    jbApply(job);
+  } catch (e) { JB.stockErr = (note || "Cuprextit") + ": " + e.message; }
+  finally { JB.stockBusy = false; if (currentJob) jbRenderStock(currentJob); }
+}
+async function jbStockAction(method, path, body, msg) {
+  try { await api(method, path, body); JB.stockErr = ""; }
+  catch (e) { JB.stockErr = (msg || "Evidence cuprextitů") + ": " + e.message; }
+  await jbStocksLoad(true);
+  // the job's obstacles / layout check come with the job
+  if (currentJob && currentJob.id === JB.jobId) {
+    try { jbApply(await api("GET", jobUrl(currentJob.id))); } catch (e) { /* next refresh */ }
+  }
+}
+function jbStockMaybeRows(s) {
+  const maybe = (s.areas || []).filter((a) => a.status === "maybe");
+  const byJob = new Map();
+  for (const a of maybe) { const k = a.job_id || a.job_name || "?"; if (!byJob.has(k)) byJob.set(k, []); byJob.get(k).push(a); }
+  const RES = { aborted: "byl zastaven", alarm: "skončil alarmem", disconnected: "se přerušil (odpojení)" };
+  return [...byJob.values()].map((areas) => {
+    const a = areas[0];
+    const yes = el("button", { type: "button", class: "btn sm" }, "Ano, vyfrézováno");
+    yes.onclick = () => Promise.all(areas.map((x) => api("POST", `/api/stocks/${encodeURIComponent(s.id)}/areas/${x.id}`, { status: "used" })))
+      .catch((e) => { JB.stockErr = "Potvrzení: " + e.message; }).then(() => jbStockAction("GET", "/api/stocks"));
+    const no = el("button", { type: "button", class: "btn sm ghost" }, "Ne, je volná");
+    no.onclick = () => Promise.all(areas.map((x) => api("DELETE", `/api/stocks/${encodeURIComponent(s.id)}/areas/${x.id}`)))
+      .catch((e) => { JB.stockErr = "Odebrání: " + e.message; }).then(() => jbStockAction("GET", "/api/stocks"));
+    return el("div", { class: "jb-stock-maybe" },
+      el("span", { text: `Job „${a.job_name || "?"}“ ${RES[a.result] || "se nedokončil"} – je jeho plocha vyfrézovaná?` }), yes, no);
+  });
+}
+function jbRenderStock(j) {
+  const host = jbStockHost();
+  const boards = jbBoards(j) || [];
+  if (!boards.length || j.type !== "pcb") { host.replaceChildren(); host.classList.add("hidden"); return; }
+  host.classList.remove("hidden");
+  if (!JB_STOCK.list && !JB_STOCK.loading) { jbStocksLoad(); }
+  else if (Date.now() - JB_STOCK.ts > 15000 && !JB_STOCK.loading) jbStocksLoad();
+  const list = JB_STOCK.list || [];
+  const active = list.filter((s) => s.status === "active");
+  const mode = j.stock_mode || null;
+  const info = j.stock_info || null;
+  const sig = JSON.stringify([j.id, mode, j.stock_id, j.stock, j.double_sided, j.stock_problem, info && [info.free_pct, info.status, info.areas && info.areas.length, info.maybe, info.name],
+    list.map((s) => [s.id, s.name, s.status, s.free_pct, s.maybe, s.areas.length]), JB.stockPick, JB.stockBusy, JB.stockErr, JB_STOCK.err, !!JB_STOCK.list]);
+  if (sig === JB_STOCK.sig && host.childNodes.length) return;
+  JB_STOCK.sig = sig;
+  const kids = [];
+  const dbl = !!j.double_sided;
+  const pick = JB.stockPick || !mode;
+  if (!pick) {
+    // the chosen piece in one line + "Změnit"
+    const change = el("button", { type: "button", class: "btn sm ghost" }, "Změnit");
+    change.onclick = () => { JB.stockPick = true; jbRenderStock(currentJob); };
+    if (mode === "used" && info && !info.missing) {
+      kids.push(el("div", { class: "jb-stock-line" }, jbStockMap(info, "", 28), el("span", { class: "jb-stock-k", text: "Cuprextit" }),
+        el("b", { text: info.name }), el("span", { class: "hint", text: `${jbStockSize(info)} · ${jbStockFree(info)}` + (info.jobs ? ` · ${info.jobs} ${jbPlural(info.jobs, "předchozí job", "předchozí joby", "předchozích jobů")}` : "") }), change));
+      kids.push(...jbStockMaybeRows(info));
+    } else if (mode === "used") {
+      kids.push(el("div", { class: "jb-stock-line" }, el("span", { class: "jb-stock-k", text: "Cuprextit" }), el("span", { class: "hint bad", text: "už není v evidenci" }), change));
+    } else {
+      kids.push(el("div", { class: "jb-stock-line" }, el("span", { class: "jb-stock-k", text: "Cuprextit" }), el("b", { text: "nový" }),
+        el("span", { class: "hint", text: `${j.stock ? jbStockText(j.stock) + " · " : ""}po doběhnutí úlohy se zapíše do evidence – další job může použít zbytek` }), change));
+    }
+  } else {
+    // choice: continue on an active piece first, then a new one
+    const opts = [];
+    for (const s of active.slice(0, 4)) {
+      const b = el("button", { type: "button", class: "jb-stock-opt" + (mode === "used" && j.stock_id === s.id ? " on" : ""), "aria-pressed": String(mode === "used" && j.stock_id === s.id) },
+        jbStockMap(s, "", 48), el("span", { class: "jb-stock-opt-t" }, el("b", { text: `Pokračovat na ${s.name}` }), el("span", { class: "hint", text: `${jbStockSize(s)} · ${jbStockFree(s)}` + (s.maybe ? " · čeká na potvrzení" : "") })));
+      b.disabled = !!JB.stockBusy || dbl;
+      if (dbl) b.title = "Oboustrannou desku zatím jen na nový cuprextit (při otáčení se cuprextit odlepí).";
+      b.onclick = () => jbStockSet({ stock_mode: "used", stock_id: s.id }, "Pokračovat na cuprextitu");
+      opts.push(b);
+    }
+    const nb = el("button", { type: "button", class: "jb-stock-opt" + (mode === "new" ? " on" : ""), "aria-pressed": String(mode === "new") },
+      el("span", { class: "jb-stock-new", "aria-hidden": "true", text: "+" }),
+      el("span", { class: "jb-stock-opt-t" }, el("b", { text: active.length ? "Nový cuprextit" : "Nový cuprextit do evidence" }),
+        el("span", { class: "hint", text: `${jbStockText(j.stock && mode !== "used" ? j.stock : (JB_STOCK.def || { w: 100, h: 160 }))} – rozměr změníš níž` })));
+    nb.disabled = !!JB.stockBusy;
+    nb.onclick = () => jbStockSet(mode === "used" || !j.stock ? { stock_mode: "new", stock: { w: +(JB_STOCK.def || {}).w || 100, h: +(JB_STOCK.def || {}).h || 160 } } : { stock_mode: "new" }, "Nový cuprextit");
+    opts.push(nb);
+    kids.push(el("div", { class: "jb-stock-k2", text: active.length ? "Na čem budeš frézovat?" : "Cuprextit" }));
+    kids.push(el("div", { class: "jb-stock-opts" }, ...opts));
+    const notes = [];
+    if (active.length) notes.push("Rozpracovaný cuprextit zůstává nalepený – nové desky se rozmístí do volné části, díry po předchozích jobech jsou šrafované.");
+    else notes.push("Web si po doběhnutí úlohy zapamatuje, kde jsou díry, a další job pak může dofrézovat zbytek cuprextitu.");
+    if (dbl && active.length) notes.push("Oboustrannou desku zatím jen na nový cuprextit.");
+    kids.push(el("p", { class: "hint", text: notes.join(" ") }));
+    const row = el("div", { class: "btnrow" });
+    if (mode) {
+      const cancel = el("button", { type: "button", class: "btn sm ghost" }, JB.stockPick ? "Zpět" : "Bez evidence");
+      cancel.onclick = () => { JB.stockPick = false; jbRenderStock(currentJob); };
+      row.append(cancel);
+      if (JB.stockPick) {
+        const off = el("button", { type: "button", class: "btn sm ghost" }, "Bez evidence");
+        off.title = "Jako dřív – plocha se nikam nezapisuje.";
+        off.onclick = () => jbStockSet({ stock_mode: null }, "Bez evidence");
+        row.append(off);
+      }
+    }
+    if (row.childNodes.length) kids.push(row);
+  }
+  // the evidence itself: retire a piece ("vzal jsem nový"), pending decisions of other pieces
+  if (list.length) {
+    const det = el("details", { class: "jb-stock-ev" });
+    det.open = !!JB.stockEvOpen;
+    det.addEventListener("toggle", () => { JB.stockEvOpen = det.open; });
+    const retired = list.length - active.length;
+    det.append(el("summary", { text: `Evidence cuprextitů · ${active.length} ${jbPlural(active.length, "rozpracovaný", "rozpracované", "rozpracovaných")}` + (retired ? `, ${retired} ${jbPlural(retired, "vyřazený", "vyřazené", "vyřazených")}` : "") }));
+    const ul = el("ul", { class: "jb-stock-list" });
+    for (const s of active) {
+      const ret = el("button", { type: "button", class: "btn sm ghost" }, "Vyřadit");
+      ret.title = "Cuprextit je spotřebovaný nebo jsi nalepil nový – další joby ho už nenabídnou.";
+      ret.onclick = async () => {
+        if (!await jbConfirm("Vyřadit cuprextit?", `${s.name} (${jbStockSize(s)}, ${jbStockFree(s)}) se už nebude nabízet. Joby, které na něm čekají, bude potřeba přepnout na jiný cuprextit.`, "Vyřadit")) return;
+        jbStockAction("POST", `/api/stocks/${encodeURIComponent(s.id)}`, { status: "retired" }, "Vyřazení");
+      };
+      const li = el("li", { class: "jb-stock-item" }, jbStockMap(s),
+        el("div", { class: "jb-stock-item-t" }, el("b", { text: s.name }),
+          el("div", { class: "hint", text: `${jbStockSize(s)} · ${jbStockFree(s)} · ${s.jobs} ${jbPlural(s.jobs, "job", "joby", "jobů")}` + (s.created_at ? ` · od ${fmtDate(Date.parse(s.created_at) / 1000)}` : "") }),
+          ...(s.id !== j.stock_id ? jbStockMaybeRows(s) : [])), ret);
+      ul.append(li);
+    }
+    for (const s of list.filter((x) => x.status !== "active").slice(0, 5)) {
+      const back = el("button", { type: "button", class: "btn sm ghost" }, "Vrátit");
+      back.title = "Cuprextit je pořád na stroji – zase ho nabízet.";
+      back.onclick = () => jbStockAction("POST", `/api/stocks/${encodeURIComponent(s.id)}`, { status: "active" }, "Vrácení");
+      ul.append(el("li", { class: "jb-stock-item off" }, jbStockMap(s),
+        el("div", { class: "jb-stock-item-t" }, el("span", { text: s.name }), el("div", { class: "hint", text: `${jbStockSize(s)} · vyřazený` })), back));
+    }
+    det.append(ul);
+    kids.push(det);
+  }
+  if (JB.stockErr || JB_STOCK.err) kids.push(el("p", { class: "hint bad", role: "status", text: JB.stockErr || ("Evidence cuprextitů: " + JB_STOCK.err) }));
+  host.replaceChildren(...kids);
 }

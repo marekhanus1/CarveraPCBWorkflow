@@ -796,6 +796,8 @@ async def send_to_carvera(request):
         entry = {"ts": time.time(), "file": name, "remote": "/sd/gcodes/" + name, "status": "uploading",
                  "size": info["size"], "sha256": info["sha256"], "output": output,
                  "program_rev": info.get("program_rev")}  # V6-01: which program version went to the SD
+        if info.get("stock_plan"):
+            entry["stock_plan"] = info["stock_plan"]  # reused stock: the run of this file records its areas
         try:
             store.record_upload(job_id, entry)
         except BaseException:
@@ -820,6 +822,67 @@ async def send_to_carvera(request):
     res.update(ok=True, file=name, remote=entry["remote"], output=output,
                message="Soubor %s se nahrává do Carvery; po dokončení bude vybraný v Controlleru — spusť úlohu tam." % name)
     return _json(res)
+
+
+# ------------------------------------------------------------------ stock evidence (cuprextit)
+@handle_errors
+async def list_stocks(request):
+    """GET /api/stocks -> {"stocks": [...], "default_size": {"w", "h", "t"}} (active first, newest first)."""
+    stocks = request.app[JOBS_KEY].stocks
+    return _json({"stocks": await _io(request, stocks.list), "default_size": stocks.default_size()})
+
+
+@body_kind("json")
+@handle_errors
+async def create_stock(request):
+    """POST /api/stocks {"name"?, "w", "h", "t"?} – a piece of stock entered by hand."""
+    body = await _body(request)
+    return _json(await _io(request, request.app[JOBS_KEY].stocks.create, body, request_user(request)), status=201)
+
+
+@body_kind("json")
+@handle_errors
+async def update_stock(request):
+    """POST /api/stocks/{id} {"name"?, "status"?: "active"|"retired"} (retired = a new piece was glued on)."""
+    body = await _body(request)
+    return _json(await _io(request, request.app[JOBS_KEY].stocks.update, request.match_info["stock_id"], body))
+
+
+@body_kind("json")
+@handle_errors
+async def delete_stock(request):
+    await _io(request, request.app[JOBS_KEY].stocks.delete, request.match_info["stock_id"])
+    return _json({"ok": True})
+
+
+@body_kind("json")
+@handle_errors
+async def set_stock_area(request):
+    """POST /api/stocks/{id}/areas/{area_id} {"status": "used"|"maybe"} – confirm a possibly used area."""
+    body = await _body(request)
+    m = request.match_info
+    return _json(await _io(request, request.app[JOBS_KEY].stocks.set_area, m["stock_id"], m["area_id"],
+                           body.get("status")))
+
+
+@body_kind("json")
+@handle_errors
+async def delete_stock_area(request):
+    """DELETE /api/stocks/{id}/areas/{area_id} – the area is free after all."""
+    m = request.match_info
+    return _json(await _io(request, request.app[JOBS_KEY].stocks.remove_area, m["stock_id"], m["area_id"]))
+
+
+def stock_run_listener(jobs: JobStore):
+    """Hub listener: the end of a machine run (history `history_run_ended`) updates the stock evidence
+    (jobs.on_run_ended) in a short worker thread – the hub calls listeners on the producer thread."""
+
+    def on_event(ev: dict) -> None:
+        if ev.get("type") != "history_run_ended" or not isinstance(ev.get("run"), dict):
+            return
+        threading.Thread(target=jobs.on_run_ended, args=(ev["run"],), name="stock-run", daemon=True).start()
+
+    return on_event
 
 
 # ------------------------------------------------------------------ tool library
@@ -1001,6 +1064,8 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     security.install(app, security_cfg or security.SecurityConfig.for_bind("127.0.0.1", 8765))
     jobs = jobs or JobStore()
     hub.add_listener(jobs.on_hub_event)
+    stock_listener = stock_run_listener(jobs)
+    hub.add_listener(stock_listener)
     app[HUB_KEY] = hub
     app[ADAPTER_KEY] = adapter
     app[JOBS_KEY] = jobs
@@ -1053,6 +1118,12 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     r.add_get("/api/jobs/{job_id}/outputs/{n}/preview.svg", output_preview)
     r.add_get("/api/jobs/{job_id}/outputs/{n}/gcode", download_gcode)
     r.add_post("/api/jobs/{job_id}/clone", clone_job)
+    r.add_get("/api/stocks", list_stocks)
+    r.add_post("/api/stocks", create_stock)
+    r.add_post("/api/stocks/{stock_id}", update_stock)
+    r.add_delete("/api/stocks/{stock_id}", delete_stock)
+    r.add_post("/api/stocks/{stock_id}/areas/{area_id}", set_stock_area)
+    r.add_delete("/api/stocks/{stock_id}/areas/{area_id}", delete_stock_area)
     r.add_get("/api/library", get_library)
     r.add_post("/api/library/tools", add_tool)
     r.add_put("/api/library/tools/{tool_id}", update_tool)
@@ -1089,6 +1160,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
 
     async def _on_cleanup(app):
         hub.remove_listener(jobs.on_hub_event)
+        hub.remove_listener(stock_listener)
         app[STATE_KEY]["gen_executor"].shutdown(wait=False, cancel_futures=True)
         app[STATE_KEY]["io_executor"].shutdown(wait=False, cancel_futures=True)
 
