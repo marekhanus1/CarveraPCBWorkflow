@@ -1,4 +1,4 @@
-// Status indicators of the header (variant A "piktogram stroje", design/stav-ikony/):
+// Status indicators of the header (variant A "piktogram stroje"):
 // Carvera = outline of the machine (cabinet, gantry, spindle, table) + a word, Web = hub box – line – monitor.
 // The shape carries the meaning, colour only helps: dashed outline = disconnected, spindle down with a
 // turning bit = running, two bars = paused, spindle without a bit and the bit beside it = tool change,

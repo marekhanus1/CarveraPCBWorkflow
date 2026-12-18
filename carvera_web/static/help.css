@@ -1,5 +1,5 @@
 /* Nápověda (help.js) – everything scoped under #view-napoveda, class names hp-*.
-   Flat (Prusa-like): 1 px lines, 4 px corners, no shadows; orange only for actions,
+   Flat theme: 1 px lines, 4 px corners, no shadows; orange only for actions,
    highlights in the drawings use the info blue. Works in both themes via the style.css variables. */
 #view-napoveda {
   --hp-r: var(--radius-xs);

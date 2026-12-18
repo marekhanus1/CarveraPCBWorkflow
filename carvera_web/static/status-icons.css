@@ -1,4 +1,4 @@
-/* Status indicators – variant A "piktogram stroje" (design/stav-ikony/, built by status-icons.js).
+/* Status indicators – variant A "piktogram stroje" (built by status-icons.js).
    Drawing colours ≥ 3:1 on the page / card in both themes, the word in --st-*-fg (≥ 4.5:1).
    No pill, dot or tinted background; motion only while running / waiting / reconnecting. */
 :root {

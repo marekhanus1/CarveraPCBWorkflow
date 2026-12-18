@@ -15,3 +15,5 @@ carvera_web/bugreports/
 carvera_web/run/
 carvera_web/feedback/
 carvera_web/history/
+# local design / UX working notes (not in git)
+carvera_web/design/
