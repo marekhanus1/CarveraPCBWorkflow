@@ -290,6 +290,15 @@ přes HTTP jen banner + zvuk, dokud je stránka otevřená. Pokud je zapnutý fi
 – ověř `sudo ufw status`), povol port jen z domácí sítě, např.
 `sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp` (rozsah uprav podle své sítě).
 
+### Vzdálený přístup přes relay (volitelné)
+
+Místo otevírání LAN jde hub zpřístupnit přes relay server (samostatný projekt s přihlášením a HTTPS):
+hub sám otevře **odchozí** spojení, na notebooku se nic nového neotevírá a bind zůstává `127.0.0.1`
+(s relay LAN bind nedoporučuji). Výchozí vypnuto (`CARVERA_WEB_UPLINK=0`). Token do souboru `chmod 600`,
+klíče `CARVERA_WEB_UPLINK*` do `deploy/carvera-web.conf`, restart jen přes `deploy/carvera-web-restart.sh`,
+když stroj nic nedělá – postup, kontrola (`/api/health`, `uplink connected` v logu) a vypnutí v
+[`deploy/README.md`](README.md#vzdálený-přístup-přes-relay-uplink).
+
 ## 9. Automatický start po přihlášení a ikony na ploše
 
 Až první spuštění funguje (a Controller má `reconnect_method = usb`, krok 7):

@@ -39,13 +39,20 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
   notifikace, joby (PCB přes `pcbcam` / obecný G-code; nahrání souborů / ZIP / složky, více desek, rozmístění,
   oboustranná deska, náhledy SVG, výstupy po stranách, „Opakovat“ = klon jobu), knihovna nástrojů, nástěnka
   „Chyby a nápady“ (`feedback.py`, chyby automaticky s diagnostickým bugreportem), Historie a statistika
-  (`history.py`: běhy stroje z událostí hubu → `history.jsonl`, opotřebení nástrojů, `/api/stats` záměrně bez rozpadu podle uživatelů/týmů; SSE `history_run_ended`),
-  Kalkulačka V-bitu (jen frontend). Identifikace uživatele bez přihlášení:
-  hlavička `X-CW-User` (jméno + nepovinný tým) → `created_by`/`uploaded_by` u jobů, `operator`/`last_upload` ve stavu.
+  (`history.py`: běhy stroje z událostí hubu → `history.jsonl`, opotřebení nástrojů, `/api/stats` záměrně bez rozpadu podle uživatelů; SSE `history_run_ended`),
+  Kalkulačka V-bitu (jen frontend). Identita uživatele `{name, email}` (týmy zrušené, starší data s `team`
+  se načtou bez něj): lokálně jen jméno z hlavičky `X-CW-User` (bez přihlášení, `email` `null`), přes relay
+  jméno + e-mail z firemního loginu relay (`X-CW-User` se pak ignoruje) → `created_by`/`uploaded_by` u jobů,
+  `operator`/`last_upload` ve stavu, nástěnka, historie.
+  **Vzdálený přístup přes relay** (samostatný projekt, není v tomto repu): `uplink.py` = uplink agent, notebook
+  sám otevře **odchozí** WebSocket na relay a její požadavky přehrává na loopbacku přes `security_middleware`
+  (hlavičky `X-CW-Relay` = tajemství procesu, `X-CW-Relay-User`). Výchozí vypnuto (`CARVERA_WEB_UPLINK=0`),
+  přes relay jen `/`, `/static/*`, `/favicon.ico` a `/api/*` kromě `/api/fake/*`, tělo ≤ 95 MiB (větší soubory
+  dělené nahrávání `uploads.py`, `/api/uploads` + `upload_ref`). Stav uplinku `/api/health`, `/api/info.uplink`.
   Jediná akce se strojem = nahrání souboru na SD (`/sd/gcodes`) přes Controller.
-  Soubory: `adapter.py`, `core.py`, `server.py`, `security.py`, `jobs.py`, `bugreport.py`, `feedback.py`,
-  `history.py`, `logsetup.py`, `fake_adapter.py`, `fake_server.py`, `static/` (vanilla JS, bez build kroku;
-  `app.js` + moduly stránek `jobs-board.js`, `preview.js`, `layout-editor.js`, `stats.js`, `vbit.js`).
+  Soubory: `adapter.py`, `core.py`, `server.py`, `security.py`, `jobs.py`, `uploads.py`, `uplink.py`, `bugreport.py`,
+  `feedback.py`, `history.py`, `logsetup.py`, `fake_adapter.py`, `fake_server.py`, `static/` (vanilla JS, bez build
+  kroku; `app.js` + moduly `upload.js`, `jobs-board.js`, `preview.js`, `layout-editor.js`, `stats.js`, `vbit.js`).
   Cache náhledů je v `<job>/.preview/` (není v ZIPu ani v klonu).
 - `deploy/` – systemd `--user` jednotka / XDG autostart, bezpečné `start/stop/restart` skripty.
 - `hardware/ext_relay/` – KiCad projekt relé pro výstup Ext Out (odsávání); KiCad úkoly → skilly z globálního CLAUDE.md.
@@ -63,7 +70,9 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
   `EXPECTED_CONTROLLER_VERSION`). Při upgradu přezkoušet adapter proti simulátoru a přenahrát `sim_*.jsonl`.
 - Každý nový endpoint musí projít `security.security_middleware` (Host, Origin/`Sec-Fetch-Site`,
   `X-CSRF-Token`, Content-Type). Multipart handlery označit `@body_kind("multipart")`, výchozí je JSON.
-  Přidat test do `carvera_web/tests/test_security.py`.
+  Přidat test do `carvera_web/tests/test_security.py`. Relay nesmí přidat žádnou schopnost: jen přenáší
+  požadavky na existující endpointy; `/api/fake/*` přes relay nikdy. Token uplinku se nikdy neloguje
+  ani nevrací v API.
 - Kivy objekty jen z Kivy vlákna (`Clock.schedule_once`); pcb2gcode běží v pracovním vlákně.
 - Licence: Carvera Controller Community je **GPL-2.0** (web se do něj importuje jako modul) – brát v úvahu
   při šíření; simulátor f355 je GPL-3.0.
@@ -81,14 +90,17 @@ Instalace na notebook u Carvery: `deploy/INSTALL.md`.
   Pozor: `restart.sh`/`start.sh` launcher spustí, i když neběží → Controller se připojí ke stroji.
   Spouštět jen na pokyn uživatele; `--dry-run` jen zkontroluje a vypíše.
 - Na stroj nic neposílat (ani upload přes produkční web) bez výslovného souhlasu uživatele.
+- **Uplink na produkci** (`CARVERA_WEB_UPLINK=1` v `deploy/carvera-web.conf`) zapínat / vypínat jen na pokyn
+  uživatele; projeví se až po restartu (pravidla výše). Testy uplinku jen proti lokální relay / fake relay,
+  nikdy s produkčním tokenem.
 
 ## Příkazy (spouštět z kořene repozitáře)
 
 ```bash
 # venvy: .venv = pcbcam + GUI (PyQt6, pytest); carvera_web/.venv = web (Controller 2.3.0, aiohttp, pytest)
-.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (286 testů)
+.venv/bin/python -m pytest tests -q                         # pcbcam + GUI (310 testů)
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (522 testů, bez GUI a stroje)
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q # web (661 testů, bez GUI a stroje)
 .venv/bin/python -m pcbcam --help                           # CLI: --job-dir --front [--back] --outline --drill (opakovat) [--double-sided --stock W,H[,T] --flip-axis x|y] [--boards JSON] [--library F] [--tool ROLE=ID] [--set K=V] [--drills 0.8,1] [--drill-tolerance MM] [--no-m118] [--auto-ext-out] [-v]
 .venv/bin/python main.py                                    # PyQt GUI
 ```
@@ -122,19 +134,20 @@ systemctl --user status carvera-web
 deploy/carvera-web-restart.sh --dry-run     # jen kontrola stavu stroje
 deploy/carvera-web-restart.sh               # bezpečný restart (exit 2 = stroj pracuje, 3 = stav nelze ověřit)
 deploy/carvera-web-stop.sh | deploy/carvera-web-start.sh
-tail -f carvera_web/logs/carvera_web.log    # web + Controller + Kivy
+tail -f carvera_web/logs/carvera_web.log    # web + Controller + Kivy (rid=<request id>, řádky `relay …`, `uplink …`)
+curl -s http://127.0.0.1:8765/api/health    # hub odpovídá + stav uplinku
 journalctl --user -u carvera-web -f
 ```
 
 ## Workflow oprav
 
 Uživatelé hlásí chyby a nápady na záložce **Chyby a nápady** → položka `carvera_web/feedback/<id>.json`
-(`id` = `RRRRMMDD-HHMMSS-xxxx`; autor jméno + nepovinný tým, stav, hlasy, komentáře). U typu `bug` se automaticky
+(`id` = `RRRRMMDD-HHMMSS-xxxx`; autor jméno (+ e-mail přes relay), stav, hlasy, komentáře). U typu `bug` se automaticky
 vytvoří diagnostický bugreport `carvera_web/bugreports/<RRRRMMDD-HHMMSS>-<slug>/` a jeho jméno je v poli
 `bugreport` položky (starý endpoint `POST /api/bugreport` funguje dál; se známým uživatelem založí i položku).
 Obě složky jsou v `.gitignore`. Na „oprav bugreport X“ / „oprav chybu <id>“ nejdřív `feedback/<id>.json`
 (název, popis, komentáře), pak ve složce bugreportu číst v tomto pořadí:
-- `report.md` – kdo nahlásil (jméno, případně tým), id položky, popis, verze (git commit + dirty, Controller, firmware,
+- `report.md` – kdo nahlásil (jméno, e-mail přes relay, „Přes relay: ano/ne“), id položky, popis, verze (git commit + dirty, Controller, firmware,
   model, pcb2gcode), snapshot, 20 událostí,
 - `events.jsonl` (~15 min událostí), `state_history.jsonl` (1. řádek celý snapshot, dál jen změny, ≤ 1/s),
 - `serial_tail.log` (2000 řádků sériové linky), `carvera_web.log` (~2000 řádků), `client.json` (JS chyby,

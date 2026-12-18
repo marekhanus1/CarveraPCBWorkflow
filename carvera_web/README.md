@@ -56,7 +56,7 @@ carvera_web/.venv/bin/python -m carvera_web.launcher --host 0.0.0.0  # LAN – v
 Volby: `--host` (výchozí `127.0.0.1`), `--port` (8765), `--allow-host JMÉNO` (opakovatelně, další povolený
 `Host`, např. DNS jméno notebooku), `--jobs ADRESÁŘ` (výchozí `carvera_web/jobs/`), `--library SOUBOR`
 (výchozí `tool_library.json` v kořeni repozitáře). Proměnné: `CARVERA_WEB_HOST`, `CARVERA_WEB_PORT`,
-`CARVERA_WEB_ALLOW_HOSTS` (čárkami oddělený seznam).
+`CARVERA_WEB_ALLOW_HOSTS` (čárkami oddělený seznam), `CARVERA_WEB_JOBS`.
 
 Otevře se normální okno Controlleru a v terminálu `carvera_web: http://127.0.0.1:8765` a
 `carvera_web: hook attached to Controller`. V Controlleru se připoj ke Carveře přes USB jako obvykle,
@@ -66,9 +66,13 @@ v prohlížeči otevři http://localhost:8765 a klikni na **Povolit notifikace**
 
 Další volby: `--log-dir` (výchozí `carvera_web/logs/`), `--bugreports` (výchozí `carvera_web/bugreports/`),
 `--feedback` (výchozí `carvera_web/feedback/`), `--history` (výchozí `carvera_web/history/`), `--pid-file`
-(výchozí `carvera_web/run/launcher.pid`); místo `--log-dir` / `--feedback` / `--history` / `--pid-file` lze použít
-proměnné `CARVERA_WEB_LOG_DIR` / `CARVERA_WEB_FEEDBACK_DIR` / `CARVERA_WEB_HISTORY_DIR` / `CARVERA_WEB_PID_FILE` (i v `deploy/carvera-web.conf`). Druhá instance se stejným PID souborem se odmítne
-spustit (exit 3). Při ukončení launcher uklidí svůj dočasný adresář.
+(výchozí `carvera_web/run/launcher.pid`); místo `--jobs` / `--log-dir` / `--bugreports` / `--feedback` / `--history` /
+`--pid-file` lze použít proměnné `CARVERA_WEB_JOBS` / `CARVERA_WEB_LOG_DIR` / `CARVERA_WEB_BUGREPORTS` /
+`CARVERA_WEB_FEEDBACK_DIR` / `CARVERA_WEB_HISTORY_DIR` / `CARVERA_WEB_PID_FILE` (i v `deploy/carvera-web.conf`).
+Uplink k relay: `--uplink` / `--no-uplink`, `--uplink-url URL`, `--uplink-token-file SOUBOR`, `--relay-phase read|full`
+(proměnné `CARVERA_WEB_UPLINK`, `CARVERA_WEB_UPLINK_URL`, `CARVERA_WEB_UPLINK_TOKEN_FILE`, `CARVERA_WEB_RELAY_PHASE`,
+viz kapitola Vzdálený přístup přes relay). Volby na příkazové řádce mají přednost před proměnnými.
+Druhá instance se stejným PID souborem se odmítne spustit (exit 3). Při ukončení launcher uklidí svůj dočasný adresář.
 
 **Automatický start po přihlášení, bezpečný restart a stop:** viz [`deploy/README.md`](../deploy/README.md)
 (`deploy/carvera-web-start.sh`, `-stop.sh`, `-restart.sh`; systemd `--user` jednotka nebo XDG autostart).
@@ -81,35 +85,46 @@ když stav nejde ověřit (web neodpovídá), odmítne taky.
 `carvera_web/logs/carvera_web.log` (v `.gitignore`), rotace 5 × 2 MB, s časem a vláknem. Obsahuje log webu,
 **Controlleru i Kivy** (soubor visí na root loggeru), nezachycené výjimky z vláken (`threading.excepthook`),
 z asyncio smyčky webu i hlavního vlákna. Fake server píše do stejného souboru a na stderr.
+Každý webový požadavek má request id (`X-Request-Id` od relay, jinak krátké náhodné; vrací se i v odpovědi)
+a řádky logu během něj končí ` rid=<id>` za jménem loggeru. Požadavky přes relay mají řádek
+`relay <METODA> <cesta> rid=<id> user=<e-mail>`, odeslání na SD přes relay `relay SEND job=… file=… by=<e-mail>`,
+uplink agent loguje `uplink connected pod=…`, `uplink closed code=…`, `uplink connect to … failed: …`.
 
 ```bash
 tail -f carvera_web/logs/carvera_web.log
 ```
 
-## Uživatelé (jméno + nepovinný tým)
+## Uživatelé (jméno, přes relay i e-mail)
 
-Hub nemá přihlášení. Stránka se při prvním otevření zeptá na jméno a nepovinně tým (uloží si je v prohlížeči) a posílá
-je s každým požadavkem v hlavičce `X-CW-User: encodeURIComponent(JSON.stringify({"name", "team"}))`.
-Server (`server.request_user`) hodnotu dekóduje, odstraní řídicí znaky, sloučí mezery; jméno 1–40 znaků (povinné),
-tým nepovinný – chybějící / prázdný se uloží jako `""` (klíč zůstává, vždy řetězec), jinak 1–40 znaků; neplatná
-hodnota = jako by hlavička chyběla. Stránka u uživatele bez týmu ukazuje jen jméno. Použití:
+Identita je `{"name", "email"}` (týmy jsou zrušené; starší záznamy s `team` se načtou, pole se ignoruje).
 
-- job dostane `created_by` (`{"name", "team"}` nebo `null`), po přijetí přenosu na SD `uploaded_by` + `uploaded_at`
+- **Lokální web** nemá přihlášení. Stránka se při prvním otevření zeptá jen na jméno („Kdo jsi?“, uloží si ho
+  v prohlížeči) a posílá ho s každým požadavkem v hlavičce `X-CW-User: encodeURIComponent(JSON.stringify({"name"}))`.
+  Server (`server.request_user` → `feedback.parse_user`) hodnotu dekóduje, odstraní řídicí znaky, sloučí mezery;
+  jméno 1–40 znaků, `email` je vždy `null` (e-mailu z prohlížeče se nevěří), klíč `team` se ignoruje; neplatná
+  hodnota = jako by hlavička chyběla.
+- **Přes relay** platí jen login relay: jméno + e-mail (`X-CW-Relay-User`, jen s platným `X-CW-Relay`, viz
+  Bezpečnost); bez jména z relay se odvodí z e-mailu (`jan.novak@…` → `Jan Novak`). `X-CW-User` se ignoruje,
+  stránka identitu ukáže z `/api/info.user` jen pro čtení a dialog „Kdo jsi?“ neotevře.
+
+Použití:
+
+- job dostane `created_by` (`{"name", "email"}` nebo `null`), po přijetí přenosu na SD `uploaded_by` + `uploaded_at`
   (ISO 8601 UTC) a záznam v historii odeslání `by`,
 - poslední odeslání na SD se pamatuje v `<jobs>/last_upload.json` (přežije restart) a je ve stavu jako
   `last_upload`; `operator` = kdo „právě pracuje na Carveře“ = odesílatel, dokud je v Controlleru vybraný
   jeho soubor (porovnává se jméno souboru),
 - akce na nástěnce „Chyby a nápady“ jméno vyžadují (jinak 400, `code: "user_required"`, „Nejdřív vyplň své jméno.“).
 
-Je to jen identifikace pro přehled, ne zabezpečení – kdokoli může napsat libovolné jméno.
+Lokálně je to jen identifikace pro přehled, ne zabezpečení – kdokoli může napsat libovolné jméno.
 
 ## Chyby a nápady (`feedback.py`)
 
 Nástěnka chyb a nápadů pro všechny uživatele hubu. Položka = `carvera_web/feedback/<id>.json` (v `.gitignore`;
 `--feedback DIR` / `CARVERA_WEB_FEEDBACK_DIR`), `id` = `RRRRMMDD-HHMMSS-xxxx`, zápis atomicky (tmp + rename).
-Pole: `id`, `kind` (`bug` | `idea`), `title` (1–120), `description` (0–5000), `author` `{name, team}`,
+Pole: `id`, `kind` (`bug` | `idea`), `title` (1–120), `description` (0–5000), `author` `{name, email}`,
 `created_at` (ISO UTC `…Z`), `status` (`new` | `in_progress` | `done` | `rejected`), `status_history`
-`[{status, by, at, note}]`, `votes` `[{name, team}]` (+1, identita = jméno + tým (i prázdný) bez ohledu na velikost písmen),
+`[{status, by, at, note}]`, `votes` `[{name, email}]` (+1, identita = e-mail, když je známý, jinak jméno; bez ohledu na velikost písmen),
 `comments` `[{id, author, text, at}]` (max. 200), `bugreport` (jméno složky v `bugreports/` nebo `null`).
 Max. 2000 položek. Stav může měnit kdokoli, historie zaznamená kdo a kdy. `FeedbackStore` je jediné místo,
 které zná uložení na disk (připraveno na pozdější přesun jinam).
@@ -124,7 +139,7 @@ Vzniká automaticky ke každé chybě z nástěnky (a přes starý endpoint `POS
 volitelně související job a „přiložit vstupy/výstupy jobu“; se známým uživatelem založí i položku na nástěnce).
 Vznikne složka `carvera_web/bugreports/<RRRRMMDD-HHMMSS>-<slug>/` (v `.gitignore`):
 
-- `report.md` – kdo nahlásil (jméno, případně tým) a id položky nástěnky, popis, čas, verze (git commit + necommitnuté změny, Controller, **firmware stroje**
+- `report.md` – kdo nahlásil (jméno, e-mail přes relay, „Přes relay: ano/ne“) a id položky nástěnky, popis, čas, verze (git commit + necommitnuté změny, Controller, **firmware stroje**
   a model z Controlleru – `Makera.fw_version` / `app.model`, jen čtení; pcb2gcode, Python, OS),
   prohlížeč (User-Agent, URL, JS chyby), aktuální snapshot, posledních 20 událostí,
 - `state_history.jsonl` – stav za posledních ~15 min (max. 1 vzorek/s, jen když se něco změnilo;
@@ -155,7 +170,8 @@ souhrnem, sbalitelná): 1. Podklady z KiCadu, 2. Vrtáky a nástroje, 3. Rozmís
    **Vybrat soubory** (nebo je přetáhni na kartu kroku) z exportu KiCadu
    (`*-F_Cu.gbr`, `*-B_Cu.gbr`, `*-Edge_Cuts.gbr`, `*-PTH.drl`, `*-NPTH.drl`; ostatní vrstvy se ignorují
    s důvodem). Soubory se roztřídí podle přípony KiCadu / Gerber X2 do desek (podle předpony názvu);
-   špatně rozpoznanou roli jde opravit ručně. PTH + NPTH se sloučí. Gerbery max. 20 MB, G-code max. 200 MB.
+   špatně rozpoznanou roli jde opravit ručně. PTH + NPTH se sloučí. Gerbery max. 20 MB, G-code max. 200 MB
+   (velké soubory stránka sama nahraje po částech, viz Dělené nahrávání).
    U každé desky je kontrolní seznam (přední měď / obrys / vrtání PTH / vrtání NPTH / zadní měď) s tlačítkem
    „změnit“ / „nahrát“ pro jeden soubor a výběrem role; ostatní soubory jsou sbalené v „Nepoužité soubory“.
    Zadní měď u jednostranné desky generování odmítne – v seznamu je „nepoužít“, nebo zapni oboustrannou desku.
@@ -252,13 +268,75 @@ Web nemá přihlášení, ale nedovolí zneužití z cizích webů (CSRF, DNS re
 - `index.html` a API mají `Cache-Control: no-store`, statické soubory `no-cache` (po nasazení se vždy
   načte nový JS/CSS).
 
+**Požadavky přes relay** (uplink agent je přehrává na loopbacku s `Host`/`Origin` = vlastní adresa hubu a
+přeposílá `X-CSRF-Token` z prohlížeče, takže projdou stejnými kontrolami jako výše):
+
+- Hlavička **`X-CW-Relay`** = náhodné tajemství procesu (`security.new_relay_secret()`, jen v paměti, vzniká
+  jen se zapnutým uplinkem). Porovnání v konstantním čase; špatné, nebo žádné nastavené → 403 `bad_relay`.
+  Jen s platným tajemstvím se čte **`X-CW-Relay-User`** (URL-encoded JSON `{"email", "name"}`), jinak se ignoruje.
+- Tělo požadavku přes relay max. **95 MiB** (`RELAY_MAX_BODY`, Content-Length i počítané při streamování) →
+  413 `too_large`. Větší soubory jdou přes dělené nahrávání.
+- Přes relay jen cesty z `uplink.relay_path_allowed()` (GET/HEAD `/`, `/static/*`, `/favicon.ico`; jakákoli
+  metoda na `/api/*` kromě `/api/fake/*`), ve fázi `read` jen GET/HEAD; jinak 404 `not_relayed`.
+  Relay kontroluje totéž, platí přísnější fáze.
+- Relay sama přidává firemní login, HTTPS a kontrolu `Origin` u měnících požadavků; hlavičky propouští jen
+  podle allowlistu (cookie, `x-cw-relay*`, `host`, `origin` z prohlížeče nikdy).
+
 **LAN (`--host 0.0.0.0`)**: při startu se vypíše varování. Kdokoli v síti může nahrávat a mazat joby,
 měnit knihovnu nástrojů a posílat soubory do Carvery – používej jen v důvěryhodné síti.
+
+## Vzdálený přístup přes relay (`uplink.py`)
+
+Volitelné, **výchozí vypnuto**. Relay server (samostatný projekt, není v tomto repu) dělá přihlášení,
+HTTPS a veřejnou adresu; hub i data zůstávají na notebooku. Notebook sám otevře **odchozí** WebSocket na
+`CARVERA_WEB_UPLINK_URL` (`wss://…/uplink`, `ws://` jen na localhostu při vývoji) s tokenem ze souboru
+`CARVERA_WEB_UPLINK_TOKEN_FILE` (jen token, `chmod 600`; skupině / ostatním čitelný soubor → varování v logu).
+Na notebooku nic nového neposlouchá, token se nikdy neloguje ani nevrací v API.
+
+- Agent běží v asyncio smyčce webu, startuje až po spuštění serveru a končí s ním (launcher i fake server).
+- Protokol 1: JSON řídicí zprávy (`hello`/`welcome`, `ping`/`pong`, `http_request`/`http_response`, `ack`,
+  `cancel`, `sse_event`…), těla v binárních rámcích ≤ 1 MiB s flow controlem (4 MiB na požadavek, 8 MiB na
+  spojení) – celé tělo se nikdy nedrží v paměti. Popis protokolu je v repu relay.
+- Reconnect s backoffem 1 → 60 s (s jitterem), watchdog 60 s ticha; na nepodporovanou verzi (close 4400)
+  nejvýš jeden pokus za 10 min.
+- Lokální `/api/events` drží agent jako **jeden** odběr a posílá ho relay (`sse_event`/`sse_reset`), relay ho
+  rozdá všem prohlížečům.
+- `POST /api/jobs/{id}/send` se po přijetí těla **nikdy nepřeruší** (zrušení v prohlížeči ani výpadek uplinku):
+  přenos na SD doběhne lokálně, zahodí se jen odpověď.
+- Fáze `CARVERA_WEB_RELAY_PHASE`: `full` (výchozí) = vše, co relay přeposílá, včetně odeslání na SD; `read` =
+  jen GET/HEAD. Neznámá hodnota = `read`.
+- Loopback: agent volá hub na jeho bind adrese (při `0.0.0.0`/`::` na `127.0.0.1`).
+- Stav: `GET /api/health` a `/api/info.uplink` → `{enabled, connected, url_host, since, pod, last_error,
+  reconnects, rtt_ms}` (`null`, když agent neběží).
+
+Zapnutí na notebooku u stroje: [`deploy/README.md`](../deploy/README.md#vzdálený-přístup-přes-relay-uplink).
+
+Stránka přes relay: identita z loginu (bez dialogu „Kdo jsi?“), limity z `/api/info.limits`, po odeslání na SD
+„Soubor je na SD. Úlohu spustíš v Controlleru u stroje.“, při `uplink_offline` / `relay_busy` / `timeout`
+(502/503/504) čitelný banner („Notebook u stroje je offline“ …).
+
+## Dělené nahrávání (`uploads.py`)
+
+Kvůli limitu 95 MiB na požadavek přes relay (a pro velký G-code i lokálně) umí hub soubor nahrát po částech.
+Stránka (`static/upload.js`) to dělá sama pro soubory nad `limits.chunk_threshold` (přes relay 64 MiB,
+lokálně 190 MiB): části po `chunk_bytes` (8 MiB), každá až 3 pokusy, jeden průběh pro všechno, jde přerušit.
+
+1. `POST /api/uploads` JSON `{filename, size, field}` → 201 `{id, chunk_bytes}` (`size` ≤ 200 MiB, `field` =
+   jméno multipart pole, které by soubor měl).
+2. `PUT /api/uploads/{id}?offset=N` (`application/octet-stream`, ≤ 8 MiB) → `{received}`; offsety přesně za sebou,
+   zopakování poslední přijaté části na stejném offsetu je idempotentní, jiný offset → 409 `bad_offset`.
+3. Původní multipart požadavek (nový job, `files/{role}`, `boards`, `boards/{bid}/files/{role}` …) pošle místo
+   souboru textovou část **`upload_ref`** = `<id>` (víc částí smí být); jméno pole a souboru se vezme ze session.
+   Skutečný limit podle druhu souboru se kontroluje až tady.
+
+Session se použitím spotřebuje, nepoužitá vyprší 1 h po poslední aktivitě (`DELETE /api/uploads/{id}` ji
+zruší hned). Nejvýš 16 otevřených najednou. Rozpracované části leží v `<jobs>/.uploads/` (není to job; při
+startu hubu se adresář vyprázdní, sessions jsou jen v paměti).
 
 ## Notifikace
 
 Notification API funguje jen v „secure context“ – tedy na **http://localhost** na notebooku (nebo přes
-HTTPS). Z telefonu přes obyčejné HTTP v LAN fungují jen **banner na stránce + zvuk** (a jen dokud je
+HTTPS, tedy i přes relay). Z telefonu přes obyčejné HTTP v LAN fungují jen **banner na stránce + zvuk** (a jen dokud je
 stránka otevřená). HTTPS / ntfy je plánovaný pozdější krok. Při čekání na výměnu nástroje se pípnutí
 opakuje každých 30 s.
 
@@ -301,7 +379,7 @@ Testy (bez GUI a bez stroje; PCB testy přeskočí, pokud chybí pcb2gcode):
 
 ```bash
 KIVY_HOME=/home/marek/Documents/CarveraPCB/carvera-sim/kivyhome \
-  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q     # 522 testů
+  carvera_web/.venv/bin/python -m pytest carvera_web/tests -q     # 661 testů
 ```
 
 `KIVY_HOME` mířící mimo `~/.kivy` je nutný pro testy, které importují moduly Controlleru (jinak Kivy
@@ -318,7 +396,8 @@ hlavičky podle kapitoly Bezpečnost.
 | GET | `/api/events` | SSE: `event: state` (4× za s) a `event: event` (události viz níže) |
 | GET | `/api/events/recent` | posledních 100 událostí (dohrání po výpadku spojení) |
 | GET | `/api/csrf` | `{"token"}` – aktuální CSRF token (stránka otevřená přes restart serveru) |
-| GET | `/api/info` | `fake`, `scenarios`, `controller_version`, `boot`, `pcb2gcode`, `library_path`, `log_file`, `bugreports_dir`, `feedback_dir` (jen základní jména souborů, žádné absolutní cesty), `limits` (`gerber_mb`, `gcode_mb`) |
+| GET | `/api/info` | `fake`, `scenarios`, `controller_version`, `boot`, `pcb2gcode`, `library_path`, `log_file`, `bugreports_dir`, `feedback_dir` (jen základní jména souborů, žádné absolutní cesty), `limits` (v bajtech: `max_request_bytes` – přes relay 95 MiB, lokálně 200 MiB, `chunk_bytes`, `chunk_threshold`, `gcode_bytes`, `import_bytes`, `gerber_bytes`; starší `gcode_mb`, `gerber_mb`), `relay` (požadavek přišel přes relay), `user` (`{name, email}` z loginu relay, jinak `null`), `uplink` (stav agenta nebo `null`), `git` (`{commit, dirty}`) |
+| GET | `/api/health` | `{"ok": true, "boot", "uplink"}` – hub odpovídá + stav uplinku (bez dat stroje) |
 | GET / POST | `/api/jobs` | seznam jobů (poškozené se stavem `corrupt`; `kind`, `board_count`, `est_time_s`) / nový job: JSON `{"name", "type": "pcb"\|"gcode", "auto_name"?}` nebo multipart (`name`?, `type`?, opakované pole `files` – Gerbery, vrtání, ZIP, celá složka) → PCB job s nalezenými deskami (`import_report`) |
 | GET / DELETE | `/api/jobs/{id}` | detail (meta; poškozený job → 500 `job_corrupt`) / smazání (i poškozeného) |
 | POST | `/api/jobs/{id}/rename` | `{"name"}` |
@@ -351,12 +430,14 @@ hlavičky podle kapitoly Bezpečnost.
 | POST | `/api/feedback/{id}/vote` | přepne +1 uživatele → položka |
 | POST | `/api/feedback/{id}/comments` | `{"text"}` (1–2000) → 201 položka |
 | POST | `/api/feedback/{id}/status` | `{"status", "note"?}` (≤ 500) → položka |
-| GET | `/api/history?limit=50&offset=0&user=&team=&result=` | běhy stroje `{"items", "total"}` (nejnovější první; `result` = `completed`\|`aborted`\|`alarm`\|`disconnected`) |
-| GET | `/api/stats?from=RRRR-MM-DD&to=RRRR-MM-DD` | `totals`, `by_month`, `tools` (bez rozpadu podle uživatelů/týmů; `cut_length_m`, `wear_limit_m`, `wear_pct`) |
-| GET | `/api/teams` | `{"teams": [...]}` – neprázdné týmy z nástěnky a jobů (bez ohledu na velikost písmen, max. 50) |
+| GET | `/api/history?limit=50&offset=0&user=&result=` | běhy stroje (`user` = jméno nebo e-mail obsluhy) `{"items", "total"}` (nejnovější první; `result` = `completed`\|`aborted`\|`alarm`\|`disconnected`) |
+| GET | `/api/stats?from=RRRR-MM-DD&to=RRRR-MM-DD` | `totals`, `by_month`, `tools` (bez rozpadu podle uživatelů; `cut_length_m`, `wear_limit_m`, `wear_pct`) |
+| POST | `/api/uploads` | dělené nahrávání: `{filename, size, field}` → 201 `{id, chunk_bytes}` |
+| PUT / DELETE | `/api/uploads/{id}[?offset=N]` | část souboru (`application/octet-stream`, ≤ 8 MiB) → `{received}` / zrušit session |
 | POST | `/api/fake/scenario` | jen fake režim, `{"name": "<scénář>"}` |
 
-POST na nástěnku vyžadují platnou hlavičku `X-CW-User` (jinak 400). Chyby nástěnky mají tvar
+POST na nástěnku vyžadují známého uživatele (lokálně platná hlavička `X-CW-User`, přes relay login; jinak 400).
+Každý multipart upload přijme místo souboru část `upload_ref` (viz Dělené nahrávání). Chyby nástěnky mají tvar
 `{"ok": false, "error": "<česká zpráva>", "message": "<česká zpráva>", "code": "<kód>"}`.
 Joby (`GET /api/jobs`, `/api/jobs/{id}`) mají navíc `created_by`, `uploaded_by`, `uploaded_at`.
 
@@ -388,8 +469,8 @@ ještě `false`), `file` (po restartu Controlleru může být prázdný), `wpos`
 `halt_reason`, `busy`, `controller_loading` (Controller se připojuje / načítá), `popup_open`, `upload`
 (`state`, `file`, `remote`, `message`, `ts`), `upload_in_progress`, `has_atc`, `tool_wait_since` /
 `alarm_since` (serverový čas vstupu do stavu `Tool` / `Alarm`, jinak `null`), `last_upload`
-(`{name, team, job_id, job_name, file, at}` posledního odeslání z webu nebo `null`; `name`/`team` `null`, když
-odesílatel nevyplnil jméno; `team` `""`, když nevyplnil tým), `operator` (`{name, team, job_id, job_name, file}`, když je v Controlleru vybraný
+(`{name, email, job_id, job_name, file, at}` posledního odeslání z webu nebo `null`; `name` `null`, když
+odesílatel nevyplnil jméno, `email` jen přes relay), `operator` (`{name, email, job_id, job_name, file}`, když je v Controlleru vybraný
 soubor z `last_upload` a odesílatel je známý, jinak `null`). Fake server přidává `fake: true`.
 
 ## Struktura
@@ -400,16 +481,21 @@ soubor z `last_upload` a odesílatel je známý, jinak `null`). Fake server při
 - `core.py` – logika nezávislá na Controlleru: detekce událostí, guard nahrávání, validace, hub pro SSE,
   historie pro bug reporty (stav ~15 min, události, posledních 2000 řádků sériové linky).
 - `jobs.py` – joby na disku, napojení na `pcbcam`, knihovna nástrojů.
-- `security.py` – kontrola Host / Origin / CSRF tokenu / Content-Type.
+- `security.py` – kontrola Host / Origin / CSRF tokenu / Content-Type, identita relay (`X-CW-Relay`), limit
+  těla přes relay, request id.
+- `uplink.py` – uplink agent k relay (odchozí WebSocket, přehrávání požadavků na loopbacku, `relay_path_allowed`).
+- `uploads.py` – dělené nahrávání (`/api/uploads`, `upload_ref`).
 - `logsetup.py` – rotující log, crash hooky, PID soubor s `flock` (jedna instance).
 - `bugreport.py` – diagnostické složky k chybám (historie stavu z `core.Hub`, log, verze, soubory jobu).
-- `feedback.py` – nástěnka „Chyby a nápady“ (`FeedbackStore`, soubor na položku) a parsování `X-CW-User`.
+- `feedback.py` – nástěnka „Chyby a nápady“ (`FeedbackStore`, soubor na položku), identita (`parse_user` pro
+  `X-CW-User`, `parse_relay_user`, `clean_user`).
 - `history.py` – historie běhů stroje z událostí hubu (`carvera_web/history/history.jsonl`, `--history DIR` /
   `CARVERA_WEB_HISTORY_DIR`), statistiky a opotřebení nástrojů (délka řezu z G-code jobu; limit = volitelné
   pole nástroje `wear_limit_m`, „Limit opotřebení (m)“ na záložce Nástroje).
 - `server.py` – aiohttp: API, SSE, statické soubory.
 - `fake_adapter.py`, `fake_server.py` – simulace pro vývoj.
-- `static/` – frontend (HTML/CSS/vanilla JS, bez build kroku): `app.js` (jádro, SSE, stránky), `jobs-board.js`
+- `static/` – frontend (HTML/CSS/vanilla JS, bez build kroku): `app.js` (jádro, SSE, stránky), `upload.js`
+  (nahrávání s průběhem, dělené nahrávání), `jobs-board.js`
   (desky, role, výstupy), `preview.js` (náhledy), `layout-editor.js` (rozmístění tažením, rotace, auto),
   `stats.js` (Historie a statistika), `vbit.js` (Kalkulačka V-bitu), `extra.css`.
 

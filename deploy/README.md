@@ -15,7 +15,7 @@ uživatele – ne jako systémová služba.
 | `carvera-hub.desktop`, `carvera-hub-restart.desktop`, `carvera-hub-stop.desktop` | ikony „Carvera HUB“, „– restartovat“, „– zastavit“ (plocha + menu, `install.sh --desktop`) |
 | `icons/*.svg` | ikony k nim |
 | `carvera-web.service` | varianta B: systemd `--user` jednotka (restart po pádu, journald) |
-| `carvera-web.conf.example` | vzor lokální konfigurace (port, host); kopie `carvera-web.conf` je v `.gitignore` |
+| `carvera-web.conf.example` | vzor lokální konfigurace (port, host, adresáře, uplink k relay); kopie `carvera-web.conf` je v `.gitignore` |
 | `install.sh` | instalace / kontrola prostředí (`--check`, `python3-dev`, venvy, conf, `--autostart`, `--systemd`, `--desktop`, `--move-old-controller`) – nic nespouští, idempotentní |
 | `INSTALL.md` | **návod pro notebook u Carvery (MX Linux / Debian 13, i bez systemd)** |
 | `constraints-web.txt`, `constraints-gui.txt` | přesné verze pip balíčků ověřené na vývojovém notebooku |
@@ -214,6 +214,10 @@ Konfigurace (příkazová řádka > prostředí > `deploy/carvera-web.conf` > v�
 | `CARVERA_WEB_X11_DIR` | `/tmp/.X11-unix` | X sockety pro volbu displeje bez systemd a pro čekání při autostartu |
 | `CARVERA_WEB_AUTOSTART_DELAY`, `CARVERA_WEB_DISPLAY_WAIT` | 3, 60 | jen `start.sh --autostart`: počáteční čekání, max. čekání na displej (s) |
 | `CARVERA_WEB_OPEN_URL` | `http://localhost:<port>` | co otevře ikona „Carvera HUB“ (připraveno na budoucí hlavní server platformy jinde) |
+| `CARVERA_WEB_JOBS`, `CARVERA_WEB_BUGREPORTS` | `carvera_web/jobs`, `carvera_web/bugreports` | pro launcher: adresář jobů a bugreportů |
+| `CARVERA_WEB_UPLINK` | 0 | pro launcher: `1` = uplink k relay (níže) |
+| `CARVERA_WEB_UPLINK_URL`, `CARVERA_WEB_UPLINK_TOKEN_FILE` | – | pro launcher: `wss://<relay>/uplink`, soubor s tokenem (`chmod 600`) |
+| `CARVERA_WEB_RELAY_PHASE` | full | pro launcher: `read` = přes relay jen čtení (GET/HEAD) |
 
 Návratové kódy: 0 OK, 1 chyba / odmítnuto (cizí proces na portu, fake, volby), 2 odmítnuto (stroj
 pracuje), 3 stav nelze ověřit (web neodpovídá / neplatná odpověď), 4 proces nejde zastavit.
@@ -239,6 +243,56 @@ less carvera_web/logs/autostart.log           # start.sh --autostart (XDG autost
 less carvera_web/logs/gui.log                 # ikony na ploše: akce, odpovědi v oknech, výstup skriptů
 journalctl --user -u carvera-web -f           # varianta B (systemd)
 ```
+
+## Vzdálený přístup přes relay (uplink)
+
+Volitelné, **výchozí vypnuto**. Relay server (samostatný projekt) dělá přihlášení, HTTPS a veřejnou adresu;
+hub, data a Controller zůstávají na notebooku. Hub sám otevře **odchozí** WebSocket na relay
+(`carvera_web/uplink.py`), na notebooku nic nového neposlouchá a lokální web `http://localhost:8765` funguje
+dál beze změny (záloha). Přes relay jde stejné API jako lokálně (kromě `/api/fake/*`), tedy i odeslání na SD
+(ve fázi `full`); úlohu dál spouští člověk v Controlleru u stroje. Podrobnosti:
+[`carvera_web/README.md`](../carvera_web/README.md#vzdálený-přístup-přes-relay-uplinkpy).
+
+**Zapnutí** (na notebooku u stroje, z kořene repozitáře):
+
+1. Token od správce relay (stejná hodnota musí být nastavená na relay) ulož do souboru jen pro sebe –
+   mimo repozitář, bez dalšího textu:
+
+   ```bash
+   install -d -m 700 ~/.config/carvera-web
+   ( umask 077; read -rs -p 'token: ' t; printf '%s\n' "$t" > ~/.config/carvera-web/uplink.token )
+   chmod 600 ~/.config/carvera-web/uplink.token; ls -l ~/.config/carvera-web/uplink.token   # -rw-------
+   ```
+
+2. Do `deploy/carvera-web.conf` (absolutní cesty, bez `$HOME` a uvozovek – soubor čte i systemd):
+
+   ```bash
+   CARVERA_WEB_UPLINK=1
+   CARVERA_WEB_UPLINK_URL=wss://<adresa relay>/uplink
+   CARVERA_WEB_UPLINK_TOKEN_FILE=/home/<uživatel>/.config/carvera-web/uplink.token
+   CARVERA_WEB_RELAY_PHASE=full      # read = přes relay jen čtení
+   ```
+
+3. Restart **jen** přes `deploy/carvera-web-restart.sh` (nejdřív `--dry-run`), **jen když stroj nic nedělá**
+   a jen na pokyn obsluhy / vlastníka. **Nikdy `--force`.** Uplink se zapne až s novým procesem; když restart
+   odmítne (exit 2 / 3), počkej a zkus znovu.
+
+**Kontrola:**
+
+```bash
+curl -s http://127.0.0.1:8765/api/health     # "uplink": {"enabled": true, "connected": true, "pod": …, "rtt_ms": …}
+grep uplink carvera_web/logs/carvera_web.log | tail   # "uplink enabled: …", "uplink connected pod=…"
+```
+
+Chyby v logu: `uplink connect to … failed: …` (adresa, síť, odmítnutý token → zkontroluj, že je token stejný
+na obou stranách), `uplink NOT started: CARVERA_WEB_UPLINK_URL is …` (prázdná / špatná adresa),
+`uplink token file … is readable by group/others` (`chmod 600`), `relay does not support protocol` (jiná verze
+relay; další pokus za 10 min). Agent se po výpadku připojuje sám (1 → 60 s). Požadavky přes relay jsou v logu
+jako `relay <METODA> <cesta> rid=… user=<e-mail>`, odeslání na SD `relay SEND job=… by=<e-mail>`.
+
+**Vypnutí:** `CARVERA_WEB_UPLINK=0` v `deploy/carvera-web.conf` a restart podle bodu 3 (stejná pravidla).
+Jen omezit na čtení: `CARVERA_WEB_RELAY_PHASE=read` + restart. Bez restartu lze uplink odříznout jen na
+straně relay (správce relay změní token; agent pak jen zkouší znovu a lokální web běží dál). Rotace tokenu = nová hodnota na relay i v souboru + restart.
 
 ## Oprava chyby s Claude Code
 

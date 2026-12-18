@@ -9,7 +9,10 @@ příkazová řádka i webový server.
 
 - `carvera_web/` – webový hub běžící uvnitř Carvera Controller Community 2.3.0 (stav stroje, notifikace,
   PCB/G-code joby s náhledy, více deskami a oboustrannými deskami, knihovna nástrojů, Historie a statistika,
-  Kalkulačka V-bitu, Chyby a nápady) – viz [carvera_web/README.md](carvera_web/README.md).
+  Kalkulačka V-bitu, Chyby a nápady) – viz [carvera_web/README.md](carvera_web/README.md). Volitelně
+  vzdálený přístup přes relay server (samostatný projekt) – uplink agent v hubu otevře **odchozí**
+  WebSocket, na notebooku nic nového neposlouchá; výchozí vypnuto
+  ([deploy/README.md](deploy/README.md#vzdálený-přístup-přes-relay-uplink)).
 - `deploy/` – systemd `--user` jednotka, autostart a bezpečné start/stop/restart skripty – viz
   [deploy/README.md](deploy/README.md).
 
@@ -222,8 +225,8 @@ v `DEFAULT_SETTINGS` a v `tool_library.json`.
 ## Testy
 
 ```sh
-.venv/bin/python -m pytest tests -q                           # pcbcam + GUI (286 testů)
-carvera_web/.venv/bin/python -m pytest carvera_web/tests -q   # webový hub (522 testů, bez GUI a stroje)
+.venv/bin/python -m pytest tests -q                           # pcbcam + GUI (310 testů)
+carvera_web/.venv/bin/python -m pytest carvera_web/tests -q   # webový hub (661 testů, bez GUI a stroje)
 ```
 
 `tests/data/` obsahuje malou ručně napsanou testovací desku. Integrační test spouští skutečný pcb2gcode
