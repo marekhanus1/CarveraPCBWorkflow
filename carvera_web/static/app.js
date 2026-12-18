@@ -3368,7 +3368,8 @@ function route() {
     let id = h.slice(5);
     try { id = decodeURIComponent(id); } catch (e) { id = ""; }
     if (!isJobId(id)) { openJob(""); showBanner(missingJobText(id), "info", "job"); return; }
-    if (selectedJobId !== id) openJob(id);
+    // JQ-04: direct load of #jobs/<id> on a phone – the list sits above the detail, bring the detail into view
+    if (selectedJobId !== id) openJob(id, { scroll: !!(window.matchMedia && window.matchMedia("(max-width: 720px)").matches) });
   } else if (h.startsWith("chyby/")) {
     let id = h.slice(6);
     try { id = decodeURIComponent(id); } catch (e) { id = ""; }
