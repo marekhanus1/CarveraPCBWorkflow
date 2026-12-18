@@ -644,6 +644,7 @@ function jbBuildCard(j, b) {
     jbCountInvalid(c, `„${bad}“ není platný počet – vráceno na ${n}.`, false);
   });
   c.cntIn.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); c.cntIn.blur(); } });
+  c.cntIn.addEventListener("input", () => { if (c.cntNoteMsg && c.cntIn.getAttribute("aria-invalid") !== "true") jbCountInvalid(c, ""); });
   c.cntMinus = minus; c.cntPlus = plus;
   c.count = el("div", { class: "jb-count", title: "Kolik stejných desek se vyfrézuje z jednoho cuprextitu" },
     el("span", { class: "jb-cnt-l", text: "Počet kusů" }), minus, c.cntIn, plus, c.cntNote);
@@ -745,6 +746,9 @@ function jbFillCount(c, j, b) {
 function jbCountInvalid(c, text, invalid = !!text) {
   if (invalid) c.cntIn.setAttribute("aria-invalid", "true"); else c.cntIn.removeAttribute("aria-invalid");
   c.cntNoteMsg = text || "";
+  // V7-03: the "vráceno na N" note goes away by itself
+  clearTimeout(c.cntNoteT);
+  if (text && !invalid) c.cntNoteT = setTimeout(() => { if (c.cntNoteMsg === text) jbCountInvalid(c, ""); }, 8000);
   if (currentJob) jbFillCount(c, currentJob, c.board);
 }
 // "3" -> 3; "2,5" / "abc" / "" -> NaN
@@ -755,6 +759,8 @@ async function jbSetCount(c, n) {
   n = Math.min(50, Math.max(1, n));
   if (n === jbPieces(b) || c.cntBusy) { if (currentJob) jbFillCount(c, currentJob, b); return; }
   c.cntBusy = true; c.cntErr = ""; c.cntInfo = "";
+  // V7-03: a new count (−/+ or a valid number) ends the "není platný počet" message
+  c.cntNoteMsg = ""; c.cntIn.removeAttribute("aria-invalid");
   if (currentJob) jbFillCount(c, currentJob, b);
   try {
     const r = await jbPost(`/boards/${encodeURIComponent(b.id)}/copies`, { count: n });

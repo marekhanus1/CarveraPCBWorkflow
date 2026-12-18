@@ -255,3 +255,8 @@
 #double-hint.bad, .jb-cnt-msg.bad, #drill-none.bad { font-weight: 500; }
 /* V7-01 / V7-09: a file of an older program version – greyed */
 .jb-sdold, .up-old { color: var(--faint); }
+/* V7-03: the count message under its field (right side of the board header); the Mezera message in the
+   actions row (no shift of the canvas / X-Y rows) */
+.jb-cnt-msg { text-align: right; }
+.le-actions .le-inerr { margin-top: 0; }
+@media (max-width: 600px) { .jb-cnt-msg { text-align: left; } }

@@ -106,7 +106,9 @@ function cwLayoutEditor(opts) {
     bSnap.classList.toggle("ghost", !S.snapBoards);
   };
   const saveState = mk("span", "hint le-save");
-  actions.append(bAuto, bSnap, addLab, addDirLab, mk("span", "spacer"), saveState);
+  // V7-03: the "Mezera" message sits in this row next to the save state (it used to push the canvas and the
+  // X/Y rows down)
+  actions.append(bAuto, bSnap, addLab, addDirLab, mk("span", "spacer"), spErr, saveState);
 
   // JA-08: layout errors (boards outside the stock, overlapping boards) summed up ABOVE the canvas, in words,
   // with the fix right in the message; the per-board "⚠" lines in the list stay as they are
@@ -136,12 +138,19 @@ function cwLayoutEditor(opts) {
     "Desku přesuneš tažením (přichytává se po 0,5 mm); tažení se Shiftem (nebo s tlačítkem „Přichytávat k deskám“) "
     + "zarovná její hrany k okrajům ostatních desek a cuprextitu, případně na mezeru od nich. "
     + "Šipky posunou o 1 mm, Shift+šipky o 0,1 mm, R otočí o 90°."); // work origin: the step 3 lead (JA-09)
-  root.append(tools, spErr, actions, sumBox, wrap, msgBox, help);
+  root.append(tools, actions, sumBox, wrap, msgBox, help);
 
+  // V7-03: a "vráceno na …" note (invalid = false) goes away by itself and with the next typing
   function setFieldErr(inp, box, text, invalid = !!text) {
     if (invalid) inp.setAttribute("aria-invalid", "true"); else inp.removeAttribute("aria-invalid");
     box.textContent = text || "";
     box.classList.toggle("hidden", !text);
+    clearTimeout(box._t);
+    if (text && !invalid) box._t = setTimeout(() => { if (inp.getAttribute("aria-invalid") !== "true") setFieldErr(inp, box, ""); }, 8000);
+    if (!box._wired) {
+      box._wired = true;
+      inp.addEventListener("input", () => { if (inp.getAttribute("aria-invalid") !== "true" && box.textContent) setFieldErr(inp, box, ""); });
+    }
   }
 
   // ---------------------------------------------------------------- geometry
