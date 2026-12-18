@@ -476,3 +476,15 @@ def test_bugreport_auto_links_job_of_selected_file(tmp_path):
             assert job["id"] in (env.bugreports.root / r["name"] / "report.md").read_text()
 
     run(main())
+
+
+def test_tool_number_field_errors_use_the_form_labels():
+    """V8b-08: a non-number in a numeric tool field is reported with the label of the form, not the key."""
+    from carvera_web import core
+    from carvera_web.jobs import _clean_tool
+
+    with pytest.raises(core.ActionError) as e:
+        _clean_tool({"diameter_mm": "abc"})
+    assert e.value.code == "invalid_tool"
+    assert "diameter_mm" not in str(e.value.message) and str(e.value.message).startswith("Průměr [mm] musí být číslo")
+    assert _clean_tool({"diameter_mm": "0,8"})["diameter_mm"] == 0.8

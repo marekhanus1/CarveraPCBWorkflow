@@ -520,16 +520,19 @@ function jbChecklist(j, b) {
   const pth = drills.filter((d) => jbDrillKind(d) !== "npth"), npth = drills.filter((d) => jbDrillKind(d) === "npth");
   const rows = [];
   const fr = (rec, role) => (rec ? [{ name: rec.name, role }] : []);
+  // JQ-11: why a file named like the other side got this role (X2 attribute of its content, from the server)
+  const why = (rec) => (rec && rec.role_note ? String(rec.role_note) : "");
   rows.push({ key: "front", label: "Přední měď", files: fr(f.front, "front"), upload: "front",
     state: f.front ? "ok" : "miss",
-    note: f.front ? "" : (f.back && !dbl ? "chybí – jednostranná deska frézuje jen přední měď" : "chybí – bez mědi nejde frézovat izolaci") });
+    note: f.front ? why(f.front) : (f.back && !dbl ? "chybí – jednostranná deska frézuje jen přední měď" : "chybí – bez mědi nejde frézovat izolaci") });
   if (dbl || f.back) {
     // single-sided job: the back copper of a KiCad export is not used (the server leaves it out);
     // a board whose only copper is the back one cannot be machined single-sided
     rows.push({ key: "back", label: "Zadní měď", files: fr(f.back, "back"), upload: "back",
       state: f.back ? (dbl ? "ok" : (f.front ? "info" : "fix")) : "miss",
-      note: f.back ? (dbl ? "" : f.front ? "nepoužije se – deska se frézuje jen z přední strany"
-        : "Jediná měď desky je zadní. Zapni „Frézovat obě strany“, nebo v KiCadu kresli spoje na F.Cu.")
+      note: f.back ? [why(f.back), dbl ? "" : f.front ? "nepoužije se – deska se frézuje jen z přední strany"
+        : "Jediná měď desky je zadní (spoje na spodní straně). Zapni „Frézovat obě strany“ – strana A desku vyvrtá, "
+          + "strana B po otočení vyfrézuje spoje; nebo v KiCadu kresli spoje na F.Cu a exportuj znovu."].filter(Boolean).join(" · ")
         : "chybí – potřebná pro oboustrannou desku",
       both: !!f.back && !dbl });
   }

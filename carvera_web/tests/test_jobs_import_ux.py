@@ -191,6 +191,27 @@ def test_tool_order_parser(tmp_path):
     assert jobs_mod._tool_order(tmp_path / "missing.nc") == []
 
 
+def test_tool_order_of_an_older_result_from_the_program(tmp_path):
+    """V8b-05: a result generated before outputs stored `tool_order` gets it from its program file."""
+    import json
+
+    lib = tmp_path / "lib.json"
+    shutil.copyfile(DATA.parents[1] / "tool_library.json", lib)
+    s = jobs_mod.JobStore(str(tmp_path / "jobs"), jobs_mod.LibraryService(str(lib)))
+    jid = s.create("a", "pcb")["id"]
+    out = s.root / jid / "out"
+    out.mkdir(exist_ok=True)
+    (out / "merged.nc").write_text(NC)
+    meta = json.loads((s.root / jid / "meta.json").read_text())
+    meta.update(status="ready", result={"outputs": [{"file": "merged.nc", "side": None, "title": "Program"}]})
+    meta["result_selection"] = meta.get("selection")
+    (s.root / jid / "meta.json").write_text(json.dumps(meta))
+    [o] = s.get(jid)["outputs"]
+    assert [t["number"] for t in o["tool_order"]] == [3, 4, 1, 2]
+    o["tool_order"][0]["operations"].append("x")  # the cache is not shared with callers
+    assert s.get(jid)["outputs"][0]["tool_order"][0]["operations"] == ["Drilling"]
+
+
 @needs_pcb2gcode
 def test_generated_outputs_have_tool_order_and_outdated_by(tmp_path):
     async def main():
@@ -216,3 +237,23 @@ def test_generated_outputs_have_tool_order_and_outdated_by(tmp_path):
             assert lst[jid]["sent"] is False and lst[jid]["last_upload_at"] is None
 
     run(main())
+
+
+def test_copper_named_front_but_x2_bottom_says_why(tmp_path):
+    """JQ-11: a file named *-F_Cu.gbr whose content says Copper,L2,Bot is the back copper – and the job says
+    why (role_note), so "Přední měď chybí" is not a riddle."""
+    async def main():
+        async with Env(tmp_path) as env:
+            v = DATA / "validate"
+            job = await env.post_files("/api/jobs", [(v / "x2-bottom.gbr", "deska-F_Cu.gbr"),
+                                                     (DATA / "test-Edge_Cuts.gbr", "deska-Edge_Cuts.gbr")])
+            [b] = job["boards"]
+            assert b["files"]["front"] is None and b["files"]["back"]["name"] == "deska-F_Cu.gbr"
+            note = b["files"]["back"]["role_note"]
+            assert "X2: Copper,L2,Bot" in note and "zadní měď" in note and "přední" in note
+            assert "role_note" not in (b["files"]["outline"] or {})
+
+    run(main())
+    from carvera_web.jobs import _copper_role_note
+    assert _copper_role_note(DATA / "validate" / "x2-top-F_Cu.gbr", "x-F_Cu.gbr", "front") == ""  # name agrees
+    assert _copper_role_note(DATA / "test-F_Cu.gbr", "test-B_Cu.gbr", "front") == ""  # no X2: a manual role

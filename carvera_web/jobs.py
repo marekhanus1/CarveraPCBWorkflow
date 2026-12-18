@@ -422,6 +422,13 @@ def _tool_fields() -> tuple:
     return names if "number" in names else names + ("number",)
 
 
+# V8b-08: the field names of the tool form (Nástroje) for the server messages
+_TOOL_FIELD_LABELS = {"diameter_mm": ("Průměr [mm]", "0,8"), "spindle_rpm": ("Otáčky [ot/min]", "12000"),
+                      "feed_mm_min": ("Posuv [mm/min]", "300"), "plunge_mm_min": ("Zanoření [mm/min]", "100"),
+                      "stepdown_mm": ("Krok do hloubky [mm]", "0,5"), "depth_mm": ("Hloubka [mm, záporná]", "-0,1"),
+                      "angle_deg": ("Úhel V-bitu [°]", "30"), "wear_limit_m": ("Limit opotřebení (m)", "50")}
+
+
 def _clean_tool(data) -> dict:
     if not isinstance(data, dict):
         raise core.ActionError("invalid_tool", "Nástroj musí být JSON objekt.", 400)
@@ -436,7 +443,8 @@ def _clean_tool(data) -> dict:
             try:
                 v = float(v.replace(",", "."))
             except ValueError:
-                raise core.ActionError("invalid_tool", "Pole %s musí být číslo." % k, 400) from None
+                label, ex = _TOOL_FIELD_LABELS.get(k, (k, "1"))
+                raise core.ActionError("invalid_tool", "%s musí být číslo, např. %s." % (label, ex), 400) from None
         if k == "number" and isinstance(v, str):
             try:
                 v = int(v.strip())
@@ -654,6 +662,27 @@ _M6_RE = re.compile(r"^(?:N\d+\s+)?(?:M0?6\s*T(\d+)|T(\d+)\s*M0?6)\b", re.I)
 # pcb2gcode output file of a section -> operation key (pcbcam.gcode.OPERATION_NAMES, English)
 _SECTION_OPS = {"drill.ngc": "Drilling", "milldrill.ngc": "Milled holes", "front.ngc": "Isolation (front)",
                 "back.ngc": "Isolation (back)", "outline.ngc": "Outline", "pins.ngc": "Alignment pin holes"}
+
+
+_TOOL_ORDER_CACHE: dict = {}
+
+
+def _tool_order_cached(path) -> list[dict]:
+    """V8b-05: `_tool_order` of an output generated before results stored it – read from the program
+    itself (the (@FC|TOOL|…) header + M6 lines), cached by path + mtime + size."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    hit = _TOOL_ORDER_CACHE.get(str(path))
+    if hit and hit[0] == key:
+        return [dict(t, operations=list(t["operations"])) for t in hit[1]]
+    order = _tool_order(path)
+    if len(_TOOL_ORDER_CACHE) > 256:
+        _TOOL_ORDER_CACHE.clear()
+    _TOOL_ORDER_CACHE[str(path)] = (key, order)
+    return [dict(t, operations=list(t["operations"])) for t in order]
 
 
 def _tool_order(path) -> list[dict]:
@@ -1003,6 +1032,35 @@ def _resolved(meta: dict, b: dict) -> dict:
                 checks=src.get("checks"))
 
 
+_X2_FF_RE = re.compile(r"(?:%TF\.?|G04\s*#@!\s*TF\.)FileFunction\s*,([^*%\n]*)", re.I)
+_NAME_COPPER = ((re.compile(r"(?:^|[-_.])f[._]cu(?:[-_.]|$)|\.gtl$", re.I), "front"),
+                (re.compile(r"(?:^|[-_.])b[._]cu(?:[-_.]|$)|\.gbl$", re.I), "back"))
+_COPPER_CZ = {"front": "přední", "back": "zadní"}
+
+
+def _copper_role_note(path, name: str, role: str) -> str:
+    """JQ-11: why a copper file named like the other side has its role – the X2 attribute of its content
+    ("Copper,L2,Bot") wins over the KiCad file name. "" when the name agrees or the file says nothing."""
+    by_name = next((r for rx, r in _NAME_COPPER if rx.search(str(name or ""))), None)
+    if by_name is None or by_name == role:
+        return ""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(16384).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    m = _X2_FF_RE.search(head)
+    if not m:
+        return ""
+    ff = [x.strip() for x in m.group(1).split(",")]
+    side = ff[2].lower() if len(ff) > 2 else ""
+    x2 = "front" if side == "top" else "back" if side == "bot" else None
+    if ff[0].lower() != "copper" or x2 != role:
+        return ""
+    return ("podle obsahu souboru (X2: %s) je to %s měď, i když se jmenuje jako %s měď"
+            % (",".join(ff[:3]), _COPPER_CZ[role], _COPPER_CZ[by_name]))
+
+
 def _public_board(b: dict, meta: dict | None = None) -> dict:
     r = _resolved(meta, b) if meta is not None else b
     f = r["files"]
@@ -1289,6 +1347,14 @@ class JobStore:
         m["sd_stem"] = core.sd_stem(m["name"], fallback=m["id"])  # SD file name = <sd_stem>_<time>.nc
         m["kind"] = m["type"]
         m["boards"] = [_public_board(b, meta) for b in m.get("boards") or []]
+        # JQ-11: a copper file whose content (X2) says the other side than its name
+        for pb, b in zip(m["boards"], meta.get("boards") or []):
+            for role in ("front", "back"):
+                rec = (b.get("files") or {}).get(role) if not b.get("copy_of") else None
+                if pb["files"].get(role) and isinstance(rec, dict) and isinstance(rec.get("file"), str):
+                    note = _copper_role_note(self.root / m["id"] / "input" / rec["file"], rec.get("name") or "", role)
+                    if note:
+                        pb["files"][role]["role_note"] = note
         if m.get("drill_sizes"):
             try:
                 lib_drills = [t.diameter_mm for t in self.library.load().by_type("drill")]
@@ -1328,6 +1394,9 @@ class JobStore:
                 if g and m.get("ready") else []
         else:
             outs = [dict(o) for o in _result_outputs(m.get("result"))] if m.get("ready") else []
+            for o in outs:
+                if not isinstance(o.get("tool_order"), list):  # V8b-05: a result older than tool_order
+                    o["tool_order"] = _tool_order_cached(self.root / m["id"] / "out" / o["file"])
         send = _send_state(m, len(outs), outdated=bool(m.get("outdated")))
         m["upload_current"] = send["upload_current"]
         m["upload_stale"] = send["upload_stale"]
