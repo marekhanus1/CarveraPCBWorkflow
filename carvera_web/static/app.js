@@ -69,7 +69,37 @@ function fmtDur(sec) {
   if (m) return `${m} min ${String(s).padStart(2, "0")} s`;
   return `${s} s`;
 }
-function num(v, d = 3) { return (typeof v === "number") ? v.toFixed(d) : "–"; }
+// KA-01: one number parser / formatter for the whole hub (window.cwNum, also for page modules).
+// parse: "0,2", "0.2", " −0,1 ", "13 000" -> number; anything else (incl. "1,2,3", "abc", "") -> NaN.
+// format: cs-CZ, decimal comma, true minus "−", non-breaking space before the unit and between thousands
+//   ({min, max} fraction digits, unit, group: false = no thousands separator).
+// input: value written back into an <input>: decimal comma, ASCII "-", no grouping ("-0,1", "13000").
+const cwNum = (() => {
+  const NUM_RE = /^[-+]?(\d+(\.\d*)?|\.\d+)$/;
+  function parse(v) {
+    if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+    const t = String(v ?? "").trim().replace(/[\s\u00a0\u202f]/g, "").replace(/[\u2212\u2013]/g, "-").replace(",", ".");
+    return NUM_RE.test(t) ? Number(t) : NaN;
+  }
+  function fmtCore(v, min, max, group) {
+    const s = Math.abs(v).toLocaleString(LOCALE, { minimumFractionDigits: min, maximumFractionDigits: max, useGrouping: group });
+    return { s: s.replace(/[\s\u202f]/g, "\u00a0"), neg: v < 0 && /[1-9]/.test(s) };
+  }
+  function format(v, opts = {}) {
+    if (typeof v !== "number" || !Number.isFinite(v)) return "–";
+    const { min = 0, max = 3, unit = "", group = true } = opts;
+    const r = fmtCore(v, min, max, group);
+    return (r.neg ? "\u2212" : "") + r.s + (unit ? "\u00a0" + unit : "");
+  }
+  function input(v, max = 3) {
+    if (typeof v !== "number" || !Number.isFinite(v)) return v === null || v === undefined ? "" : String(v);
+    const r = fmtCore(v, 0, max, false);
+    return (r.neg ? "-" : "") + r.s;
+  }
+  return Object.freeze({ parse, format, input });
+})();
+window.cwNum = cwNum;
+function num(v, d = 3) { return cwNum.format(v, { min: d, max: d, group: false }); }
 function toolName(n, name) {
   // The server sends one-line names; be defensive anyway (multi-line Controller tooltip,
   // "T3 · …" prefix duplicating the number).
@@ -82,7 +112,7 @@ function toolLabel(n, name) {
   const t = toolName(n, name);
   return t ? `T${n} – ${t}` : `T${n}`;
 }
-function fmtSize(b) { return b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} kB` : `${(b / 1048576).toFixed(1)} MB`; }
+function fmtSize(b) { return b < 1024 ? `${b} B` : b < 1048576 ? cwNum.format(b / 1024, { min: 1, max: 1, unit: "kB" }) : cwNum.format(b / 1048576, { min: 1, max: 1, unit: "MB" }); }
 function sameDay(a, b) { return a.toDateString() === b.toDateString(); }
 function fmtDate(ts) { return ts ? new Date(ts * 1000).toLocaleString(LOCALE) : "–"; }
 function fmtClock(ms) {
@@ -708,7 +738,7 @@ function libraryTool(name) {
 function libraryToolDesc(name) {
   const t = libraryTool(name);
   if (!t) return "";
-  return `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${t.angle_deg}°` : ""}, Ø ${t.diameter_mm} mm`;
+  return `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${cwNum.format(t.angle_deg, { max: 1 })}°` : ""}, Ø ${cwNum.format(t.diameter_mm, { unit: "mm" })}`;
 }
 // ---------------------------------------------------------------- last run (device tile while idle, ST-01)
 // The newest finished run from /api/history stays in the tile after the job ends (and after a reload)
@@ -795,7 +825,7 @@ function toolCzDesc(t) {
   if (!t) return "";
   const type = TYPE_CZ[t.type] || t.type || "";
   const cap = type ? type[0].toUpperCase() + type.slice(1) : "";
-  return [cap + (t.angle_deg ? ` ${t.angle_deg}°` : ""), typeof t.diameter_mm === "number" ? `Ø ${String(t.diameter_mm).replace(".", ",")} mm` : ""]
+  return [cap + (t.angle_deg ? ` ${cwNum.format(t.angle_deg, { max: 1 })}°` : ""), typeof t.diameter_mm === "number" ? `Ø ${cwNum.format(t.diameter_mm, { unit: "mm" })}` : ""]
     .filter(Boolean).join(", ");
 }
 let toolCardKey = "";
@@ -947,8 +977,8 @@ function render(s) {
   $("file").textContent = s.file || (lr && lr.run.file) || "–";
   $("elapsed").textContent = fmtTime(p.seconds);
   $("lines").textContent = (p.lines === null || p.lines === undefined || p.lines < 0) ? "–" : p.lines;
-  $("rpm").textContent = Math.round(s.spindle_rpm || 0).toLocaleString(LOCALE);
-  $("feed").textContent = Math.round(s.feed || 0).toLocaleString(LOCALE);
+  $("rpm").textContent = cwNum.format(Math.round(s.spindle_rpm || 0));
+  $("feed").textContent = cwNum.format(Math.round(s.feed || 0));
 
   const w = s.wpos || {}, m = s.mpos || {};
   $("wx").textContent = num(w.x); $("wy").textContent = num(w.y); $("wz").textContent = num(w.z);
@@ -1736,7 +1766,7 @@ function renderJob(resetForm = false) {
   $("tools-table").replaceChildren(...(tools || []).map((t) => el("tr", {},
     el("td", {}, el("span", { class: "tno", text: `T${t.number}` })), el("td", {}, el("b", { text: t.name || "–" })),
     el("td", { text: typeLabel(t.type || t.category) }),
-    el("td", { class: "num", text: t.diameter != null ? `${t.diameter} mm` : "" }), el("td", { text: (t.operations || []).join(", ") || "–" }))));
+    el("td", { class: "num", text: t.diameter != null ? (typeof t.diameter === "number" ? cwNum.format(t.diameter, { unit: "mm" }) : `${t.diameter} mm`) : "" }), el("td", { text: (t.operations || []).join(", ") || "–" }))));
   if (!(tools && tools.length)) $("tools-table").append(el("tr", {}, el("td", { colspan: "5", class: "empty", text: pcb ? "–" : "Hlavička souboru neobsahuje tabulku nástrojů." })));
   const secs = (res && res.sections) || [];
   $("sections-box").classList.toggle("hidden", !secs.length);
@@ -1812,9 +1842,9 @@ function renderDrills(j, reset, keep = null) {
     const cb = el("input", { type: "checkbox", value: String(d) });
     cb.checked = def.some((x) => sameDiameter(x, d));
     // read-only: the drilling parameters come from the drill's library card
-    const params = t ? [t.spindle_rpm != null ? `${t.spindle_rpm} ot/min` : "", t.feed_mm_min != null ? `posuv ${t.feed_mm_min} mm/min` : "",
-      t.depth_mm != null ? `hloubka ${t.depth_mm} mm` : ""].filter(Boolean).join(" · ") : "";
-    return el("label", params ? { title: params } : {}, cb, ` ${d} mm – `,
+    const params = t ? [t.spindle_rpm != null ? cwNum.format(t.spindle_rpm, { max: 0, unit: "ot/min" }) : "", t.feed_mm_min != null ? `posuv ${cwNum.format(t.feed_mm_min, { max: 1, unit: "mm/min" })}` : "",
+      t.depth_mm != null ? `hloubka ${cwNum.format(t.depth_mm, { unit: "mm" })}` : ""].filter(Boolean).join(" · ") : "";
+    return el("label", params ? { title: params } : {}, cb, ` ${cwNum.format(Number(d), { unit: "mm" })} – `,
       el("span", { class: t ? "" : "miss", text: t ? t.name : "není v knihovně" }));
   }));
 }
@@ -2122,9 +2152,11 @@ async function loadLibrary() {
   renderLibrary();
 }
 // unit: shown only in the card layout (≤ 960 px, N-05) – real text, so it is also in the page text / for screen readers
-function cell(v, cls = "num", unit = "") {
+// KA-01: numbers in cs-CZ (decimal comma, "13 000", "−0,1"); max = fraction digits
+function cell(v, cls = "num", unit = "", max = 3) {
   if (v === null || v === undefined || v === "") return el("td", { class: cls }, el("span", { class: "muted-dash", text: "–" }));
-  return unit ? el("td", { class: cls }, String(v), el("span", { class: "u", text: " " + unit })) : el("td", { class: cls, text: v });
+  const txt = typeof v === "number" ? cwNum.format(v, { max }) : String(v);
+  return unit ? el("td", { class: cls }, txt, el("span", { class: "u", text: "\u00a0" + unit })) : el("td", { class: cls, text: txt });
 }
 function renderLibrary() {
   if (!library || !Array.isArray(library.tools)) return;
@@ -2144,9 +2176,9 @@ function renderLibrary() {
       el("td", { class: "nm" }, el("b", { text: t.name }),
         ...(roles.length ? [el("div", { class: "rolechips", title: "výchozí pro role" },
           ...roles.map((r) => el("span", { class: "chip plain info", text: ROLE_LABELS[r] || r })))] : [])),
-      el("td", { class: "c-type" }, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${t.angle_deg}°` : ""}`)),
-      cell(t.diameter_mm, "num c-meta c-dia", "mm"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm", "ot/min"), cell(t.feed_mm_min, "num hide-sm c-meta c-feed", "mm/min"),
-      cell(t.plunge_mm_min, "num hide-sm hide-md"), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm c-meta c-depth", "mm"),
+      el("td", { class: "c-type" }, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${cwNum.format(t.angle_deg, { max: 1 })}°` : ""}`)),
+      cell(t.diameter_mm, "num c-meta c-dia", "mm"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm", "ot/min", 0), cell(t.feed_mm_min, "num hide-sm c-meta c-feed", "mm/min", 1),
+      cell(t.plunge_mm_min, "num hide-sm hide-md", "", 1), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm c-meta c-depth", "mm"),
       el("td", { class: "c-act" }, el("div", { class: "rowact" },
         el("button", { type: "button", class: "btn sm ghost icon-btn", title: "Upravit", "aria-label": `Upravit nástroj ${t.name}`, onclick: () => editTool(t) }, icon("edit")),
         el("button", { type: "button", class: "btn sm ghost icon-btn danger", title: "Smazat", "aria-label": `Smazat nástroj ${t.name}`, onclick: () => removeTool(t) }, icon("trash")))));
@@ -2161,7 +2193,7 @@ function editTool(t) {
   editingTool = t.id;
   clearPrefill();
   const f = $("tool-form");
-  for (const inp of f.elements) if (inp.name) inp.value = t[inp.name] ?? "";
+  for (const inp of f.elements) if (inp.name) inp.value = NUM_FIELDS.includes(inp.name) ? cwNum.input(t[inp.name]) : (t[inp.name] ?? "");
   f.elements.id.disabled = true;
   $("tool-form-title").textContent = `Upravit nástroj ${t.id}`;
   setMsg("tool-form-msg", "");
@@ -2188,9 +2220,10 @@ async function openToolEditor(id, values, source = "Kalkulačky V-bitu") {
   for (const [k, v] of Object.entries(values || {})) {
     const inp = f.elements[k];
     if (!inp || inp.disabled || v === null || v === undefined || k === "id" || k === "number") continue;
-    const nv = String(v);
-    if (String(inp.value).replace(",", ".") !== nv) {
-      inp.value = nv;
+    const isNum = NUM_FIELDS.includes(k) && typeof v === "number";
+    const same = isNum ? cwNum.parse(inp.value) === v : String(inp.value) === String(v);
+    if (!same) {
+      inp.value = isNum ? cwNum.input(v) : String(v);
       const lab = inp.closest("label");
       (lab || inp).classList.add("prefill");
       changed.push(FIELD_LABELS[k] || k);
@@ -2227,6 +2260,13 @@ $("btn-add-tool").onclick = () => {
   f.scrollIntoView({ behavior: "smooth", block: "nearest" });
   f.elements.id.focus({ preventScroll: true });
 };
+// KA-01: number fields accept "0,2" and "0.2"; after leaving the field the value is shown the Czech way
+$("tool-form").addEventListener("focusout", (e) => {
+  const inp = e.target;
+  if (!inp || !NUM_FIELDS.includes(inp.name)) return;
+  const n = cwNum.parse(inp.value);
+  if (Number.isFinite(n)) inp.value = cwNum.input(n);
+});
 $("tool-form").onsubmit = async (e) => {
   e.preventDefault();
   const f = $("tool-form");
@@ -2242,7 +2282,7 @@ $("tool-form").onsubmit = async (e) => {
       data.number = +v;
     } else if (NUM_FIELDS.includes(inp.name)) {
       if (v === "") { if (editingTool) data[inp.name] = null; continue; }
-      const n = Number(v.replace(",", "."));
+      const n = cwNum.parse(v);
       data[inp.name] = Number.isFinite(n) ? n : v;
     } else data[inp.name] = v;
   }

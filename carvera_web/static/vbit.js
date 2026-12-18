@@ -31,14 +31,20 @@
     if (text !== undefined) e.textContent = text;
     return e;
   }
-  // 0.1 -> "0,10", 0.1536 -> "0,154"
+  // 0.1 -> "0,10", 0.1536 -> "0,154", -0.1 -> "−0,10" (KA-01: shared window.cwNum from app.js, the Nástroje
+  // form accepts the true minus too); the fallback only matters if app.js failed to load
   function fmt(v, min = 2, max = 3) {
     if (!Number.isFinite(v)) return "–";
+    if (window.cwNum) return window.cwNum.format(v, { min, max, group: false });
     const s = Math.abs(v).toLocaleString("cs-CZ", { minimumFractionDigits: min, maximumFractionDigits: max, useGrouping: false });
-    return (v < 0 && s.replace(/[0,]/g, "") !== "" ? "-" : "") + s;   // ASCII minus: copyable into the Nástroje form
+    return (v < 0 && /[1-9]/.test(s) ? "\u2212" : "") + s;
   }
-  const fmtIn = (v) => fmt(v, 2, 3);                 // value written into an input
-  const parseNum = (s) => { const t = String(s).trim().replace(",", ".").replace("−", "-"); if (t === "") return NaN; const v = Number(t); return Number.isFinite(v) ? v : NaN; };
+  const fmtIn = (v) => fmt(v, 2, 3);                 // value written into an input (all inputs here are ≥ 0)
+  // "0,2" and "0.2" both work (KA-01)
+  const parseNum = (s) => {
+    if (window.cwNum) return window.cwNum.parse(s);
+    const t = String(s).trim().replace(",", ".").replace("\u2212", "-"); if (t === "") return NaN; const v = Number(t); return Number.isFinite(v) ? v : NaN;
+  };
   const round3 = (v) => Math.round(v * 1000) / 1000;
   const tanHalf = (deg) => Math.tan((deg * Math.PI) / 360);
 
