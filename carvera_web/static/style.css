@@ -99,6 +99,10 @@ a { color: var(--info-fg); }
 
 /* keyboard focus */
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* KA-13: skip link, off screen until focused */
+.skip-link { position: fixed; left: 12px; top: -100px; z-index: 1000; padding: 8px 14px; background: var(--card); color: var(--fg); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow); text-decoration: none; font-weight: 600; }
+.skip-link:focus { top: 12px; }
+main.view:focus { outline: none; }
 .nav button:focus-visible, .side-bottom button:focus-visible, .seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 /* state helpers: --st-c carries the current state color into tile / ring / dot */

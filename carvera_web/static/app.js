@@ -753,6 +753,7 @@ const LAST_RUN_VIEW = {
 };
 let lastRun = null;      // newest finished run (public_run shape) or null
 let lastRunSeq = 0;
+let machineTitle = "";   // KA-13: tab title from the machine state ("" = show the page title)
 let titleNote = "";      // "✓ Hotovo" / "■ Zastaveno" in the tab title until the tab is looked at
 document.addEventListener("visibilitychange", () => { if (!document.hidden && titleNote) { titleNote = ""; render(snap); } });
 let prevPlaying = false; // playing in the previous render (falling edge -> reload the last run)
@@ -1039,11 +1040,12 @@ function render(s) {
   } else alarmSince = null;
   if ((!inAlarm || !live) && alarmBeepTimer) { clearInterval(alarmBeepTimer); alarmBeepTimer = null; }
 
-  // tab title
-  if (offline) document.title = "⚠ Web nedostupný – Carvera";
-  else if (inAlarm) document.title = "⚠ ALARM – Carvera";
-  else if (inTool) document.title = `⚠ Vyměň T${s.target_tool} – Carvera`;
-  else document.title = s.playing ? `${p.percent || 0} % – Carvera` : (titleNote ? `${titleNote} – Carvera` : "Carvera Hub");
+  // tab title: the machine state (offline, alarm, tool change, %, done note) wins over the page title (KA-13)
+  if (offline) machineTitle = "⚠ Web nedostupný – Carvera";
+  else if (inAlarm) machineTitle = "⚠ ALARM – Carvera";
+  else if (inTool) machineTitle = `⚠ Vyměň T${s.target_tool} – Carvera`;
+  else machineTitle = s.playing ? `${p.percent || 0} % – Carvera` : (titleNote ? `${titleNote} – Carvera` : "");
+  updateTitle();
 
   // banners that describe a machine state disappear once the state is gone
   // (guard: the event can arrive a moment before the matching state)
@@ -1241,6 +1243,24 @@ function hidePages(except) {
   }
 }
 
+// KA-13 / FT-08 (b): page title per view ("Joby – Carvera", "Job blink – Carvera"); the machine
+// state in machineTitle (render) takes precedence
+function pageTitle() {
+  const v = document.querySelector(".view:not(.hidden)");
+  const name = v ? v.id.replace(/^view-/, "") : "status";
+  if (name === "jobs" && selectedJobId) {
+    const j = currentJob && currentJob.id === selectedJobId ? currentJob : jobsCache.find((x) => x.id === selectedJobId);
+    return `Job ${(j && j.name) || selectedJobId} – Carvera`;
+  }
+  const mod = PAGE_ROUTES.includes(name) ? pageModule(name) : null;
+  const t = (mod && mod.title) || (TITLES[name] || [])[0];
+  return t ? `${t} – Carvera` : "Carvera Hub";
+}
+function updateTitle() {
+  const t = machineTitle || pageTitle();
+  if (document.title !== t) document.title = t;
+}
+
 // FT-03: user navigation (tab, job, feedback item) adds a history entry so Back stays in the hub;
 // replace=true only normalises the address (invalid id, deleted job, unknown hash). pushState /
 // replaceState fire no hashchange -> no second render; Back / Forward fire hashchange -> route().
@@ -1267,6 +1287,7 @@ function showView(name, opts = {}) {
   if (name === "status") refreshFbMini();
   hidePages(name);
   if (PAGE_ROUTES.includes(name)) showPage(name);
+  updateTitle();
   if (name !== "library") hideBanner("library-del"); // LH-02: a delete error belongs to Nástroje only
   // VAL-10: a message of another page / an ok-info notice does not follow the user to other tabs
   if (changed && bannerState && !bannerState.critical) hideBanner();
@@ -1278,6 +1299,14 @@ function showView(name, opts = {}) {
   }
 }
 document.querySelectorAll(".tab").forEach((t) => { t.onclick = () => showView(t.dataset.view, { push: true }); });
+// KA-13: "Přeskočit na obsah" focuses the visible page (no hash change: the hash is the router)
+$("skip-link").addEventListener("click", (e) => {
+  e.preventDefault();
+  const v = document.querySelector("main.view:not(.hidden)");
+  if (!v) return;
+  if (!v.hasAttribute("tabindex")) v.setAttribute("tabindex", "-1");
+  v.focus();
+});
 window.addEventListener("scroll", () => $("topbar").classList.toggle("scrolled", window.scrollY > 4), { passive: true });
 
 // ---------------------------------------------------------------- jobs list
@@ -1302,14 +1331,17 @@ function renderJobList() {
   const q = $("job-search").value.trim().toLocaleLowerCase(LOCALE);
   const list = jobsCache.filter((j) => (jobFilter === "all" || j.type === jobFilter)
     && (!q || `${j.name} ${j.id}`.toLocaleLowerCase(LOCALE).includes(q)));
+  // KA-13: keep keyboard focus on the same job across re-renders (polling refreshes the list)
+  const focusedId = ul.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.id : null;
   ul.replaceChildren();
+  if (list.length) ul.setAttribute("role", "listbox"); else ul.removeAttribute("role");
   if (!jobsCache.length) ul.append(el("li", { class: "empty", text: "Zatím žádné joby." }));
   else if (!list.length) ul.append(el("li", { class: "empty", text: "Žádný job neodpovídá filtru." }));
   for (const j of list) {
     const pcb = j.type === "pcb";
-    const li = el("li", { class: "job-item" + (selectedJobId === j.id ? " active" : ""), tabindex: "0",
-      role: "button", "data-id": j.id, onclick: () => openJob(j.id, { scroll: true }),
-      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openJob(j.id, { scroll: true }); } } },
+    const li = el("li", { class: "job-item" + (selectedJobId === j.id ? " active" : ""), tabindex: "-1",
+      role: "option", "aria-selected": selectedJobId === j.id ? "true" : "false",
+      "data-id": j.id, onclick: () => { jobListRove(li); openJob(j.id, { scroll: true }); } },
       el("div", { class: "ji" }, icon(j.status === "corrupt" ? "alert" : (pcb ? "pcb" : "code"), "i")),
       el("div", { class: "job-item-body" },
         el("div", { class: "job-item-name", text: j.name }),
@@ -1323,7 +1355,33 @@ function renderJobList() {
           ...jobSdChip(j))));
     ul.append(li);
   }
+  const items = [...ul.querySelectorAll(".job-item")];
+  const keep = items.find((x) => x.dataset.id === focusedId) || items.find((x) => x.dataset.id === jobListFocusId)
+    || items.find((x) => x.classList.contains("active")) || items[0];
+  if (keep) jobListRove(keep, focusedId && keep.dataset.id === focusedId);
 }
+// KA-13: the job list is one Tab stop (roving tabindex); arrows / Home / End move, Enter / Space opens
+let jobListFocusId = null;
+function jobListRove(li, focus) {
+  $("job-list").querySelectorAll(".job-item").forEach((x) => x.setAttribute("tabindex", x === li ? "0" : "-1"));
+  jobListFocusId = li.dataset.id;
+  if (focus) li.focus();
+}
+$("job-list").addEventListener("keydown", (e) => {
+  const cur = e.target.closest && e.target.closest(".job-item");
+  if (!cur || e.altKey || e.ctrlKey || e.metaKey) return;
+  const items = [...$("job-list").querySelectorAll(".job-item")];
+  const i = items.indexOf(cur);
+  let next = null;
+  if (e.key === "ArrowDown") next = items[Math.min(i + 1, items.length - 1)];
+  else if (e.key === "ArrowUp") next = items[Math.max(i - 1, 0)];
+  else if (e.key === "Home") next = items[0];
+  else if (e.key === "End") next = items[items.length - 1];
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openJob(cur.dataset.id, { scroll: true }); return; }
+  else return;
+  e.preventDefault();
+  if (next) { jobListRove(next, true); next.scrollIntoView({ block: "nearest" }); }
+});
 function jobListExtra(j) {
   const n = Array.isArray(j.boards) ? j.boards.length : (typeof j.boards === "number" ? j.boards : (j.board_count || 0));
   return (n > 1 ? ` · ${n} ${n >= 5 ? "desek" : "desky"}` : "") + (j.double_sided ? " · oboustranná" : "");
@@ -1355,7 +1413,11 @@ function renderJobWho(j) {
   box.classList.toggle("hidden", !lines.length);
 }
 function markActiveJob() {
-  document.querySelectorAll(".job-item").forEach((li) => li.classList.toggle("active", !!selectedJobId && li.dataset.id === selectedJobId));
+  document.querySelectorAll(".job-item").forEach((li) => {
+    const on = !!selectedJobId && li.dataset.id === selectedJobId;
+    li.classList.toggle("active", on);
+    li.setAttribute("aria-selected", on ? "true" : "false");
+  });
 }
 $("job-search").addEventListener("input", renderJobList);
 document.querySelectorAll("[data-filter]").forEach((b) => {
@@ -1690,6 +1752,7 @@ function renderJob(resetForm = false) {
   $("job-empty").classList.toggle("hidden", !!j);
   $("job-body").classList.toggle("hidden", !j);
   $("job-empty-text").textContent = selectedJobId && !j ? "Načítám job…" : "Vyber job vlevo nebo vytvoř nový.";
+  updateTitle();
   if (!j) { markActiveJob(); updateSendButton(); return; }
   $("job-name").textContent = j.name;
   $("job-kicker").textContent = j.type === "pcb" ? "Deska" : (j.type === "gcode" ? "G-code job" : "Job");
