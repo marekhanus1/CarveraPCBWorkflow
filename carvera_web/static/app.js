@@ -2643,7 +2643,7 @@ function renderDrillPlan(j) {
       const how = el("td", { class: "dp-" + plan.kind }, el("span", plan.title ? { title: plan.title, text: plan.text } : { text: plan.text }));
       if (plan.off) {
         how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Upravit vrtáky",
-          onclick: () => { $("drill-adv").open = true; $("drill-adv").querySelector("summary").focus(); } }));
+          onclick: () => { const f = $("drill-avail").querySelector("input"); $("drill-adv").scrollIntoView({ block: "nearest" }); if (f) f.focus(); } }));
       } else if (plan.kind === "none" && d < ctx.threshold) {
         how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Přidat vrták do knihovny",
           onclick: () => openToolEditor(null, { type: "drill", diameter_mm: +d.toFixed(3) }, "jobu") }));
@@ -2664,7 +2664,7 @@ function renderDrillPlan(j) {
       + "pro frézované díry. Jinak generování skončí chybou. Otáčky, posuv a hloubku bere každý vrták ze své karty v knihovně.";
   }
 }
-// one-time markup: 3rd column "Čím se udělá", the drill checkboxes under a collapsed "pokročilé" block
+// one-time markup: 3rd column "Čím se udělá", the drill checkboxes always visible under "Dostupné vrtáky"
 function drillBoxInit() {
   const box = $("drill-box");
   if (!box || box.dataset.init) return;
@@ -2675,11 +2675,11 @@ function drillBoxInit() {
     table.classList.add("drill-plan");
   }
   const avail = $("drill-avail");
-  const adv = el("details", { class: "drill-adv", id: "drill-adv" },
-    el("summary", { text: "Upravit dostupné vrtáky (pokročilé)" }),
-    el("p", { class: "hint", text: "Odškrtni vrták, který zrovna nemáš – díry se pak přichytí k jinému vrtáku v toleranci, nebo generování ohlásí chybu." }));
+  const adv = el("div", { class: "drill-adv", id: "drill-adv" },
+    el("div", { class: "drill-adv-h", id: "drill-adv-h", text: "Dostupné vrtáky" }));
   avail.before(adv);
-  adv.append(avail);
+  avail.setAttribute("aria-labelledby", "drill-adv-h");
+  adv.append(avail, el("p", { class: "hint", text: "Odškrtni vrták, který zrovna nemáš – díry se pak přichytí k jinému vrtáku v toleranci, nebo generování ohlásí chybu." }));
   const oldHint = box.querySelector(":scope > p.hint");
   const rule = el("p", { class: "hint", id: "drill-rule" });
   if (oldHint) oldHint.replaceWith(rule); else box.append(rule);
@@ -2734,11 +2734,6 @@ function renderDrills(j, reset, keep = null) {
     return el("label", params ? { title: params } : {}, cb, ` ${tnoText(t)}${cwNum.format(Number(d), { unit: "mm" })} – `,
       el("span", { class: t ? "" : "miss", text: t ? t.name : "není v knihovně" }));
   }));
-  // the advanced block opens by itself when the pick differs from the default (a library drill for a hole
-  // size is unticked, or a size without a library drill is ticked) – the user sees why the plan says so
-  const ticked = [...box.querySelectorAll("input:checked")].map((c) => Number(c.value));
-  const custom = matching.some((d) => !ticked.some((x) => sameDiameter(x, d))) || ticked.some((x) => !libDrills.some((t) => sameDiameter(t.diameter_mm, x)));
-  if (reset || keep === null) $("drill-adv").open = custom;
   renderDrillPlan(j);
 }
 
