@@ -342,6 +342,7 @@
                             <li><b>Soubor → Výrobní výstupy → Gerbery</b>: vrstvy <b>F.Cu</b> a <b>Edge.Cuts</b> (<b>B.Cu</b> jen u oboustranné desky), formát Gerber, jednotky mm.</li>
                             <li><b>Soubor → Výrobní výstupy → Vrtací soubory</b>: formát <b>Excellon</b>, jednotky <b>mm</b>, počátek stejný jako u Gerberů (absolutní). PTH a NPTH můžou být zvlášť i v jednom souboru.</li>
                             <li>Výstupní složku zabal do <b>ZIPu</b> (nebo zvol „Vybrat složku“) a nahraj ji sem.</li>
+                            <li class="jb-helpli"><a class="linkbtn jb-helplink" href="#napoveda/kicad">? Nápověda – nastavení oken Plot a vrtání s obrázky</a></li>
                           </ol>
                         </details>
                         <button type="button" class="btn ghost sm" id="btn-sample">Vyzkoušet na ukázkové desce</button>
@@ -446,6 +447,7 @@
                       <li>Po první straně desku překlop podle obrázku (roh ● musí skončit tam, kde ho obrázek ukazuje u strany B) a nasaď ji na kolíky. Work origin v Controlleru neměň.</li>
                       <li>Spusť druhý soubor – vyfrézuje spodní stranu a obrys.</li>
                     </ol>
+                    <p class="hint jb-helprow hidden" id="double-help"><a class="linkbtn jb-helplink" href="#napoveda/oboustranna">? Nápověda – kolíky, překlopení, průchody drátkem</a></p>
                     <label class="check mt"><input type="checkbox" id="opt-m118" checked><span>M118 zprávy s názvem nástroje při výměně<small>konzole Controlleru</small></span></label>
                     <label class="check"><input type="checkbox" id="opt-autoext"><span>Auto Ext. Out (M331.3) – odsávání se zapíná a vypíná automaticky s frézou<small>Vyžaduje Community firmware ≥ 2.2.0c a odsávání připojené na relé Ext Out. Starší firmware řádek ignoruje, proto je výchozí vypnuto.</small></span></label>
                   </div>

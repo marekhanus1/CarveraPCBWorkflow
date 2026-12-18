@@ -316,3 +316,8 @@ table.tbl.lib-table td.c-wear { white-space: nowrap; }
   background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--vp-fg, #555) 45%, transparent) 0 2px, transparent 2px 7px), color-mix(in srgb, var(--vp-bg, #333) 55%, transparent); }
 .le-used.maybe { border-style: dashed; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--st-tool) 55%, transparent) 0 2px, transparent 2px 7px); }
 .le-used.pin { border-radius: 50%; }
+
+/* contextual "? Nápověda …" links of the job wizard (#napoveda/kicad, /oboustranna, /pocatek) – small, quiet */
+.jb-helplink { font-size: var(--fs-sm); white-space: normal; }
+.jb-kicad-help li.jb-helpli { list-style: none; margin-left: -20px; margin-top: 6px; }
+.jb-helprow { margin: 4px 0 0; }

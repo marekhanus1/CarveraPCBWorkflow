@@ -217,9 +217,14 @@ async function jbPost(path, body) {
 }
 
 // ---------------------------------------------------------------- step 1: add boards (files / ZIP / folder / drop)
+// small "? Nápověda …" link to a Nápověda sub-page (#napoveda/kicad …), built as DOM (CSP: no innerHTML)
+function jbHelpLink(page, text) { return el("a", { class: "linkbtn jb-helplink", href: `#napoveda/${page}`, text }); }
+const JB_KICAD_EXPORT = "V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.";
 function jbSrcStatus(text, kind) {
   const s = $("src-status");
   s.textContent = text || "";
+  // the KiCad export hint gets the illustrated guide next to it
+  if (text && text.includes(JB_KICAD_EXPORT)) s.append(" ", jbHelpLink("kicad", "? Nápověda – nastavení oken Plot a vrtání s obrázky"));
   s.classList.toggle("hidden", !text);
   s.classList.toggle("err", kind === "err");
   s.classList.toggle("ok", kind === "ok");
@@ -274,7 +279,7 @@ function jbNoBoardText(job) {
   const empty = ign.filter((x) => /^prázdný/.test(String(x.reason || "")));
   return `Žádná deska – v nahraných souborech není přední měď, obrys ani vrtání${ign.length ? " (důvod u každého souboru v seznamu „Nepoužito“ níže)" : ""}.`
     + (empty.length ? " Prázdný soubor: v KiCadu zkontroluj, že je vrstva při vykreslení zaškrtnutá, a exportuj znovu."
-      : " V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.");
+      : " " + JB_KICAD_EXPORT);
 }
 // JQ-05: where the files of an upload go when they belong to a board already in the job
 const JB_ROLE_NAMES = { front: "přední měď", back: "zadní měď", outline: "obrys", drills: "vrtání" };
@@ -307,7 +312,7 @@ async function jbAddFiles(files, skipped, target) {
     // a folder with nothing but 3D models / project files / documents
     if (skipped.length) {
       JB.importStale = true; // the import report shown is from an earlier upload
-      jbSrcStatus(`✗ Žádný Gerber ani vrtací soubor – nepoužito ${jbSkippedText(skipped)}. V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.`, "err");
+      jbSrcStatus(`✗ Žádný Gerber ani vrtací soubor – nepoužito ${jbSkippedText(skipped)}. ${JB_KICAD_EXPORT}`, "err");
       jbSrcSkipped(skipped);
     }
     return;
@@ -1085,6 +1090,7 @@ function jbSteps(j) {
     jbOriginText(j),
     j.double_sided ? (stock ? "" : "Oboustranná deska: rozměr cuprextitu je nutný – podle něj se umístí zarovnávací kolíky.")
       : !multi && !stock ? "Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde." : ""].filter(Boolean).join(" ");
+  $("layout-lead").append(" ", jbHelpLink("pocatek", JB_ORIGIN_HELP));
   jbGenProgress(j);
   // the "Kopie jobu … vytvořena – G-code se generuje" banner is done once the copy has its G-code
   if (j.cloned_from && j.ready && !gen && j.id === selectedJobId && typeof hideBanner === "function") hideBanner("clone");
@@ -1248,6 +1254,7 @@ function jbRenderDouble(j) {
   hint.textContent = blocked || needStock;
   hint.classList.toggle("bad", !!(blocked || needStock) && on);
   $("double-how").classList.toggle("hidden", !on);
+  $("double-help").classList.toggle("hidden", !on);
   // "Jak desku překlopíš" + its picture only once the option is on
   $("flip-lab").classList.toggle("hidden", !on);
   $("flip-fig").classList.toggle("hidden", !on);
@@ -1497,7 +1504,11 @@ function jbStockLabel(j) {
   const info = j.stock_mode === "used" && j.stock_info && !j.stock_info.missing ? j.stock_info : null;
   return info ? `rozpracovaném cuprextitu ${info.name} (${jbStockText(j.stock)})` : `cuprextitu ${jbStockText(j.stock)}`;
 }
-function jbOriginLine(j) { return el("div", { class: "hint jb-origin", text: jbOriginText(j) }); }
+const JB_ORIGIN_HELP = "? Jak nastavit počátek laserem";
+function jbOriginLine(j) {
+  const t = jbOriginText(j);
+  return el("div", { class: "hint jb-origin" }, ...(t ? [t, " "] : []), jbHelpLink("pocatek", JB_ORIGIN_HELP));
+}
 // V7-01: SD file of THIS program (sd_name = sent current revision, else the name pattern); a file of an
 // older program version (sd_name_old) only greyed "(starší verze)" – never as the name of the current side
 // V8a-07: on its own line (never glued to the sentence before it), the name in <code> that may break only
