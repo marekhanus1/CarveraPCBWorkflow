@@ -409,7 +409,7 @@
                   <div class="ps-body" id="ps-opts-body">
                     <div class="jb-double" id="double-section">
                       <label class="check"><input type="checkbox" id="opt-double"><span>Oboustranná deska<small>Dva G-code soubory: horní a spodní strana.</small></span></label>
-                      <label class="f jb-flip">Jak desku překlopíš
+                      <label class="f jb-flip" id="flip-lab">Jak desku překlopíš
                         <select id="opt-flip"><option value="x">Zleva doprava (kolem svislé osy)</option><option value="y">Odspodu nahoru (kolem vodorovné osy)</option></select></label>
                       <!-- JA-01: which way the board is turned over – corner ● of side A and where it lies on side B -->
                       <svg class="jb-flipfig" id="flip-fig" viewBox="0 0 124 44" role="img" aria-labelledby="flip-fig-t">
@@ -427,6 +427,15 @@
                       </svg>
                     </div>
                     <div class="hint" id="double-hint"></div>
+                    <!-- JA-07: double-sided without a stock size – the size right here (the same presets as step 3) -->
+                    <div class="le-tools jb-dstock hidden" id="double-stock">
+                      <label class="f le-preset">Rozměr cuprextitu
+                        <select id="dstock-preset" aria-describedby="double-hint"></select></label>
+                      <label class="f le-num hidden" id="dstock-wl">Šířka [mm]<input type="text" id="dstock-w" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+                      <label class="f le-num hidden" id="dstock-hl">Výška [mm]<input type="text" id="dstock-h" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+                      <button type="button" class="btn sm hidden" id="dstock-apply">Použít</button>
+                      <div class="hint bad hidden" id="dstock-err" aria-live="polite"></div>
+                    </div>
                     <ol class="hint jb-how hidden" id="double-how">
                       <li>Nejdřív se vyvrtají díry a vyfrézuje horní strana (izolace, frézované díry). Nakonec stopková fréza vyfrézuje díry pro zarovnávací kolíky ⌀3 mm skrz desku do podložky – desku zatím neodepínej.</li>
                       <li>Po první straně desku překlop podle obrázku (roh ● musí skončit tam, kde ho obrázek ukazuje u strany B) a nasaď ji na kolíky. Work origin v Controlleru neměň.</li>

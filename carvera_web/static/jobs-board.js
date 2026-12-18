@@ -422,7 +422,8 @@ function jbHeadTip(j) {
 // the send hint show the real per-side names (<name>_A_top_… / <name>_B_bottom_…, `sd_pattern` of the outputs)
 function jbSdNames(j) {
   const outs = jbOutputs(j) || [];
-  const pats = outs.map((o) => String(o.sd_pattern || "")).filter(Boolean);
+  // V7-06: a side already sent (current program) shows its real SD file, else the pattern
+  const pats = outs.map((o) => String((o.sd_name ? String(o.sd_name).split("/").pop() : o.sd_pattern) || "")).filter(Boolean);
   if (pats.length < 2) return;
   const full = pats.join(" · ");
   // header: short ("Blink_A_top_… · Blink_B_bottom_…"), the full pattern in the tooltip
@@ -822,7 +823,7 @@ function jbGenBlock(j, st, ctx) {
   }
   if (st.tools === "miss") return { step: "tools", text: "Nejdřív v kroku 2 zaškrtni aspoň jeden vrták, který máš." };
   if (ctx.layoutDirty) return { step: "layout", text: "Rozmístění není uložené – oprav ho v kroku 3." };
-  if (j.double_sided && !ctx.stock) return { step: "layout", text: "Oboustranná deska: nejdřív v kroku 3 nastav rozměr cuprextitu – podle něj se umístí zarovnávací kolíky." };
+  if (j.double_sided && !ctx.stock) return { step: "opts", text: "Oboustranná deska: nejdřív vyber rozměr cuprextitu (krok 4 nebo 3) – podle něj se umístí zarovnávací kolíky." };
   if (st.opts === "miss") return { step: "opts", text: "Nejdřív dokonči krok 4 (Možnosti) – oboustranná deska potřebuje zadní měď u každé desky." };
   // JA-08: the concrete finding ("Deska blink přečnívá cuprextit vpravo o 8 mm.") + "Přejít na krok 3"
   if (ctx.layoutErr) return { step: "layout", text: `Oprav rozmístění (krok 3): ${ctx.layoutIssue || "desky se překrývají nebo leží mimo cuprextit."}` };
@@ -1181,15 +1182,58 @@ function jbRenderDouble(j) {
   // missing back copper: the option cannot be switched on; the stock size is needed only when it is on
   const blocked = !anyBack ? "Žádná deska nemá zadní měď (B_Cu) – nahraj ji, nebo souboru přiřaď roli Zadní měď."
     : !allBack ? `Oboustranná deska potřebuje zadní měď (B_Cu) u každé desky – chybí u: ${noBack.join(", ")}.` : "";
+  // JA-07: the option stays clickable – what is missing is said right here (the stock size can be picked here)
   const needStock = on && !blocked && !stock
-    ? "Nastav rozměr cuprextitu v kroku 3 (Rozmístění na desce) – podle něj se umístí zarovnávací kolíky." : "";
-  cb.disabled = !!blocked && !on;
+    ? "Oboustranná deska potřebuje rozměr cuprextitu – podle něj se umístí zarovnávací kolíky. Vyber ho tady:" : "";
+  cb.disabled = j.status === "generating";
   sel.disabled = !on;
   const hint = $("double-hint");
   hint.textContent = blocked || needStock;
   hint.classList.toggle("bad", !!(blocked || needStock) && on);
   $("double-how").classList.toggle("hidden", !on);
+  // "Jak desku překlopíš" + its picture only once the option is on
+  $("flip-lab").classList.toggle("hidden", !on);
+  $("flip-fig").classList.toggle("hidden", !on);
+  const ds = $("double-stock");
+  const showStock = !!needStock;
+  if (showStock && ds.classList.contains("hidden")) jbDStockReset();
+  ds.classList.toggle("hidden", !showStock);
   jbFlipFigure(sel.value);
+}
+// JA-07: stock size picked in step 4 (same presets as the step 3 editor) -> POST /layout {stock}
+function jbDStockReset() {
+  const p = $("dstock-preset");
+  if (!p.options.length) {
+    p.append(new Option("– vyber –", ""));
+    for (const [w, h] of (typeof LE_PRESETS !== "undefined" ? LE_PRESETS : [])) p.append(new Option(`${w} × ${h}\u00a0mm`, `${w}x${h}`));
+    p.append(new Option("Vlastní…", "custom"));
+  }
+  p.value = "";
+  for (const id of ["dstock-wl", "dstock-hl", "dstock-apply"]) $(id).classList.add("hidden");
+  jbDStockErr("");
+}
+function jbDStockErr(t) { const e = $("dstock-err"); e.textContent = t || ""; e.classList.toggle("hidden", !t); }
+async function jbDStockSet(w, h) {
+  const lo = typeof LE_STOCK_MIN !== "undefined" ? LE_STOCK_MIN : 1, hi = typeof LE_STOCK_MAX !== "undefined" ? LE_STOCK_MAX : 1000;
+  if (!(w >= lo && w <= hi && h >= lo && h <= hi)) { jbDStockErr(`Šířka i výška cuprextitu: ${lo} až ${jbN(hi, 0, "mm")} (desetinná čárka i tečka).`); return; }
+  jbDStockErr("");
+  const p = $("dstock-preset");
+  p.disabled = true;
+  try { jbApply(jbUnwrap(await jbPost("/layout", { stock: { w, h } }))); }
+  catch (e) { jbDStockErr("Rozměr cuprextitu: " + e.message); }
+  finally { p.disabled = false; }
+}
+function jbDStockInit() {
+  const p = $("dstock-preset");
+  p.addEventListener("change", () => {
+    const v = p.value, custom = v === "custom";
+    for (const id of ["dstock-wl", "dstock-hl", "dstock-apply"]) $(id).classList.toggle("hidden", !custom);
+    if (custom) { $("dstock-w").focus(); return; }
+    if (v) jbDStockSet(+v.split("x")[0], +v.split("x")[1]);
+  });
+  const apply = () => jbDStockSet(jbNum().parse($("dstock-w").value), jbNum().parse($("dstock-h").value));
+  $("dstock-apply").addEventListener("click", apply);
+  for (const id of ["dstock-w", "dstock-h"]) $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); apply(); } });
 }
 // JA-01: the small picture next to "Jak desku otočíš" follows the selected way of flipping
 function jbFlipFigure(axis) {
@@ -1232,6 +1276,7 @@ function jbInit() {
   document.querySelectorAll("[data-tool-role]").forEach((s) => s.addEventListener("change", jbSaveSelection));
   $("opt-double").addEventListener("change", () => jbSetOptions({ double_sided: $("opt-double").checked, flip_axis: $("opt-flip").value }));
   $("opt-flip").addEventListener("change", () => { jbFlipFigure($("opt-flip").value); jbSetOptions({ flip_axis: $("opt-flip").value }); });
+  jbDStockInit();
 }
 
 // ---------------------------------------------------------------- generation parameters saved on change
@@ -1278,7 +1323,7 @@ async function jbEnableDouble() {
   JB.open.layout = true; JB.open.opts = true;
   await jbSetOptions({ double_sided: true, flip_axis: $("opt-flip").value || "x" });
   const j = currentJob;
-  if (j && !(j.stock && j.stock.w > 0 && j.stock.h > 0)) jbGoStep("layout");
+  if (j && !(j.stock && j.stock.w > 0 && j.stock.h > 0)) jbGoStep("opts"); // JA-07: the size is picked in step 4
 }
 
 // ---------------------------------------------------------------- result summary (step 5)
