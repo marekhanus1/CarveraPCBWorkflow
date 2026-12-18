@@ -37,6 +37,7 @@ import logging
 import os
 import re
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 
 from .excellon import format_diameter
@@ -275,8 +276,10 @@ class ToolTable:
         return "\n".join(lines) + "\n"
 
 
-def _comment_safe(text: str) -> str:
-    return re.sub(r"[()|;\r\n]", " ", text).strip()
+def _comment_safe(text) -> str:
+    """Text for a G-code comment: ASCII only (firmware/Controller may mishandle UTF-8),
+    without the characters that would end the comment or split an @FC field."""
+    return re.sub(r"[()|;\r\n]", " ", _ascii(str(text))).strip()
 
 
 # ---- M118 -------------------------------------------------------------------------------
@@ -290,9 +293,17 @@ _M118_FORBIDDEN_WORDS = ("error", "alarm")
 M118_MAX_LEN = 80
 
 
+_ASCII_SPECIAL = {"°": "deg", "Ø": "D", "ø": "d", "⌀": "D", "µ": "u", "μ": "u", "×": "x",
+                  "±": "+-", "–": "-", "—": "-", "„": '"', "“": '"', "”": '"', "‚": "'",
+                  "‘": "'", "’": "'", "ß": "ss", "Æ": "AE", "æ": "ae", "Œ": "OE", "œ": "oe",
+                  "Ł": "L", "ł": "l", "Đ": "D", "đ": "d", "\u00a0": " "}
+
+
 def _ascii(text: str) -> str:
-    return (text.replace("°", "deg").replace("Ø", "D").replace("⌀", "D")
-            .replace("µ", "u"))
+    """Transliterate to plain ASCII (é→e, ř→r, °→deg …); anything else unknown → '?'."""
+    text = "".join(_ASCII_SPECIAL.get(ch, ch) for ch in text)
+    text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    return text.encode("ascii", "replace").decode("ascii")
 
 
 def m118_text_is_safe(text: str) -> bool:
@@ -382,7 +393,7 @@ def patch_gcode(path, category, tools: ToolTable, m118=True, write_patched=True,
             continue
         if m := MSG_RE.match(line):
             tool = tools.number(category, m.group(1), role)
-            out.append(f"( {m.group(1)} )")
+            out.append(f"( {_comment_safe(m.group(1))} )")
             continue
         if TOOL_SELECT_RE.match(code) or code in ("M0", "M2", "M9", "G04 P0"):
             continue
@@ -486,7 +497,7 @@ def merge_gcode(work_dir, order, merged_path, resolver=None, m118=True, auto_ext
         before = set(tools.numbers.values())
         body = patch_gcode(os.path.join(work_dir, name), category, tools, m118=m118,
                            role=roles.get(name), drill_z=drill_z)
-        text = f"( {name} )\n{body}\n( {name} end )\n\n"
+        text = f"( {_comment_safe(name)} )\n{body}\n( {_comment_safe(name)} end )\n\n"
         used = [n for n in sorted(tools.tools) if OPERATION_NAMES.get(name, name) in tools.tools[n].operations]
         if set(tools.numbers.values()) != before:
             log.warning("%s introduced tools not seen while numbering", name)

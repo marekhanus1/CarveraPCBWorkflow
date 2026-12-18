@@ -254,7 +254,7 @@ def test_l3_outputs_utf8(tmp_path):
     lib = library(tmp_path)
     lib.update("vbit-0.2", name="Rytec ů 0.2 mm")
     res = generate_job(tmp_path / "j", front=FRONT, pcb2gcode_bin=fake, library=lib)
-    assert "name=Rytec ů 0.2 mm" in res.gcode_path.read_bytes().decode("utf-8")
+    assert "name=Rytec u 0.2 mm" in res.gcode_path.read_bytes().decode("ascii")  # G-code comments are ASCII
     assert json.loads((tmp_path / "j" / "tools.json").read_bytes().decode("utf-8"))[0]["name"] == "Rytec ů 0.2 mm"
     assert not [p for p in (tmp_path / "j").iterdir() if p.name.endswith(".tmp")]
 

@@ -256,10 +256,43 @@ def test_l8_auto_ext_out_is_switched_off_at_the_end(tmp_path):
     assert AUTO_EXT_OUT_OFF.startswith("M332.3")
 
 
-def test_l3_merged_file_is_utf8_and_written_atomically(tmp_path):
+def test_l3_merged_file_is_ascii_and_written_atomically(tmp_path):
     lib = ToolLibrary.default()
     lib.update("vbit-0.2", name="Rytec ž 0.2 mm")
     write_files(tmp_path)
     text, _ = merge(tmp_path, lib=lib)
-    assert "(@FC|TOOL|number=1|name=Rytec ž 0.2 mm|" in (tmp_path / "merged.nc").read_bytes().decode("utf-8")
+    data = (tmp_path / "merged.nc").read_bytes()
+    data.decode("ascii")
+    assert "(@FC|TOOL|number=1|name=Rytec z 0.2 mm|" in data.decode("ascii")
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_czech_tool_names_are_ascii_in_gcode_comments(tmp_path):
+    lib = ToolLibrary.default()
+    lib.update("vbit-0.2", name="Fréza 0,6 mm")
+    lib.update("endmill-0.8", name="Vrták Ø 0,9 mm ř°")
+    write_files(tmp_path)
+    text, _ = merge(tmp_path, lib=lib)
+    text.encode("ascii")
+    (tmp_path / "merged.nc").read_bytes().decode("ascii")
+    assert "(@FC|TOOL|number=1|name=Freza 0,6 mm|type=VBit|" in text
+    assert "( T1: Freza 0,6 mm - vbit 0.2mm )" in text
+    assert "|name=Vrtak D 0,9 mm rdeg|" in text
+    assert re.search(r"^M118 Change tool T1\b[ -~]*$", text, re.M)
+
+
+def test_header_sanitizes_comment_breaking_characters():
+    from pcbcam.gcode import ToolTable
+    table = ToolTable()
+    table.tools[3] = ToolInfo(number=3, category="endmill", diameter=0.6, name="Fréza 0,6 mm (test)")
+    header = table.header()
+    header.encode("ascii")
+    assert "(@FC|TOOL|number=3|name=Freza 0,6 mm  test|type=Endmill|diameter=0.6)" in header
+
+
+def test_comment_safe_and_ascii():
+    from pcbcam.gcode import _ascii, _comment_safe
+    assert _ascii("Příliš žluťoučký kůň úpěl ďábelské ódy") == "Prilis zlutoucky kun upel dabelske ody"
+    assert _ascii("⌀1 mm ± 0,1 – 90°") == "D1 mm +- 0,1 - 90deg"
+    assert _ascii("漢") == "?"
+    assert _comment_safe("a(b)|c;d\ne") == "a b  c d e"
