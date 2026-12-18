@@ -558,14 +558,14 @@ function alarmNotify(type, ev) {
   const prev = lastAlarmNote;
   const merged = !!(prev && now - prev.ts < ALARM_MERGE_MS && prev.type !== type);
   const file = ev.file || (merged ? prev.file : "") || "";
-  const message = (type === "alarm" ? ev.message : (merged ? prev.message : "")) || "";
+  const message = (type === "alarm" ? alarmCz(ev.message).text : (merged ? prev.message : "")) || "";
   lastAlarmNote = { ts: now, type, file, message };
   if (merged) {
     notify("ALARM – úloha přerušena", [file, message].filter(Boolean).join(" – ") || "zkontroluj stroj", "alarm", { tag: "alarm", silent: true });
   } else if (type === "alarm") {
     notify("ALARM", message || "Stroj je v alarmu", "alarm", { tag: "alarm" });
   } else {
-    notify("Úloha přerušena", `${file}${ev.line ? " (" + ev.line + ")" : ""}`, "alarm", { tag: "aborted" });
+    notify("Úloha přerušena", `${file}${ev.line ? " (" + fwLineCz(ev.line) + ")" : ""}`, "alarm", { tag: "aborted" });
   }
 }
 function markSeen(key) {
@@ -633,12 +633,12 @@ function handleEvent(ev, opts = {}) {
         if (!q) showBanner(`Úloha zastavena${fc}`, "info", "stopped");
         if (!q && document.hidden) titleNote = "■ Zastaveno";
       } else {
-        log(`Úloha přerušena${fc}${ev.line ? " (" + ev.line + ")" : ""}`, true);
+        log(`Úloha přerušena${fc}${ev.line ? " (" + fwLineCz(ev.line) + ")" : ""}`, true);
         if (!q) alarmNotify("job_aborted", ev);
       }
       break;
     case "alarm":
-      log(`ALARM: ${ev.message || "stroj je v alarmu"}`, true);
+      log(`ALARM: ${alarmCz(ev.message).text || "stroj je v alarmu"}`, true);
       if (!q) alarmNotify("alarm", ev);
       break;
     case "alarm_cleared":
@@ -866,7 +866,7 @@ function lastRunInfo(s, ms) {
   if (r.result === "completed") pct = 100;
   const when = r.ended_at ? fmtWhen(r.ended_at) : "";
   // alarm: its first line, as Historie shows it (HS-02)
-  const alarmMsg = r.result === "alarm" ? String(r.alarm_message || "").split("\n")[0].replace(/^\s*alarm\s*:\s*/i, "").trim() : "";
+  const alarmMsg = r.result === "alarm" ? alarmCz(r.alarm_message).text : "";
   // HS-09: link to the job only if the hub still has it (otherwise its name stays plain text)
   const job = r.job_id && isJobId(r.job_id) ? jobsCache.find((j) => j.id === r.job_id) || null : null;
   const sub = [
@@ -893,6 +893,9 @@ function renderRingCenter(s, ms, pct) {
     const lab = s.connected ? "ověřuji…" : "naposledy";
     kids = [el("div", { class: "pct" }, String(j.pct), el("small", { text: "%" })), el("div", { class: "lab", text: lab })];
     aria = `Naposledy ${j.pct} % – spojení se strojem ${s.connected ? "obnoveno, ověřuji stav úlohy" : "ztraceno, úloha možná dál běží"}`;
+  } else if (s.alarmPct !== null && s.alarmPct !== undefined) {
+    kids = [el("div", { class: "pct" }, String(s.alarmPct), el("small", { text: "%" })), el("div", { class: "lab", text: "přerušeno" })];
+    aria = `Úloha přerušena alarmem ve ${s.alarmPct} %`;
   } else if (s.lastRunInfo) {
     const lr = s.lastRunInfo;
     kids = [icon(lr.view.ic, "i"), el("div", { class: "lab", text: lr.view.ring })];
@@ -967,6 +970,60 @@ function renderToolCard(s) {
   }
   updateToolCardBeep();
 }
+// ---- ST-06: alarm card in Czech (the firmware text stays in the title), where the job stopped, what next
+const ALARM_CZ = [
+  [/not\s+been\s+homed|not\s+homed|home\s+first/i, "Stroj není zhomovaný", "nejdřív udělej Home, pak úlohu spusť znovu."],
+  [/soft\s*-?\s*end\s*-?stop|soft\s*limit/i, "Pohyb by vyjel mimo pracovní rozsah (Soft Endstop)", "Unlock, pak nastav work origin a zkontroluj, že program leží v pracovní ploše."],
+  [/limit\s*switch|hard\s*limit|limit\s+triggered/i, "Sepnul koncový spínač", "odjeď od spínače, pak Unlock a Home."],
+  [/abort(ed)?\s+during\s+cycle/i, "Úloha přerušena uprostřed pohybu (Abort / E-stop)", ""],
+  [/e-?stop|emergency/i, "Nouzové zastavení (E-stop)", ""],
+  [/probe/i, "Chyba sondy (probe)", "zkontroluj sondu a kabel, pak Unlock."],
+  [/halt/i, "Stroj zastaven (halt)", ""],
+];
+// firmware lines quoted in the event log ("Aborted by halt" …)
+function fwLineCz(line) {
+  const l = String(line || "").trim();
+  if (/^Aborted by halt/i.test(l)) return "zastaveno alarmem";
+  if (/^Aborted playing or paused file/i.test(l)) return "zastaveno v Controlleru";
+  return l ? alarmCz(l).text : "";
+}
+function alarmCz(msg) {
+  const raw = String(msg || "").split("\n")[0].replace(/^\s*alarm\s*[:\-–]\s*/i, "").trim();
+  for (const [re, text, tip] of ALARM_CZ) if (re.test(raw)) return { text, tip, raw };
+  return { text: raw, tip: "", raw };
+}
+let alarmCtx = null; // {pct, lines, at} of the job the alarm interrupted, {} = no running job seen
+function alarmContext(s) {
+  if (alarmCtx && alarmCtx.pct !== null && alarmCtx.pct !== undefined) return alarmCtx;
+  // page loaded during the alarm: the run record Historie closed for it (result alarm, a moment ago)
+  const r = lastRun;
+  if (r && r.result === "alarm" && typeof r.progress_pct === "number") {
+    const end = Date.parse(r.ended_at || "");
+    if (Number.isFinite(end) && alarmSince !== null && Math.abs(end - alarmSince) < 120000) {
+      return { pct: Math.max(0, Math.min(100, Math.round(r.progress_pct))), lines: null, at: end };
+    }
+  }
+  return alarmCtx;
+}
+function renderAlarmCard(s) {
+  const card = $("alarm-card");
+  const body = card.querySelector(".attn-body");
+  const p = body.querySelector(":scope > p");
+  let where = $("alarm-where");
+  if (!where) { where = el("p", { id: "alarm-where", class: "alarm-where hidden" }); (p || body.firstChild).after(where); }
+  const a = alarmCz(s.alarm_message);
+  $("alarm-text").textContent = a.text;
+  $("alarm-text").title = a.raw && a.raw !== a.text ? `Firmware: ${a.raw}` : "";
+  $("alarm-sep").classList.toggle("hidden", !a.text);
+  // the web never unlocks / homes – only says where to do it
+  if (p) p.textContent = `Řeš v Controlleru u stroje: ${a.tip || "Unlock, pak Home / work origin nastav v Controlleru."} Web stroj neovládá.`;
+  const c = alarmContext(s);
+  if (c && c.pct !== null && c.pct !== undefined) {
+    const line = typeof c.lines === "number" && c.lines > 0 ? ` (řádek ${cwNum.format(c.lines, { group: false })})` : "";
+    where.textContent = `Přerušeno ve ${c.pct} %${line} v ${new Date(c.at).toLocaleTimeString(LOCALE)} · obrobek je nedokončený – úlohu nejde navázat, nové spuštění pojede od začátku.`;
+    where.classList.remove("hidden");
+  } else where.classList.add("hidden");
+}
 function stopBeeps() {
   if (toolBeepTimer) { clearInterval(toolBeepTimer); toolBeepTimer = null; }
   if (alarmBeepTimer) { clearInterval(alarmBeepTimer); alarmBeepTimer = null; }
@@ -1003,6 +1060,13 @@ function render(s) {
   const usbView = usbOut && usbOut.job && !offline && (!connected || !s.playing) ? usbOut : null;
   $("device").classList.toggle("usb-lost", !!usbView);
   document.body.classList.toggle("usb-lost", !!usbView && !connected);
+  // ST-06: the job an alarm interrupted (last live % / line just before the Alarm state)
+  if (!offline && connected && s.state === "Alarm") {
+    if (!alarmCtx) {
+      const recent = lastLive && (prevPlaying || Date.now() - lastLive.at < 5000);
+      alarmCtx = recent ? { pct: s.playing ? Math.round(pct) : lastLive.pct, lines: s.playing ? p.lines : lastLive.lines, at: Date.now() } : { pct: null };
+    }
+  } else if (!offline && connected) alarmCtx = null;
 
   // header + sidebar + tile chips: one state model everywhere
   if (offline) {
@@ -1046,7 +1110,9 @@ function render(s) {
   if (s.playing) lastRun = null; // a new job: the old result is history
   prevPlaying = !!s.playing && !offline;
   const offPlaying = offline && !!s.playing; // web outage during a job: the last % stays (greyed)
-  const ringPct = usbView ? usbView.job.pct : s.playing ? pct : (lr && lr.pct !== null ? lr.pct : 0);
+  const alarmC = !offline && connected && s.state === "Alarm" ? alarmContext(s) : null;
+  const alarmPct = alarmC && typeof alarmC.pct === "number" ? alarmC.pct : null;
+  const ringPct = usbView ? usbView.job.pct : s.playing ? pct : alarmPct !== null ? alarmPct : (lr && lr.pct !== null ? lr.pct : 0);
   $("ring").setAttribute("stroke-dashoffset", String(RING_C * (1 - ringPct / 100)));
   const ringbox = $("ring").closest(".ringbox");
   if (ringbox) {
@@ -1055,7 +1121,7 @@ function render(s) {
     else if (usbView || offPlaying) ringbox.classList.add("st-off");
   }
   $("device").classList.toggle("lastrun", !!lr);
-  renderRingCenter(Object.assign({}, s, { lastRunInfo: lr, usbView }), ms, pct);
+  renderRingCenter(Object.assign({}, s, { lastRunInfo: lr, usbView, alarmPct: s.playing ? null : alarmPct }), ms, pct);
   const rem = $("remaining"), lab = $("remain-lab");
   rem.classList.remove("text");
   if (!lr) delete rem.dataset.lr;
@@ -1076,8 +1142,9 @@ function render(s) {
     lab.textContent = s.ready === false ? "Controller" : "Carvera není připojená";
     rem.textContent = s.ready === false ? "Startuje…" : "Čekám na připojení…"; rem.classList.add("text");
   } else if (ms.key === "alarm") {
-    lab.textContent = s.playing ? `Alarm ve ${pct} %` : "Alarm";
-    rem.textContent = s.playing ? "Úloha přerušena" : "Stroj je v alarmu"; rem.classList.add("text");
+    const ap = s.playing ? pct : alarmPct;
+    lab.textContent = ap !== null ? `Alarm ve ${ap} %` : "Alarm";
+    rem.textContent = ap !== null ? "Úloha přerušena" : "Stroj je v alarmu"; rem.classList.add("text");
   } else if (s.playing) {
     lab.textContent = "Zbývá (odhad)";
     if (p.remaining) {
@@ -1161,8 +1228,7 @@ function render(s) {
   if (inAlarm) {
     if (typeof s.alarm_since === "number") alarmSince = serverToClientMs(s.alarm_since);
     else if (alarmSince === null) alarmSince = Date.now();
-    $("alarm-text").textContent = s.alarm_message || "";
-    $("alarm-sep").classList.toggle("hidden", !s.alarm_message);
+    renderAlarmCard(s);
     $("alarm-file").textContent = s.file || "–";
     $("alarm-since").textContent = fmtClock(alarmSince);
     if (live && !alarmBeepTimer) alarmBeepTimer = setInterval(() => beep(SOUNDS.alarm), 30000);

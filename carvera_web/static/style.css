@@ -1098,3 +1098,5 @@ details.drill-adv { margin: 8px 0 4px; }
 details.drill-adv > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--muted); font-weight: 600; padding: 4px 0; }
 details.drill-adv > .hint { margin: 4px 0 0; }
 details.drill-adv > .drills { margin-top: 6px; }
+/* ST-06: where the alarm stopped the job */
+.attn .alarm-where { font-weight: 600; margin-top: 4px; }
