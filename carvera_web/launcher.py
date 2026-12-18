@@ -6,7 +6,10 @@
 Run from the repository root (CarveraPCBWorkflow); the sibling package `pcbcam` is found
 there (carvera_web/jobs.py also adds the repo root to sys.path, so any cwd works).
 Env: CARVERA_WEB_HOST, CARVERA_WEB_PORT, CARVERA_WEB_ALLOW_HOSTS (comma separated),
-CARVERA_WEB_LOG_DIR, CARVERA_WEB_PID_FILE, CARVERA_WEB_FEEDBACK_DIR, CARVERA_WEB_HISTORY_DIR.
+CARVERA_WEB_LOG_DIR, CARVERA_WEB_PID_FILE, CARVERA_WEB_JOBS, CARVERA_WEB_BUGREPORTS,
+CARVERA_WEB_FEEDBACK_DIR, CARVERA_WEB_HISTORY_DIR; relay uplink (carvera_web/uplink.py, off by default):
+CARVERA_WEB_UPLINK (0/1), CARVERA_WEB_UPLINK_URL, CARVERA_WEB_UPLINK_TOKEN_FILE, CARVERA_WEB_RELAY_PHASE (read|full).
+Command-line options win over the environment.
 Closing the Controller window (or SIGINT / SIGTERM) stops everything.
 
 Log: carvera_web/logs/carvera_web.log (rotating, includes the Controller's/Kivy's Python logging).
@@ -37,15 +40,28 @@ def add_common_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--port", type=int, default=int(os.environ.get("CARVERA_WEB_PORT", "8765")))
     ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                     help="extra accepted Host name/IP (e.g. a DNS name of the laptop); repeatable")
-    ap.add_argument("--jobs", default=None, help="jobs directory (default carvera_web/jobs)")
+    ap.add_argument("--jobs", default=os.environ.get("CARVERA_WEB_JOBS") or None,
+                    help="jobs directory (default carvera_web/jobs)")
     ap.add_argument("--library", default=None, help="tool library JSON (default: repo tool_library.json)")
     ap.add_argument("--log-dir", default=os.environ.get("CARVERA_WEB_LOG_DIR"),
                     help="log directory (default carvera_web/logs)")
-    ap.add_argument("--bugreports", default=None, help="bug report directory (default carvera_web/bugreports)")
+    ap.add_argument("--bugreports", default=os.environ.get("CARVERA_WEB_BUGREPORTS") or None,
+                    help="bug report directory (default carvera_web/bugreports)")
     ap.add_argument("--feedback", default=os.environ.get("CARVERA_WEB_FEEDBACK_DIR") or None,
                     help="„Chyby a nápady“ items directory (default carvera_web/feedback)")
     ap.add_argument("--history", default=os.environ.get("CARVERA_WEB_HISTORY_DIR") or None,
                     help="machine run history directory (history.jsonl, default carvera_web/history)")
+    from carvera_web.uplink import env_bool
+
+    ap.add_argument("--uplink", action=argparse.BooleanOptionalAction, default=env_bool("CARVERA_WEB_UPLINK"),
+                    help="connect OUT to a relay over WebSocket (CARVERA_WEB_UPLINK=1; default off)")
+    ap.add_argument("--uplink-url", default=(os.environ.get("CARVERA_WEB_UPLINK_URL") or "").strip(), metavar="URL",
+                    help="relay uplink endpoint, ws:// or wss:// (CARVERA_WEB_UPLINK_URL)")
+    ap.add_argument("--uplink-token-file", default=(os.environ.get("CARVERA_WEB_UPLINK_TOKEN_FILE") or "").strip(),
+                    metavar="FILE", help="file with the uplink token, chmod 600 (CARVERA_WEB_UPLINK_TOKEN_FILE)")
+    ap.add_argument("--relay-phase", default=os.environ.get("CARVERA_WEB_RELAY_PHASE") or "full",
+                    metavar="read|full", help="what the relay may do: read = GET/HEAD only, full = everything "
+                                              "allowed (default; CARVERA_WEB_RELAY_PHASE)")
 
 
 def build_bugreports(args):
@@ -67,13 +83,54 @@ def build_history(args):
 
 
 def build_services(args):
-    """JobStore + SecurityConfig from parsed args (shared with fake_server)."""
+    """JobStore + SecurityConfig from parsed args (shared with fake_server). With the uplink enabled the
+    SecurityConfig gets a fresh per-process relay secret (shared in memory with the uplink agent only);
+    without it no relay secret exists and every X-CW-Relay request is refused."""
     from carvera_web import security
     from carvera_web.jobs import DEFAULT_JOBS_DIR, DEFAULT_LIBRARY_PATH, JobStore, LibraryService
 
     allow = [h for item in args.allow_host for h in security.parse_allow_hosts(item)]
     store = JobStore(args.jobs or DEFAULT_JOBS_DIR, LibraryService(args.library or DEFAULT_LIBRARY_PATH))
-    return store, security.SecurityConfig.for_bind(args.host, args.port, allow)
+    sec = security.SecurityConfig.for_bind(args.host, args.port, allow)
+    if getattr(args, "uplink", False):
+        sec.relay_secret = security.new_relay_secret()
+    return store, sec
+
+
+def build_uplink(args, sec, hub):
+    """UplinkAgent for `--uplink` / CARVERA_WEB_UPLINK=1, else None. Not started yet."""
+    if not getattr(args, "uplink", False):
+        return None
+    from carvera_web.uplink import UplinkAgent, UplinkConfig
+
+    cfg = UplinkConfig(enabled=True, url=args.uplink_url or "", token_file=args.uplink_token_file or "",
+                       phase=args.relay_phase)
+    return UplinkAgent(cfg, hub_host=args.host, hub_port=args.port,
+                       relay_secret=getattr(sec, "relay_secret", None), hub=hub)
+
+
+def attach_uplink(app, agent) -> None:
+    """Before the app starts: app[server.UPLINK_KEY] = agent (for /api/info, /api/health) + stop on shutdown."""
+    if agent is None:
+        return
+    from carvera_web import server
+
+    agent.install(app, getattr(server, "UPLINK_KEY", None))
+
+
+def start_uplink(agent, srv) -> None:
+    """After the web server listens (the agent calls the hub on loopback): start it on the server's loop."""
+    if agent is None or srv is None:
+        return
+    try:
+        agent.start_threadsafe(srv.loop)
+    except Exception:  # noqa: BLE001 - the hub and the Controller run without the uplink
+        log.exception("uplink NOT started")
+
+
+def stop_uplink(agent, srv) -> None:
+    if agent is not None and srv is not None:
+        agent.stop_threadsafe(srv.loop)
 
 
 def parse_args(argv):
@@ -157,9 +214,13 @@ def _run(args):
     install_known_bug_filter(adapter_mod)
 
     srv = None
+    uplink = build_uplink(args, sec, hub)
     try:
-        srv = WebServerThread(create_app(hub, adapter, jobs=store, security_cfg=sec, bugreports=bugreports,
-                                          feedback_store=feedback_store), args.host, args.port).start()
+        app = create_app(hub, adapter, jobs=store, security_cfg=sec, bugreports=bugreports,
+                         feedback_store=feedback_store)
+        attach_uplink(app, uplink)
+        srv = WebServerThread(app, args.host, args.port).start()
+        start_uplink(uplink, srv)
     except OSError as e:
         log.error("web server NOT started (%s) – Controller runs without the add-on", e)
         print("carvera_web: web server NOT started (%s) – Controller runs without the add-on" % e, flush=True)
@@ -197,6 +258,7 @@ def _run(args):
             except Exception:
                 pass
         if srv is not None:
+            stop_uplink(uplink, srv)
             srv.stop()
         # The Controller removes its temp dir only in on_request_close (window closed), never on
         # SIGTERM/Ctrl+C. Remove it now and once more at exit (after non-daemon threads such as a

@@ -13,3 +13,18 @@ CARVERA_WEB_HOST=127.0.0.1
 #CARVERA_WEB_FEEDBACK_DIR=/home/uzivatel/carvera-feedback
 # Kam se ukládá historie běhů stroje (history.jsonl, záložka Historie a statistika; výchozí carvera_web/history).
 #CARVERA_WEB_HISTORY_DIR=/home/uzivatel/carvera-history
+# Kam se ukládají joby (výchozí carvera_web/jobs) a bugreporty (výchozí carvera_web/bugreports).
+#CARVERA_WEB_JOBS=/home/uzivatel/carvera-jobs
+#CARVERA_WEB_BUGREPORTS=/home/uzivatel/carvera-bugreports
+
+# Uplink k relay (carvera_web/uplink.py): notebook sám otevře ODCHOZÍ WebSocket na relay a ta přes něj
+# přeposílá požadavky prohlížečů na tento hub (na loopbacku, přes stejné bezpečnostní kontroly jako lokální web).
+# Na notebooku nic nového neposlouchá. Výchozí vypnuto (0); zapnout = 1 a restart přes deploy/carvera-web-restart.sh.
+CARVERA_WEB_UPLINK=0
+# Adresa uplinku relay, wss://<relay>/uplink (ws:// jen na localhostu při vývoji). Prázdné = uplink se nespustí.
+CARVERA_WEB_UPLINK_URL=
+# Soubor s tokenem uplinku (jen token, chmod 600). Token sem NEPATŘÍ, jen cesta k souboru; nikdy se neloguje.
+CARVERA_WEB_UPLINK_TOKEN_FILE=
+# Co smí relay: full = vše, co relay přeposílá (i nahrání souboru na SD); read = jen čtení (GET/HEAD).
+# Na relay je stejný přepínač, platí přísnější z obou.
+CARVERA_WEB_RELAY_PHASE=full
