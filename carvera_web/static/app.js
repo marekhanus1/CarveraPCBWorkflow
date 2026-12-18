@@ -2473,9 +2473,26 @@ function initToolForm() {
     if (inp.name !== "type" && inp.name !== "diameter_mm" && e.isTrusted) delete inp.dataset.auto; // the user's own value is never overwritten
     toolAutoFill(); // add mode only: the other auto fields and the "Uloží se jako …" line
     if (inp.getAttribute("aria-invalid") === "true") checkToolField(inp.name);
+    toolFixMsgUpdate();
   });
-  f.addEventListener("change", (e) => { if (e.target && e.target.name === "type") toolAutoFill(); });
+  f.addEventListener("change", (e) => { if (e.target && e.target.name === "type") toolAutoFill(); toolFixMsgUpdate(); });
+  // V5-04: leaving a red field re-checks it (the input handler already re-checks while typing)
+  f.addEventListener("focusout", (e) => {
+    const inp = e.target;
+    if (!inp || !TF[inp.name] || inp.getAttribute("aria-invalid") !== "true") return;
+    checkToolField(inp.name);
+    toolFixMsgUpdate();
+  });
 }
+// the form-level "✗ Oprav …" message disappears once every red field is fixed, otherwise shows the current count
+function toolFixMsgUpdate() {
+  if (!$("tool-form-msg").textContent.startsWith(TOOL_FIX_MSG)) return;
+  const n = Object.keys(TF).filter((k) => TF[k].inp.getAttribute("aria-invalid") === "true").length;
+  if (!n) { setMsg("tool-form-msg", ""); return; }
+  setMsg("tool-form-msg", toolFixMsgText(n), "err");
+}
+const TOOL_FIX_MSG = "✗ Oprav červeně označen";
+function toolFixMsgText(n) { return n === 1 ? `${TOOL_FIX_MSG}é pole.` : `${TOOL_FIX_MSG}á pole (${n}).`; }
 
 function toolFieldError(name, v) {
   const f = $("tool-form");
@@ -2737,9 +2754,14 @@ $("tool-form").onsubmit = async (e) => {
   const f = $("tool-form");
   const data = {};
   const bad = [];
+  // V5-03: add mode – auto fields (data-auto, not typed by the user) are recomputed first; while the
+  // diameter is invalid they are empty only because of it, so they are not user errors (not red, not counted)
+  if (!editingTool) toolAutoFill();
+  const diaBad = !editingTool && toolFieldActive("diameter_mm") && toolFieldError("diameter_mm", TF.diameter_mm.inp.value.trim());
   for (const name of TOOL_ORDER) {
     if (!toolFieldActive(name)) continue;
     const v = TF[name].inp.value.trim();
+    if (diaBad && name !== "diameter_mm" && TF[name].inp.dataset.auto === "1") { setToolFieldError(name, null); continue; }
     if (checkToolField(name)) { bad.push(name); continue; }
     if (name === "number") { if (v !== "") data.number = +v; }
     else if (NUM_FIELDS.includes(name)) {
@@ -2749,8 +2771,9 @@ $("tool-form").onsubmit = async (e) => {
   }
   if (bad.length) {
     const first = TF[bad[0]].inp;
-    if (toolFormAdv.contains(first)) toolFormAdv.open = true;
-    setMsg("tool-form-msg", bad.length === 1 ? "✗ Oprav červeně označené pole." : `✗ Oprav červeně označená pole (${bad.length}).`, "err");
+    // the count must match what the user sees: an error inside the collapsed "Pokročilé" opens it
+    if (bad.some((n) => toolFormAdv.contains(TF[n].inp))) toolFormAdv.open = true;
+    setMsg("tool-form-msg", toolFixMsgText(bad.length), "err");
     first.focus();
     return;
   }
