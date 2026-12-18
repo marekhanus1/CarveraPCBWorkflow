@@ -959,6 +959,18 @@ body.offline #banner { opacity: .6; }
 #tool-form .tf-adv > summary .tf-adv-what { font-weight: 400; }
 #tool-form .tf-adv[open] > summary { margin-bottom: 12px; }
 #tool-form.tf-edit .tf-adv > summary { display: none; }
+/* LH-06: "Výchozí pro …" menu on a tool row (positioned by app.js), messages under the name */
+details.rowmenu > summary { list-style: none; }
+details.rowmenu > summary::-webkit-details-marker { display: none; }
+details.rowmenu[open] > summary { background: var(--hover); color: var(--fg); }
+.rowmenu-pop { position: fixed; z-index: 30; min-width: 170px; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); }
+.rowmenu-h { font-size: var(--fs-sm); font-weight: 600; color: var(--muted); padding: 2px 10px 4px; }
+.rowmenu-pop .btn { width: 100%; justify-content: flex-start; }
+.rowmenu-pop .btn.on { color: var(--accent-fg); cursor: default; }
+.lib-table .rowmsg { margin-top: 4px; font-size: var(--fs-sm-up); white-space: normal; }
+.lib-defaults-hint { margin: -6px 0 12px !important; }
+.tf-offer { margin-top: 6px; }
+.tf-offer .hint { font-weight: 500; }
 
 /* ---------- validation round: layout-only fixes (N4, N7, N8, JQ-04) ---------- */
 /* job meta line ("<id> · vytvořeno <datum>"): wrap at spaces, not inside the date */

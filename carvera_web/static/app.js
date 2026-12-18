@@ -2108,7 +2108,7 @@ function translateLibError(msg) {
   // "Tool 'vbit-0.2' is the default for ['isolation']; change the defaults first" (pcbcam ToolLibrary.remove)
   const dm = /^Tool ['"]?([^'"\s]+)['"]? is the default for \[([^\]]*)\]; change the defaults first\.?$/.exec(m.trim());
   if (dm) {
-    return `${toolLibLabel(dm[1])} je výchozí pro ${rolesFor(dm[2]) || "některou roli"} – nejdřív v kartě „Výchozí nástroje rolí“ níže vyber jiný výchozí nástroj a ulož ho.`;
+    return `${toolLibLabel(dm[1])} je výchozí pro ${rolesFor(dm[2]) || "některou roli"} – nejdřív nastav jiný výchozí nástroj (tlačítko ✓ u jeho řádku nebo karta „Výchozí nástroje rolí“).`;
   }
   const RULES = [
     [/^Tool ('[^']*'|"[^"]*"|\?): /, "Nástroj $1: "],
@@ -2158,6 +2158,73 @@ function cell(v, cls = "num", unit = "", max = 3) {
   const txt = typeof v === "number" ? cwNum.format(v, { max }) : String(v);
   return unit ? el("td", { class: cls }, txt, el("span", { class: "u", text: "\u00a0" + unit })) : el("td", { class: cls, text: txt });
 }
+// LH-06: "Výchozí pro …" right on the tool row – saved at once (PUT /api/library/defaults {role: id}),
+// "✓ …" / "✗ …" appears under the tool name. Only roles the tool type may take (library.roles = pcbcam ROLES).
+let rowFlash = null; // {id, text, kind}
+let rowFlashTimer = null;
+function rolesForType(type) {
+  return Object.entries((library && library.roles) || {}).filter(([, types]) => types.includes(type)).map(([r]) => r);
+}
+function closeRoleMenus(except) {
+  document.querySelectorAll("details.rowmenu[open]").forEach((d) => { if (d !== except) d.open = false; });
+}
+function roleMenu(t, current) {
+  const allowed = rolesForType(t.type);
+  if (!allowed.length) return [];
+  const label = `${Number.isInteger(t.number) ? `T${t.number} ` : ""}${t.name}`;
+  const menu = el("details", { class: "rowmenu" },
+    el("summary", { class: "btn sm ghost icon-btn", title: "Nastavit jako výchozí pro …", "aria-label": `Nastavit ${label} jako výchozí pro …` }, icon("check")),
+    el("div", { class: "rowmenu-pop", role: "group", "aria-label": `Výchozí pro – ${label}` },
+      el("div", { class: "rowmenu-h", text: "Výchozí pro" }),
+      ...allowed.map((r) => {
+        const on = current.includes(r);
+        return el("button", { type: "button", class: "btn sm ghost" + (on ? " on" : ""), "aria-pressed": String(on),
+          title: on ? `Už je výchozí pro ${ROLE_FOR[r] || r} – jiný nástroj nastavíš u jeho řádku` : `Předvybírat ${label} pro ${ROLE_FOR[r] || r} v nových jobech`,
+          onclick: (e) => { e.currentTarget.closest("details").open = false; if (!on) setRoleDefault(r, t.id); } },
+        on ? `✓ ${ROLE_LABELS[r] || r}` : (ROLE_LABELS[r] || r));
+      })));
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    closeRoleMenus(menu);
+    // fixed position: the table wrapper scrolls (overflow) and would clip the menu of the last rows
+    const pop = menu.querySelector(".rowmenu-pop"), r = menu.querySelector("summary").getBoundingClientRect();
+    const below = r.bottom + 4 + pop.offsetHeight <= window.innerHeight;
+    pop.style.top = `${below ? r.bottom + 4 : Math.max(8, r.top - 4 - pop.offsetHeight)}px`;
+    pop.style.left = `${Math.max(8, r.right - pop.offsetWidth)}px`;
+  });
+  return [menu];
+}
+document.addEventListener("click", (e) => { if (!e.target.closest || !e.target.closest("details.rowmenu")) closeRoleMenus(null); });
+window.addEventListener("scroll", () => closeRoleMenus(null), { capture: true, passive: true });
+window.addEventListener("resize", () => closeRoleMenus(null));
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const open = document.querySelector("details.rowmenu[open]");
+  if (open) { open.open = false; open.querySelector("summary").focus(); }
+});
+function flashRow(id, text, kind) {
+  rowFlash = { id, text, kind };
+  clearTimeout(rowFlashTimer);
+  rowFlashTimer = setTimeout(() => { rowFlash = null; document.querySelectorAll("#lib-table .rowmsg").forEach((n) => n.remove()); }, kind === "err" ? 8000 : 4000);
+}
+// save one role default at once; the message goes to the row ("row") or to the defaults card ("card")
+async function setRoleDefault(role, id, where = "row") {
+  const roleTxt = ROLE_FOR[role] || role;
+  try {
+    library = await api("PUT", "/api/library/defaults", { [role]: id || null });
+    hideBanner("library-del");
+    const txt = id ? `✓ Uloženo: ${toolLibLabel(id)} je výchozí pro ${roleTxt}` : `✓ Uloženo: pro ${roleTxt} není výchozí nástroj`;
+    if (where === "row" && id) { flashRow(id, `✓ Uloženo – výchozí pro ${roleTxt}`, "ok"); setMsg("defaults-msg", ""); }
+    else setMsg("defaults-msg", txt, "ok");
+    renderLibrary();
+    return true;
+  } catch (e) {
+    const txt = "✗ Neuloženo: " + translateLibError(e.message);
+    if (where === "row" && id) flashRow(id, txt, "err"); else setMsg("defaults-msg", txt, "err");
+    loadLibrary();
+    return false;
+  }
+}
 function renderLibrary() {
   if (!library || !Array.isArray(library.tools)) return;
   libHasNumber = library.tools.some((t) => Number.isInteger(t.number));
@@ -2175,11 +2242,13 @@ function renderLibrary() {
       el("td", { class: "mono id", text: t.id }),
       el("td", { class: "nm" }, el("b", { text: t.name }),
         ...(roles.length ? [el("div", { class: "rolechips", title: "výchozí pro role" },
-          ...roles.map((r) => el("span", { class: "chip plain info", text: ROLE_LABELS[r] || r })))] : [])),
+          ...roles.map((r) => el("span", { class: "chip plain info", text: ROLE_LABELS[r] || r })))] : []),
+        ...(rowFlash && rowFlash.id === t.id ? [el("div", { class: `msg rowmsg ${rowFlash.kind}`, role: "status", text: rowFlash.text })] : [])),
       el("td", { class: "c-type" }, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${cwNum.format(t.angle_deg, { max: 1 })}°` : ""}`)),
       cell(t.diameter_mm, "num c-meta c-dia", "mm"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm", "ot/min", 0), cell(t.feed_mm_min, "num hide-sm c-meta c-feed", "mm/min", 1),
       cell(t.plunge_mm_min, "num hide-sm hide-md", "", 1), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm c-meta c-depth", "mm"),
       el("td", { class: "c-act" }, el("div", { class: "rowact" },
+        ...roleMenu(t, roles),
         el("button", { type: "button", class: "btn sm ghost icon-btn", title: "Upravit", "aria-label": `Upravit nástroj ${t.name}`, onclick: () => editTool(t) }, icon("edit")),
         el("button", { type: "button", class: "btn sm ghost icon-btn danger", title: "Smazat", "aria-label": `Smazat nástroj ${t.name}`, onclick: () => removeTool(t) }, icon("trash")))));
   }));
@@ -2477,6 +2546,21 @@ $("tool-form").addEventListener("focusout", (e) => {
   const n = cwNum.parse(inp.value);
   if (Number.isFinite(n)) inp.value = cwNum.input(n);
 });
+// LH-06 (b): right after adding – "Použít jako výchozí pro izolaci" (roles the type may take, not set yet to it)
+function offerRoleDefaults(id) {
+  const t = library && library.tools.find((x) => x.id === id);
+  if (!t) return;
+  const defs = library.defaults || {};
+  const roles = rolesForType(t.type).filter((r) => defs[r] !== id);
+  if (!roles.length) return;
+  $("tool-form-msg").append(el("span", { class: "btnrow tf-offer" }, el("span", { class: "hint", text: "Použít jako výchozí pro:" }),
+    ...roles.map((r) => el("button", { type: "button", class: "btn sm", onclick: async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      if (await setRoleDefault(r, id)) b.replaceWith(el("span", { class: "hint", text: `✓ ${ROLE_LABELS[r] || r}` }));
+      else b.disabled = false;
+    } }, ROLE_FOR[r] || r))));
+}
 // server message -> the field it is about ("hloubka (depth_mm) …", "Neplatné ID …", "Číslo nástroje T5 už má …")
 function toolErrorField(raw) {
   const m = /\((\w+)\)/.exec(raw);
@@ -2514,6 +2598,7 @@ $("tool-form").onsubmit = async (e) => {
       : await api("POST", "/api/library/tools", data);
     resetToolForm(); renderLibrary();
     setMsg("tool-form-msg", wasEdit ? `✓ Uloženo: ${toolLibLabel(savedId)}` : `✓ Přidáno: ${toolLibLabel(savedId)}`, "ok");
+    if (!wasEdit) offerRoleDefaults(savedId);
     flashSavedRow(savedId);
   } catch (err) {
     const raw = String(err.message || "");
@@ -2532,7 +2617,7 @@ async function removeTool(t) {
   // N-10: a default tool cannot be deleted – say why right away instead of after the confirm dialog
   const defRoles = Object.entries((library && library.defaults) || {}).filter(([, id]) => id === t.id).map(([r]) => r);
   if (defRoles.length) {
-    showBanner(`Nástroj nejde smazat: ${toolLibLabel(t.id)} je výchozí pro ${rolesFor(defRoles.join(","))} – nejdřív v kartě „Výchozí nástroje rolí“ vyber jiný.`, "alarm", "library-del");
+    showBanner(`Nástroj nejde smazat: ${toolLibLabel(t.id)} je výchozí pro ${rolesFor(defRoles.join(","))} – nejdřív nastav jiný výchozí nástroj (tlačítko ✓ u jeho řádku nebo karta „Výchozí nástroje rolí“).`, "alarm", "library-del");
     $("banner").scrollIntoView({ behavior: "smooth", block: "nearest" });
     return;
   }
@@ -2545,12 +2630,13 @@ async function removeTool(t) {
     loadLibrary();
   }
 }
-$("btn-save-defaults").onclick = async () => {
-  const d = {};
-  document.querySelectorAll("[data-default-role]").forEach((s) => { d[s.dataset.defaultRole] = s.value || null; });
-  try { library = await api("PUT", "/api/library/defaults", d); hideBanner("library-del"); renderLibrary(); setMsg("defaults-msg", "✓ Uloženo", "ok"); }
-  catch (e) { setMsg("defaults-msg", "✗ " + translateLibError(e.message), "err"); loadLibrary(); }
-};
+// LH-06: the overview card saves each select right away (no separate "Uložit výchozí")
+$("btn-save-defaults").closest(".btnrow").remove();
+$("lib-defaults").before(el("p", { class: "hint lib-defaults-hint",
+  text: "Co se předvybere v každém novém jobu (v jobu jde vždy změnit). Ukládá se hned – totéž jde u nástroje tlačítkem ✓ v řádku." }));
+document.querySelectorAll("[data-default-role]").forEach((s) => {
+  s.addEventListener("change", () => { setRoleDefault(s.dataset.defaultRole, s.value || null, "card"); });
+});
 
 // ---------------------------------------------------------------- client diagnostics (sent with bug reports)
 function clientInfo() {
