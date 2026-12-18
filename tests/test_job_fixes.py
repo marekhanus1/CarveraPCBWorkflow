@@ -84,7 +84,7 @@ def test_c1_drill_not_in_library_gets_unused_number_and_warning(tmp_path):
     assert numbers == {0.6: (99, None), 0.8: (3, "drill-0.8")}
     w = [w for w in res.warnings if w.startswith("T99") and "tool library" in w]
     assert len(w) == 1 and "not in the tool library" in w[0] and "není trvalé" in w[0]
-    assert "13000 ot/min" in w[0] and "posuv 100 mm/min" in w[0] and "hloubka -2 mm" in w[0]
+    assert "13000 ot/min" in w[0] and "posuv 100 mm/min" in w[0] and "hloubka −2 mm" in w[0]
 
 
 # ---- C2 / H1: double sided boards are refused ---------------------------------------------
@@ -158,7 +158,7 @@ def test_m3_out_of_tolerance_hole_is_an_error_not_shrunk(tmp_path):
         generate_job(tmp_path / "j", drill=drill_file(tmp_path, ["0.800", "1.300", "1.650"]),
                      drills_available=[0.8, 1.0])
     msg = str(e.value)
-    assert "1.3, 1.65" in msg and "0.8, 1" in msg and "±0.15" in msg
+    assert "1,3; 1,65" in msg and "0,8; 1 mm" in msg and "±0,15" in msg
     assert not (tmp_path / "j" / "merged.nc").exists()
 
 

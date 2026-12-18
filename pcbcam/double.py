@@ -22,7 +22,7 @@ import math
 
 from .excellon import format_diameter
 from .gcode import m118_text_is_safe
-from .validate import Messages
+from .validate import Messages, cz_dia, cz_num
 
 # Default alignment pins: 3 mm dowel / steel pins, holes milled with the end mill (helix),
 # through the stock (thickness `t` of the stock, default 1.6 mm) and 2 mm into the wasteboard.
@@ -54,7 +54,7 @@ def pin_settings(pins: dict | None, stock: dict) -> dict:
         cfg["depth"] = -(t + cfg["into_wasteboard"])
     cfg["depth"] = float(cfg["depth"])
     if not -10.0 <= cfg["depth"] < 0:
-        raise ValueError(f"Hloubka děr pro kolíky {cfg['depth']} mm mimo rozsah (-10, 0)")
+        raise ValueError(f"Hloubka děr pro kolíky {cz_num(cfg['depth'])} mm mimo rozsah −10 až 0 mm")
     return cfg
 
 
@@ -112,8 +112,8 @@ def pins_ngc(pins, cfg: dict, tool_diameter: float, *, zsafe: float, zchange: fl
     R = cfg["diameter"] / 2
     rt = tool_diameter / 2
     if tool_diameter >= cfg["diameter"] - 0.1:
-        raise ValueError(f"Fréza {format_diameter(tool_diameter)} mm je příliš velká na díry pro kolíky "
-                         f"{format_diameter(cfg['diameter'])} mm")
+        raise ValueError(f"Fréza {cz_dia(tool_diameter)} mm je příliš velká na díry pro kolíky "
+                         f"{cz_dia(cfg['diameter'])} mm")
     outer = R - rt
     inner = min(rt * 0.8, outer)
     n = max(1, math.ceil((outer - inner) / (0.7 * tool_diameter) - 1e-9)) if outer > inner else 0

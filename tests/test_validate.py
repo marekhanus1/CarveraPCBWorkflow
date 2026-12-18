@@ -15,6 +15,9 @@ from pcbcam.validate import (
     Messages,
     check_gcode_bounds,
     check_inputs,
+    cz_dia,
+    cz_num,
+    cz_range,
     gcode_extents,
     layer_from_name,
     legacy_messages,
@@ -79,7 +82,7 @@ def test_offset_board_is_normalized():
     assert codes(c, "error") == []
     assert c.offset == pytest.approx((37.3, 12.1))
     msg = [m["message"] for m in c.messages.to_list() if m["code"] == "origin_shifted"]
-    assert msg and "posunuto o X +37.300 / Y +12.100 mm" in msg[0] and "levý dolní roh obrysu" in msg[0]
+    assert msg and "posunuto o X +37,3 / Y +12,1 mm" in msg[0] and "levý dolní roh obrysu" in msg[0]
 
 
 @pytest.mark.parametrize("front", ["x2-bottom.gbr", "kicad-x1-bottom.gbr", "board-B_Cu.gbr"])
@@ -159,7 +162,7 @@ def test_hole_without_copper_is_a_warning_except_npth():
     c = check_inputs(FRONT, OUTLINE, V / "bare-hole-PTH.drl")
     assert codes(c, "error") == []
     w = [m["message"] for m in c.messages.to_list() if m["code"] == "hole_not_on_copper"]
-    assert len(w) == 1 and "1 z 8 děr" in w[0] and "X 12 / Y 13.5" in w[0]
+    assert len(w) == 1 and "1 z 8 děr" in w[0] and "X 12 / Y 13,5" in w[0]
     n = check_inputs(FRONT, OUTLINE, V / "mount-NPTH.drl")
     assert "hole_not_on_copper" not in codes(n) and "npth_missing" not in codes(n)
 
@@ -194,6 +197,19 @@ def test_no_outline_uses_copper_corner():
 
 # ---- messages --------------------------------------------------------------------------------
 
+def test_czech_number_format_for_messages():
+    assert cz_num(0.8) == "0,8" and cz_num(2) == "2" and cz_num(-2.5) == "\u22122,5"
+    assert cz_num(0.004) == "0" and cz_num(-0.001) == "0" and cz_num(1.006) == "1,01"
+    assert cz_dia(1.001) == "1,001" and cz_dia(1.0) == "1" and cz_dia(0.1234) == "0,123"
+    assert cz_num(37.3, 3, sign=True) == "+37,3" and cz_num(-1, sign=True) == "\u22121"
+    assert cz_range(-2.5, 17.5) == "\u22122,5 až 17,5"
+
+
+def test_legacy_dot_snap_message_merges_with_comma_text():
+    out = legacy_messages(["Díry 0.8 mm se vrtají vrtákem 1 mm", "Info: bit 1 (0.8mm) is rounded to 1mm"])
+    assert [m["message"] for m in out] == ["Díry 0,8 mm se vrtají vrtákem 1 mm"]
+
+
 def test_messages_dedupe_keeps_highest_level():
     m = Messages()
     m.info("a", "same text")
@@ -203,12 +219,12 @@ def test_messages_dedupe_keeps_highest_level():
 
 
 def test_pcb2gcode_rounded_lines_merge_with_pcbcam_message():
-    m = Messages([{"level": "info", "code": "drill_snap", "message": "Díry 0.9 mm se vrtají vrtákem 1 mm"}])
+    m = Messages([{"level": "info", "code": "drill_snap", "message": "Díry 0,9 mm se vrtají vrtákem 1 mm"}])
     m.extend(translate_pcb2gcode_stderr("Info: bit 1 (0.9mm) is rounded to 1mm\n"
                                         "Info: bit 2 (0.95mm) is rounded to 1mm\n"
                                         "Warning: pcb2gcode hasn't been able to fulfill all clearance requirements.\n"))
-    assert [x["message"] for x in m.to_list()][:2] == ["Díry 0.9 mm se vrtají vrtákem 1 mm",
-                                                        "Díry 0.95 mm se vrtají vrtákem 1 mm"]
+    assert [x["message"] for x in m.to_list()][:2] == ["Díry 0,9 mm se vrtají vrtákem 1 mm",
+                                                        "Díry 0,95 mm se vrtají vrtákem 1 mm"]
     assert len(m) == 3 and m.to_list()[2]["code"] == "pcb2gcode_clearance"
 
 
@@ -218,7 +234,7 @@ def test_legacy_string_warnings():
            "T99 (Drill 1.3 mm) is not in the tool library", "T99 (Drill 1.3 mm) is not in the tool library"]
     out = legacy_messages(old)
     assert [(m["level"], m["message"]) for m in out] == [
-        ("info", "Díry 0.9 mm se vrtají vrtákem 1 mm"), ("info", "Díry 0.95 mm se vrtají vrtákem 1 mm"),
+        ("info", "Díry 0,9 mm se vrtají vrtákem 1 mm"), ("info", "Díry 0,95 mm se vrtají vrtákem 1 mm"),
         ("warning", "T99 (Drill 1.3 mm) is not in the tool library")]
 
 
@@ -297,7 +313,7 @@ def test_rounded_drill_reported_once(tmp_path):
     res = generate_job(tmp_path, front=FRONT, outline=OUTLINE, drill=DRILL, drills_available=[1.0],
                        drill_tolerance=0.2)
     texts = [m["message"] for m in res.messages]
-    assert texts.count("Díry 0.8 mm se vrtají vrtákem 1 mm") == 1
+    assert texts.count("Díry 0,8 mm se vrtají vrtákem 1 mm") == 1
     assert not [t for t in texts if t.startswith("Info:") or "is rounded" in t]
     assert len(texts) == len(set(texts)) and res.warnings == texts
     levels = [m["level"] for m in res.messages]

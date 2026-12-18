@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 
 from .gcode import _comment_safe  # ASCII-only, no ()|; - shared with the tool header
-from .validate import CARVERA_AIR_TRAVEL_MM, Messages, gcode_extents
+from .validate import CARVERA_AIR_TRAVEL_MM, Messages, cz_num, cz_range, gcode_extents
 
 ROTATIONS = (0, 90, 180, 270)
 DEFAULT_SPACING_MM = 2.0
@@ -34,7 +34,7 @@ _EPS = 1e-6
 # ---- geometry ------------------------------------------------------------------------------
 
 def _fmt(v: float) -> str:
-    return f"{v:.2f}".rstrip("0").rstrip(".") if v != int(v) else str(int(v))
+    return cz_num(v, 2)  # user-facing messages only: decimal comma
 
 
 def norm_rot(rot) -> int:
@@ -354,16 +354,16 @@ def check_layout(boards, stock, *, spacing: float = DEFAULT_SPACING_MM, cutter_d
         x0, y0, x1, y1 = rect
         if swh and (x0 < -_EPS or y0 < -_EPS or x1 > swh[0] + _EPS or y1 > swh[1] + _EPS):
             msgs.error("board_outside_stock",
-                       f"Deska {_label(b)} leží mimo polotovar ({_fmt(x0)}..{_fmt(x1)} × {_fmt(y0)}..{_fmt(y1)} mm, "
+                       f"Deska {_label(b)} leží mimo polotovar (X {cz_range(x0, x1)}, Y {cz_range(y0, y1)} mm, "
                        f"polotovar {_fmt(swh[0])} × {_fmt(swh[1])} mm).")
         elif x0 < -_EPS or y0 < -_EPS:
             msgs.error("board_negative", f"Deska {_label(b)} leží v záporných souřadnicích (vlevo/dole od počátku).")
         if x1 > travel[0] + _EPS or y1 > travel[1] + _EPS:
             msgs.error("board_outside_machine",
-                       f"Deska {_label(b)} přesahuje pracovní prostor Carvera Air ({travel[0]:g} × {travel[1]:g} mm).")
+                       f"Deska {_label(b)} přesahuje pracovní prostor Carvera Air ({_fmt(travel[0])} × {_fmt(travel[1])} mm).")
     if swh and (swh[0] > travel[0] + _EPS or swh[1] > travel[1] + _EPS):
         msgs.warning("stock_large", f"Polotovar {_fmt(swh[0])} × {_fmt(swh[1])} mm je větší než pracovní prostor "
-                                    f"Carvera Air ({travel[0]:g} × {travel[1]:g} mm).")
+                                    f"Carvera Air ({_fmt(travel[0])} × {_fmt(travel[1])} mm).")
     need = float(spacing)
     if cutter_diameter:
         need = max(need, 2 * float(cutter_diameter) + 0.2)
@@ -521,6 +521,6 @@ def check_stock_bounds(path, stock: dict, margin: float, label: str = "G-code") 
     if allb[0] < -margin - _EPS or allb[1] < -margin - _EPS or allb[2] > W + margin + _EPS \
             or allb[3] > H + margin + _EPS:
         msgs.error("gcode_outside_stock",
-                   f"{label} přesahuje polotovar {_fmt(W)} × {_fmt(H)} mm (X {_fmt(allb[0])}..{_fmt(allb[2])}, "
-                   f"Y {_fmt(allb[1])}..{_fmt(allb[3])} mm) – zvětši polotovar nebo posuň desky.")
+                   f"{label} přesahuje polotovar {_fmt(W)} × {_fmt(H)} mm (X {cz_range(allb[0], allb[2])}, "
+                   f"Y {cz_range(allb[1], allb[3])} mm) – zvětši polotovar nebo posuň desky.")
     return msgs.to_list()

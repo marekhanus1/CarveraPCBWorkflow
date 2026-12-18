@@ -185,6 +185,10 @@ def test_layout_ok_and_overlap():
 def test_layout_outside_stock_machine_and_cutter_spacing():
     msgs = check_layout([B("a", 50, 0)], {"w": 60, "h": 40})
     assert "board_outside_stock" in codes(msgs, "error")
+    text = next(m["message"] for m in msgs if m["code"] == "board_outside_stock")
+    assert "(X 50 až 70, Y 0 až 15 mm, polotovar 60 × 40 mm)" in text and ".." not in text
+    msgs = check_layout([B("a", 0, 0), B("b", 21.5, 0)], None, spacing=2.0)
+    assert "jen 1,5 mm (doporučeno aspoň 2 mm)" in msgs[0]["message"]
     msgs = check_layout([B("a", 290, 0)], None)
     assert "board_outside_machine" in codes(msgs, "error")
     msgs = check_layout([B("a", -1, 0)], None)

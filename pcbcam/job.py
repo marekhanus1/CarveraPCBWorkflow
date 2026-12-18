@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .excellon import format_diameter, parse_drill_sizes
+from .excellon import parse_drill_sizes
 from .double import check_double_inputs, flip_messages, pin_settings, pins_ngc, place_pins
 from .gcode import SIDE_A_ORDER, SIDE_B_ORDER, SINGLE_SIDED_ORDER, ToolInfo, atomic_write_text, merge_gcode
 from .panel import (
@@ -44,6 +44,8 @@ from .validate import (
     check_back,
     check_gcode_bounds,
     check_inputs,
+    cz_dia,
+    cz_num,
     rotated_only_error_message,
     translate_pcb2gcode_stderr,
 )
@@ -307,7 +309,7 @@ def _make_params(values: dict):
 
 
 def _fmt_sizes(sizes) -> str:
-    return ", ".join(format_diameter(d) for d in sorted(sizes))
+    return "; ".join(cz_dia(d) for d in sorted(sizes))  # decimal commas -> ";" separates items
 
 
 def _plan_holes(drill_path: Path, values: dict, drills: list[float] | None, tolerance: float,
@@ -339,8 +341,8 @@ def _plan_holes(drill_path: Path, values: dict, drills: list[float] | None, tole
                               f"pro frézované díry (milldrill)")
         if milldrill.diameter_mm >= min(to_mill) - 1e-9:
             raise PcbCamError(
-                f"Fréza pro díry {milldrill.name!r} ({format_diameter(milldrill.diameter_mm)} mm) není menší "
-                f"než nejmenší frézovaná díra {format_diameter(min(to_mill))} mm – díra by byla větší")
+                f"Fréza pro díry {milldrill.name!r} ({cz_dia(milldrill.diameter_mm)} mm) není menší "
+                f"než nejmenší frézovaná díra {cz_dia(min(to_mill))} mm – díra by byla větší")
     infos = []
     if drills is not None and to_drill:
         bad = []
@@ -349,13 +351,13 @@ def _plan_holes(drill_path: Path, values: dict, drills: list[float] | None, tole
             if best is None or abs(best - d) > tolerance + 1e-6:
                 bad.append(d)
             elif abs(best - d) > 1e-6:
-                infos.append(f"Díry {format_diameter(d)} mm se vrtají vrtákem {format_diameter(best)} mm")
+                infos.append(f"Díry {cz_dia(d)} mm se vrtají vrtákem {cz_dia(best)} mm")
         if bad:
             limit = "" if math.isinf(threshold) else (
-                f"; díry od {format_diameter(threshold)} mm se frézují")
+                f"; díry od {cz_dia(threshold)} mm se frézují")
             raise PcbCamError(
                 f"Díry {_fmt_sizes(bad)} mm nelze vyvrtat žádným dostupným vrtákem "
-                f"(dostupné: {_fmt_sizes(drills) or 'žádné'} mm, tolerance ±{format_diameter(tolerance)} mm{limit}). "
+                f"(dostupné: {_fmt_sizes(drills) or 'žádné'} mm, tolerance ±{cz_dia(tolerance)} mm{limit}). "
                 f"Přidej vhodný vrták, nebo uprav min-milldrill-hole-diameter.")
     return infos
 
@@ -537,7 +539,7 @@ def _tool_messages(tool_infos, roles, messages: Messages) -> None:
         if info.spindle_rpm is not None and info.spindle_rpm > AIR_FIRMWARE_MAX_RPM:
             messages.warning(
                 "spindle_limit",
-                f"T{info.number} ({info.name}): otáčky {info.spindle_rpm:g} ot/min – firmware Carvera Air "
+                f"T{info.number} ({info.name}): otáčky {cz_num(info.spindle_rpm, 0)} ot/min – firmware Carvera Air "
                 f"omezí otáčky na {AIR_FIRMWARE_MAX_RPM} ot/min (výchozí spindle.max_rpm)")
 
 
@@ -915,10 +917,10 @@ def _generate_multi(job_dir: Path, boards: list, *, library, opts, tools, settin
             messages.error("board_size_unknown", f"Deska {b.name}: rozměr nelze určit (chybí obrys i měď).")
     if messages.errors:
         raise ValidationError(messages)
-    sizes = ", ".join(f"{b.name} {b.size[0]:g} × {b.size[1]:g} mm" + (f" ({count[b.id]} ks)" if count[b.id] > 1 else "")
+    sizes = ", ".join(f"{b.name} {cz_num(b.size[0])} × {cz_num(b.size[1])} mm" + (f" ({count[b.id]} ks)" if count[b.id] > 1 else "")
                       for b in designs)
     if stock:
-        messages.info("origin_stock", f"Polotovar {stock['w']:g} × {stock['h']:g} mm, desky: {sizes}; počátek X0 Y0 = "
+        messages.info("origin_stock", f"Polotovar {cz_num(stock['w'])} × {cz_num(stock['h'])} mm, desky: {sizes}; počátek X0 Y0 = "
                                       f"levý dolní roh polotovaru (nastav ho v Controlleru na roh materiálu).")
     else:
         messages.info("origin_stock", f"Desky: {sizes}; počátek X0 Y0 = bod 0,0 rozmístění desek (nastav ho "
@@ -961,17 +963,17 @@ def _generate_multi(job_dir: Path, boards: list, *, library, opts, tools, settin
             if found is None:
                 need = pin_cfg["diameter"] + 2 * pin_cfg["clearance"] + cutter_r
                 messages.error("pins_no_room",
-                               f"Na polotovaru není místo pro zarovnávací kolíky ⌀{pin_cfg['diameter']:g} mm: nech "
-                               f"mezi deskami a okrajem polotovaru volný pruh aspoň {need:.1f} mm (na ose otočení "
+                               f"Na polotovaru není místo pro zarovnávací kolíky ⌀{cz_dia(pin_cfg['diameter'])} mm: nech "
+                               f"mezi deskami a okrajem polotovaru volný pruh aspoň {cz_num(need, 1)} mm (na ose otočení "
                                f"pod i nad deskami, nebo souměrně vlevo i vpravo).")
             else:
                 pin_pos = found
-                messages.info("pins", "Zarovnávací kolíky ⌀{:g} mm: díry v ".format(pin_cfg["diameter"])
-                              + ", ".join(f"X {x:.2f} Y {y:.2f}" for x, y in pin_pos)
-                              + f" mm, hloubka {pin_cfg['depth']:g} mm (skrz polotovar do podložky).")
+                messages.info("pins", f"Zarovnávací kolíky ⌀{cz_dia(pin_cfg['diameter'])} mm: díry v "
+                              + "; ".join(f"X {cz_num(x)} Y {cz_num(y)}" for x, y in pin_pos)
+                              + f" mm, hloubka {cz_num(pin_cfg['depth'])} mm (skrz polotovar do podložky).")
                 # the tool library has no flute length: remind the user (a too short flute rubs / breaks)
-                messages.warning("pins_flute", f"Zarovnávací kolíky: hloubka {abs(pin_cfg['depth']):g} mm – ověř, "
-                                               f"že fréza ⌀{pin_tool.diameter_mm:g} mm ({pin_tool.name}) má "
+                messages.warning("pins_flute", f"Zarovnávací kolíky: hloubka {cz_num(abs(pin_cfg['depth']))} mm – ověř, "
+                                               f"že fréza ⌀{cz_dia(pin_tool.diameter_mm)} mm ({pin_tool.name}) má "
                                                f"dostatečnou délku břitu.")
     if messages.errors:
         raise ValidationError(messages)
@@ -1162,9 +1164,9 @@ def _num_or(value, default: float) -> float:
 def _params_text(info: ToolInfo) -> str:
     parts = []
     if info.spindle_rpm is not None:
-        parts.append(f"{info.spindle_rpm:g} ot/min")
+        parts.append(f"{cz_num(info.spindle_rpm, 0)} ot/min")
     if info.feed_mm_min is not None:
-        parts.append(f"posuv {info.feed_mm_min:g} mm/min")
+        parts.append(f"posuv {cz_num(info.feed_mm_min, 1)} mm/min")
     if info.depth_mm is not None:
-        parts.append(f"hloubka {info.depth_mm:g} mm")
+        parts.append(f"hloubka {cz_num(info.depth_mm, 3)} mm")
     return ", ".join(parts) or "neznámé"

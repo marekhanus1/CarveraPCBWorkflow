@@ -1985,7 +1985,7 @@ function renderDrills(j, reset, keep = null) {
     $("drill-none").classList.toggle("bad", hasDrillFile);
     return;
   }
-  $("drill-sizes").replaceChildren(...sizes.map((s) => el("tr", {}, el("td", { text: `${s.label} mm` }), el("td", { class: "num", text: s.count }))));
+  $("drill-sizes").replaceChildren(...sizes.map((s) => el("tr", {}, el("td", { text: typeof s.diameter === "number" ? cwNum.format(s.diameter, { unit: "mm" }) : `${s.label} mm` }), el("td", { class: "num", text: s.count }))));
   const box = $("drill-avail");
   const sizeSig = sizes.map((x) => x.diameter).join(",");
   if (!reset && !keep && box.dataset.job === j.id && box.children.length) {

@@ -58,7 +58,7 @@ def test_drills_available_rounding(tmp_path):
     res = generate_job(tmp_path, drill=DRILL, drills_available=[1.0], drill_tolerance=0.2)
     assert [(t.number, t.category, t.diameter) for t in res.tools] == [(2, "endmill", 0.8), (4, "drill", 1.0)]
     assert "drills-available=1:-0.2:+0.2" in res.config_path.read_text()
-    assert any("0.8 mm se vrtají vrtákem 1 mm" in w for w in res.warnings)
+    assert any("0,8 mm se vrtají vrtákem 1 mm" in w for w in res.warnings)
 
 
 def test_unreadable_gerber_is_a_validation_error(tmp_path):

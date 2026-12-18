@@ -67,8 +67,10 @@ def test_pin_settings_and_program():
     ext = gcode_extents_text(text)
     # hole 3 mm with a 0.8 mm cutter: path radius 1.1 around the centres
     assert ext == pytest.approx((18.9, 3.9, 21.1, 36.1), abs=1e-6)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Fréza 3 mm je příliš velká na díry pro kolíky 3 mm"):
         pins_ngc([(0, 0)], cfg, 3.0, zsafe=1.5, zchange=30, feed=1, plunge_feed=1, spindle=1)
+    with pytest.raises(ValueError, match="Hloubka děr pro kolíky \u221212,5 mm mimo rozsah \u221210 až 0 mm"):
+        pin_settings({"depth": -12.5}, {"w": 40, "h": 40})
 
 
 def gcode_extents_text(text, tmp=None):

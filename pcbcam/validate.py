@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .excellon import DrillData, format_diameter, parse_drill_file
+from .excellon import DrillData, parse_drill_file
 from .gerber import GerberData, GerberError, arc_extents, looks_like_excellon, looks_like_gerber, parse_gerber
 
 LEVELS = ("error", "warning", "info")
@@ -135,7 +135,7 @@ def translate_pcb2gcode_line(line: str):
     if m := _ROUNDED_RE.match(line):
         # pcbcam reports the snap itself in the same words -> the messages deduplicate
         return ("info", "drill_snap",
-                f"Díry {format_diameter(float(m.group(1)))} mm se vrtají vrtákem {format_diameter(float(m.group(2)))} mm")
+                f"Díry {cz_dia(float(m.group(1)))} mm se vrtají vrtákem {cz_dia(float(m.group(2)))} mm")
     for rx, level, code, text in _PCB2GCODE_KNOWN:
         if rx.search(line):
             return level, code, text.format(line=line)
@@ -160,6 +160,9 @@ def translate_pcb2gcode_stderr(stderr: str) -> list[dict]:
 _INFO_PATTERNS = ("se vrtají vrtákem", "zvětšena z", "posunuto o")
 
 
+_OLD_SNAP_RE = re.compile(r"^Díry (\d+(?:\.\d+)?) mm se vrtají vrtákem (\d+(?:\.\d+)?) mm$")
+
+
 def legacy_messages(warnings) -> list[dict]:
     """Messages from the plain string warnings of older results (deduplicated, pcb2gcode lines
     translated, so 'Info: bit 1 (0.9mm) is rounded to 1mm' merges with the Czech message)."""
@@ -172,6 +175,8 @@ def legacy_messages(warnings) -> list[dict]:
         if not w:
             continue
         t = translate_pcb2gcode_line(w) if w.lower().startswith(("info:", "warning")) or "WARNING" in w else None
+        if not t and (m := _OLD_SNAP_RE.match(w)):  # older results: decimal dot -> same text as now
+            t = ("info", "drill_snap", f"Díry {cz_dia(float(m.group(1)))} mm se vrtají vrtákem {cz_dia(float(m.group(2)))} mm")
         if t:
             out.add(*t)
         elif any(p in w for p in _INFO_PATTERNS):
@@ -255,8 +260,35 @@ def _hint_slot(kind: str) -> str:
 
 # ---- geometry helpers ----------------------------------------------------------------------
 
+MINUS = "\u2212"  # true minus sign for user-facing Czech messages
+
+
+def cz_num(v, decimals: int = 2, sign: bool = False) -> str:
+    """Number for user-facing Czech messages: decimal comma, true minus, no trailing zeros.
+
+    cz_num(-2.5) -> '−2,5', cz_num(1.001, 3) -> '1,001', cz_num(0.004) -> '0'.
+    Never use it for G-code / CLI output (those need a decimal dot)."""
+    v = float(v)
+    s = f"{abs(v):.{decimals}f}"
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    if s == "0":
+        return "0"
+    return (MINUS if v < 0 else "+" if sign else "") + s.replace(".", ",")
+
+
+def cz_dia(d) -> str:
+    """Hole / tool diameter for messages: up to 3 decimals (0,8; 1; 1,001)."""
+    return cz_num(d, 3)
+
+
+def cz_range(a, b, decimals: int = 2) -> str:
+    """'−2,5 až 17,5' (unit added by the caller)."""
+    return f"{cz_num(a, decimals)} až {cz_num(b, decimals)}"
+
+
 def _fmt(v: float) -> str:
-    return f"{v:.2f}".rstrip("0").rstrip(".") if abs(v) >= 0.005 else "0"
+    return cz_num(v, 2)
 
 
 def _pt(x, y) -> str:
@@ -264,7 +296,7 @@ def _pt(x, y) -> str:
 
 
 def _bbox_text(b) -> str:
-    return f"X {_fmt(b[0])}…{_fmt(b[2])}, Y {_fmt(b[1])}…{_fmt(b[3])} mm"
+    return f"X {cz_range(b[0], b[2])}, Y {cz_range(b[1], b[3])} mm"
 
 
 def outline_centerline_bbox(g: GerberData):
@@ -408,7 +440,7 @@ def _read_gerber(msgs: Messages, slot: str, path, name: str | None) -> GerberDat
         msgs.warning(f"{slot}_units", f"{slot_label}: soubor {shown} neuvádí jednotky (%MO) – předpokládám palce.")
     if g.max_abs > MAX_COORD_MM:
         msgs.error(f"{slot}_coords", f"{slot_label}: soubor {shown} má nesmyslně velké souřadnice "
-                                     f"(až {g.max_abs:.0f} mm) – špatný formát čísel nebo jednotky. Exportuj Gerbery "
+                                     f"(až {cz_num(g.max_abs, 0)} mm) – špatný formát čísel nebo jednotky. Exportuj Gerbery "
                                      f"znovu z KiCadu (jednotky mm, formát 4.6).")
     if g.unknown_apertures:
         msgs.warning(f"{slot}_apertures", f"{slot_label}: soubor {shown} používá nedefinované apertury "
@@ -459,10 +491,10 @@ def _read_drill(msgs: Messages, path, name: str | None) -> DrillData | None:
                                      f"formátu – poloha děr může být špatně. V KiCadu zvol formát „Desítkový“.")
     bad_d = sorted({round(h.diameter, 3) for h in d.holes if not 0.05 <= h.diameter <= 20})
     if bad_d:
-        msgs.error("drill_diameter", f"Vrtání: nesmyslné průměry děr {', '.join(format_diameter(v) for v in bad_d)} mm "
+        msgs.error("drill_diameter", f"Vrtání: nesmyslné průměry děr {'; '.join(cz_dia(v) for v in bad_d)} mm "
                                      f"– pravděpodobně špatné jednotky (palce/mm). Exportuj vrtání s jednotkami mm.")
     if d.max_abs > MAX_COORD_MM:
-        msgs.error("drill_coords", f"Vrtání: nesmyslně velké souřadnice děr (až {d.max_abs:.0f} mm) – špatný formát "
+        msgs.error("drill_coords", f"Vrtání: nesmyslně velké souřadnice děr (až {cz_num(d.max_abs, 0)} mm) – špatný formát "
                                    f"čísel nebo jednotky. Exportuj vrtání znovu (jednotky mm, formát Desítkový).")
     if _drill_kind(d, name) is True:
         msgs.warning("npth_missing", f"Vrtání: {shown} obsahuje jen pokovené díry (PTH) – nepokovené díry (NPTH, "
@@ -485,15 +517,15 @@ def is_rotation_message(m: dict) -> bool:
 
 def needs_rotation_message(w: float, h: float, travel=CARVERA_AIR_TRAVEL_MM) -> str:
     """Hint for a board that fits the Carvera Air work area only rotated by 90 degrees."""
-    return (f"Deska {_fmt(w)} × {_fmt(h)} mm se do pracovního prostoru Carvera Air ({travel[0]:g} × {travel[1]:g} mm) "
+    return (f"Deska {_fmt(w)} × {_fmt(h)} mm se do pracovního prostoru Carvera Air ({_fmt(travel[0])} × {_fmt(travel[1])} mm) "
             f"vejde jen otočená o 90° – {ROTATE_HINT}.")
 
 
 def rotated_only_error_message(w: float, h: float, travel=CARVERA_AIR_TRAVEL_MM) -> str:
     """board_too_large for a job that cannot rotate the board (single board, rot 0) although it
     would fit rotated by 90 degrees."""
-    return (f"Deska {_fmt(w)} × {_fmt(h)} mm je větší než pracovní prostor Carvera Air ({travel[0]:g} × "
-            f"{travel[1]:g} mm), vejde se do něj jen otočená o 90° – {ROTATE_HINT}.")
+    return (f"Deska {_fmt(w)} × {_fmt(h)} mm je větší než pracovní prostor Carvera Air ({_fmt(travel[0])} × "
+            f"{_fmt(travel[1])} mm), vejde se do něj jen otočená o 90° – {ROTATE_HINT}.")
 
 
 def check_inputs(front=None, outline=None, drill=None, names: dict | None = None,
@@ -541,7 +573,7 @@ def check_inputs(front=None, outline=None, drill=None, names: dict | None = None
                     msgs.warning("board_needs_rotation", needs_rotation_message(w, h, travel))
                 elif w > travel[0] or h > travel[1]:
                     msgs.error("board_too_large", f"Deska {_fmt(w)} × {_fmt(h)} mm je větší než pracovní prostor "
-                                                  f"Carvera Air ({travel[0]:g} × {travel[1]:g} mm) a nevejde se "
+                                                  f"Carvera Air ({_fmt(travel[0])} × {_fmt(travel[1])} mm) a nevejde se "
                                                   f"do něj ani otočená o 90°.")
                 elif min(w, h) < TINY_BOARD_MM:
                     msgs.warning("board_tiny", f"Deska je velmi malá ({_fmt(w)} × {_fmt(h)} mm) – zkontroluj obrys "
@@ -598,7 +630,7 @@ def check_inputs(front=None, outline=None, drill=None, names: dict | None = None
             and not any(m["code"] in ("drill_outside_board", "drill_outside_copper") for m in msgs.errors):
         bare = [h for h in holes if not on_copper(g_front, h.x, h.y)]
         if bare:
-            pts = "; ".join(f"{_pt(h.x, h.y)} (⌀{format_diameter(h.diameter)})" for h in bare[:4])
+            pts = "; ".join(f"{_pt(h.x, h.y)} (⌀{cz_dia(h.diameter)})" for h in bare[:4])
             msgs.warning("hole_not_on_copper",
                          f"{len(bare)} z {len(holes)} děr nemá kolem sebe měď (např. {pts}"
                          f"{' …' if len(bare) > 4 else ''}). U montážních (NPTH) děr je to v pořádku; jinak "
@@ -612,7 +644,7 @@ def check_inputs(front=None, outline=None, drill=None, names: dict | None = None
         corner = "levý dolní roh obrysu" if res.reference == "outline" else "levý dolní roh mědi / děr"
         w, h = res.board_size
         if abs(dx) > 0.0005 or abs(dy) > 0.0005:
-            msgs.info("origin_shifted", f"Deska nezačínala na 0,0 – posunuto o X {dx:+.3f} / Y {dy:+.3f} mm; "
+            msgs.info("origin_shifted", f"Deska nezačínala na 0,0 – posunuto o X {cz_num(dx, 3, sign=True)} / Y {cz_num(dy, 3, sign=True)} mm; "
                                         f"počátek X0 Y0 = {corner}.")
         if res.reference == "outline":
             msgs.info("board_size", f"Deska {_fmt(w)} × {_fmt(h)} mm; počátek X0 Y0 = {corner} "
@@ -639,7 +671,7 @@ def check_back(back, board_bbox=None, name: str | None = None) -> tuple[Messages
                                  f"nebo nebyla exportována).")
         return msgs, None
     if g.max_abs > MAX_COORD_MM:
-        msgs.error("back_coords", f"{label}: soubor {shown} má nesmyslně velké souřadnice (až {g.max_abs:.0f} mm) – "
+        msgs.error("back_coords", f"{label}: soubor {shown} má nesmyslně velké souřadnice (až {cz_num(g.max_abs, 0)} mm) – "
                                   f"špatný formát čísel nebo jednotky.")
     x2 = layer_from_x2(g.file_function)
     kind = x2 or layer_from_name(name or Path(back).name)
@@ -769,7 +801,7 @@ def check_gcode_bounds(path, min_allowed: float, travel=CARVERA_AIR_TRAVEL_MM,
     if allb[2] > travel[0] + 1e-6 or allb[3] > travel[1] + 1e-6:
         msgs.error("gcode_out_of_area",
                    f"G-code přesahuje pracovní prostor Carvera Air (X max {_fmt(allb[2])}, Y max {_fmt(allb[3])} mm, "
-                   f"limit {travel[0]:g} × {travel[1]:g} mm).")
+                   f"limit {_fmt(travel[0])} × {_fmt(travel[1])} mm).")
     out_b = ext.get("outline.ngc")
     for name in ("drill.ngc", "milldrill.ngc"):
         b = ext.get(name)
