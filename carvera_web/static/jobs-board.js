@@ -126,6 +126,13 @@ async function jbUploadBoardFile(jobId, boardId, role, file, onProgress) {
 // extra (JQ-05): {mode: "ask" | "fill" | "replace" | "new", target: board id}; mode=ask answers {choice} when
 // the files belong to a board already in the job (nothing changed yet)
 async function jbAddBoard(jobId, files, setStatus, extra) {
+  // the server limit of one upload (/api/info.limits.import_bytes) – say it before sending everything
+  const max = typeof limitBytes === "function" ? limitBytes("import") : 0;
+  if (max && jbTotalSize(files) > max) {
+    const e = new Error(`Nahrávané soubory mají dohromady ${fmtSize(jbTotalSize(files))} – najednou jde nahrát nejvýš ${fmtLimit(max)}.`);
+    e.code = "too_large"; e.status = 413;
+    throw e;
+  }
   setStatus && setStatus(`Nahrávám ${files.length} soubor${files.length === 1 ? "" : files.length < 5 ? "y" : "ů"}…`);
   const r = await apiUploadForm(jobUrl(jobId, "/boards"), () => jbFormData(files, extra || {}), (p) => setStatus && setStatus(`Nahrávám… ${Math.round(p * 100)} %`));
   return r && r.job && r.job.id ? r.job : r;
@@ -1505,11 +1512,11 @@ function jbSdLine(o, cls, fallback) {
 }
 // "07:10" today, else "17. 12. 18:29"
 function jbWhen(ts) { return typeof fmtWhen === "function" ? fmtWhen(ts).replace(/^dnes /, "") : fmtDate(ts); }
-// V6-01: the "✓ <file> je v Carveře a vybraný v Controlleru" message under the send button (app.js) must not
+// V6-01: the "✓ Soubor <file> je na SD." message under the send button (app.js) must not
 // outlive its program: clear it when that file is not a current upload of this job any more
 function jbClearStaleSendMsg(j) {
   const m = $("send-msg");
-  if (!m || !/je v Carveře/.test(m.textContent || "")) return;
+  if (!m || !/je na SD\./.test(m.textContent || "")) return;
   const files = (jbOutputs(j) || []).map((o, i) => { const u = jbLastSend(j, i); return u && u.file; }).filter(Boolean);
   if (!files.some((f) => m.textContent.includes(f)) && typeof setMsg === "function") setMsg("send-msg", "");
 }

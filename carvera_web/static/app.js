@@ -36,7 +36,9 @@ let selectedJobId = null; // job requested by the user / URL
 let loadSeq = 0;        // sequence number of the latest job detail request (stale responses are ignored)
 let pollTimer = null;
 let infoFake = false;   // /api/info says fake server
-let limits = { gerber_mb: 20, gcode_mb: 200 }; // upload limits (overridden by /api/info)
+// upload limits (overridden by /api/info.limits: *_bytes, chunk_threshold, chunk_bytes, max_request_bytes;
+// older hubs only gcode_mb / gerber_mb). No chunk_threshold -> uploads are never chunked.
+let limits = { gerber_mb: 20, gcode_mb: 200 };
 let sdTranslit = {};    // /api/info.sd_translit: core._TRANSLIT for the SD name preview
 let jobsCache = [];     // last /api/jobs (for search + filter)
 let jobFilter = "all";
@@ -196,10 +198,14 @@ function logLine(text, err = false, kind = "", atMs = null) {
 }
 function isJobId(id) { return typeof id === "string" && /^\d{8}-\d{6}-[0-9a-f]{6}$/.test(id); }
 function jobUrl(id, suffix = "") { return `/api/jobs/${encodeURIComponent(id)}${suffix}`; }
+// a finished send to the SD card (the web never starts the job – that stays at the machine)
+function sdDoneText(file) { return `Soubor ${file ? file + " " : ""}je na SD. Úlohu spustíš v Controlleru u stroje.`; }
 
-// ---------------------------------------------------------------- identity (no login: name + optional team)
-// Stored only in this browser; every API request carries it in X-CW-User so the server can say
-// who reported a bug, created / uploaded a job and who works on the Carvera.
+// ---------------------------------------------------------------- identity
+// Remote access (relay): the hub knows the signed-in user (/api/info.user = {name, email}) – shown read-only,
+// no dialog. Local web (no login): the name is stored only in this browser and every API request carries it
+// in X-CW-User ({"name"}) so the server can say who reported a bug, created / uploaded a job and who works on
+// the Carvera. Older records may still have a `team` – it is never shown.
 const USER_KEY = "cw.user";
 const USER_MAX = 40;
 const IDENT_MISSING_MSG = "Nejdřív vyplň své jméno.";
@@ -219,23 +225,35 @@ function rememberUserPostponed() {
 }
 function cleanUser(u) {
   if (!u || typeof u !== "object") return null;
-  const name = String(u.name || "").trim(), team = String(u.team || "").trim();
-  if (!name || name.length > USER_MAX || team.length > USER_MAX) return null; // team is optional ("")
-  return { name, team };
+  const name = String(u.name || "").trim();
+  if (!name || name.length > USER_MAX) return null;
+  return { name };
 }
-let currentUser = (() => { try { return cleanUser(JSON.parse(localStorage.getItem(USER_KEY) || "null")); } catch (e) { return null; } })();
-function userHeader() { return currentUser ? encodeURIComponent(JSON.stringify(currentUser)) : ""; }
+let localUser = (() => { try { return cleanUser(JSON.parse(localStorage.getItem(USER_KEY) || "null")); } catch (e) { return null; } })();
+let relayUser = null;    // /api/info.user: {name, email} signed in through the relay (identity is fixed)
+let relayMode = false;   // /api/info.relay: this page talks to the hub through the relay
+let currentUser = localUser;
+// /api/info answered (identity known); the first-visit dialog and ensureUser() wait for it
+let infoKnown = false;
+let infoReadyResolve;
+const infoReady = new Promise((r) => { infoReadyResolve = r; });
+function setRelayUser(u) {
+  const name = u && typeof u === "object" ? String(u.name || "").trim() : "";
+  const email = u && typeof u === "object" && typeof u.email === "string" ? u.email.trim() : "";
+  relayUser = name || email ? { name: name || email, email: email || null } : null;
+  currentUser = relayUser || localUser;
+}
+function userHeader() { return !relayUser && localUser ? encodeURIComponent(JSON.stringify({ name: localUser.name })) : ""; }
 function personLabel(p) {
   if (!p) return "";
   if (typeof p === "string") return p;
-  const name = String(p.name || "").trim(), team = String(p.team || "").trim();
-  return name && team ? `${name} (${team})` : name;
+  return String(p.name || "").trim() || String(p.email || "").trim();
 }
-// person name in bold + " (team)" when a team is set
+// person name in bold; the e-mail (signed in through the relay) in the tooltip
 function personNode(p) {
   if (!p || typeof p !== "object") return document.createTextNode(personLabel(p) || "–");
-  const team = String(p.team || "").trim();
-  return el("span", { class: "person" }, el("b", { text: String(p.name || "").trim() || "?" }), team ? ` (${team})` : "");
+  const email = typeof p.email === "string" ? p.email.trim() : "";
+  return el("span", Object.assign({ class: "person" }, email ? { title: email } : {}), el("b", { text: personLabel(p) || "?" }));
 }
 
 // ---------------------------------------------------------------- API + CSRF
@@ -260,7 +278,26 @@ const ERR_CZ = {
   internal: () => "Na serveru se něco pokazilo – zkus to znovu; když to nepomůže, nahlas chybu.",
   client_disconnected: () => "Spojení se přerušilo dřív, než server odpověděl – zkus to znovu.",
   not_found: (m) => (/SVG/.test(m) ? "Náhled zatím není k dispozici." : m),
+  too_large: (m) => m || "Soubor je moc velký.",
+  // remote access through the relay
+  uplink_offline: () => RELAY_TEXT.uplink_offline,
+  relay_busy: () => RELAY_TEXT.relay_busy,
+  timeout: () => RELAY_TEXT.timeout,
+  not_relayed: () => "Tahle část hubu přes vzdálený přístup nejde – použij ji na notebooku u stroje.",
+  bad_relay: () => "Vzdálený přístup byl odmítnut – obnov stránku.",
+  read_only: () => "Vzdálený přístup je teď jen pro čtení – změny udělej na notebooku u stroje.",
+  upload_not_found: () => "Rozpracované nahrávání na serveru vypršelo – nahraj soubor znovu.",
 };
+// 502/503/504 from the relay: the notebook at the machine is not reachable / busy
+const RELAY_TEXT = {
+  uplink_offline: "Notebook u stroje je offline – zkus to za chvíli.",
+  relay_busy: "Vzdálený přístup je teď vytížený – zkus to za chvíli.",
+  timeout: "Notebook u stroje neodpověděl včas – zkus to za chvíli (šlo-li o změnu, nejdřív zkontroluj, jestli se neprovedla).",
+};
+function relayTrouble(err) {
+  if (!err || ![502, 503, 504].includes(err.status) || !RELAY_TEXT[err.code]) return;
+  showBanner(RELAY_TEXT[err.code], "warn", "relay");
+}
 function errText(code, message, status) {
   const f = code && ERR_CZ[code];
   if (f) return f(String(message || ""));
@@ -274,6 +311,7 @@ function apiError(j, status) {
   const code = (j && typeof j.code === "string" && j.code) || (j && j.error);
   const err = new Error(errText(code, (j && j.message) || (errTextRaw && !isCode ? errTextRaw : ""), status));
   err.code = code; err.status = status;
+  if (j && typeof j === "object") err.data = j;
   if (j && j.message) err.serverMessage = j.message;
   return err;
 }
@@ -309,6 +347,7 @@ function refreshCsrf() {
 // mutations that record who did them: ask for the identity first
 function needsUser(method, url) { return method !== "GET" && /^\/api\/(jobs|feedback)(\/|$|\?)/.test(url); }
 async function ensureUser() {
+  if (!infoKnown) await Promise.race([infoReady, new Promise((r) => setTimeout(r, 3000))]);
   if (currentUser) return;
   if (!await requireUser()) throw new Error(IDENT_MISSING_MSG);
 }
@@ -335,6 +374,7 @@ async function api(method, url, body, retry = {}) {
   }
   if (!r.ok || (j && j.ok === false)) {
     const err = apiError(j, r.status);
+    relayTrouble(err);
     if (err.code === "job_not_found" && method !== "GET") jobGone(url); // V8b-01
     // the server does not know who we are (identity missing / rejected): ask and retry once
     if (isIdentError(err) && !retry.ident && await requireUser(true)) {
@@ -344,64 +384,94 @@ async function api(method, url, body, retry = {}) {
   }
   return j;
 }
-// File upload with progress (XHR: fetch has no upload progress).
-async function apiUpload(url, file, onProgress) {
-  return apiUploadForm(url, () => { const fd = new FormData(); fd.append("file", file, file.name); return fd; }, onProgress);
-}
-// multipart upload of a FormData built by makeFd() (called again on a retry)
-async function apiUploadForm(url, makeFd, onProgress) {
-  await ensureUser();
-  try { return await xhrUpload(url, makeFd, onProgress); } catch (e) {
-    if (isIdentError(e) && await requireUser(true)) return xhrUpload(url, makeFd, onProgress);
-    throw e;
-  }
-}
-function xhrUpload(url, makeFd, onProgress, retried = false) {
+// One XHR request (fetch has no upload progress). body: FormData | Blob (octet: true) | object (JSON) | undefined.
+// opts: {onProgress(loaded, total), signal, octet, quiet}. Resolves the JSON answer, rejects with apiError /
+// netError / an "aborted" error. A stale CSRF token is refreshed once.
+function xhrReq(method, url, body, opts = {}, retried = false) {
   return new Promise((resolve, reject) => {
+    const { onProgress, signal } = opts;
+    if (signal && signal.aborted) { reject(cwUpload.abortError()); return; }
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
+    xhr.open(method, url);
     xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+    xhr.setRequestHeader("Accept", "application/json");
     const uh = userHeader();
     if (uh) xhr.setRequestHeader("X-CW-User", uh);
-    if (onProgress && xhr.upload) xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) onProgress(e.loaded / e.total); };
+    let payload = null;
+    if (body instanceof FormData) payload = body;
+    else if (opts.octet) { xhr.setRequestHeader("Content-Type", "application/octet-stream"); payload = body; }
+    else if (method !== "GET") { xhr.setRequestHeader("Content-Type", "application/json"); payload = JSON.stringify(body || {}); }
+    if (onProgress && xhr.upload) xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) onProgress(e.loaded, e.total); };
+    const onAbort = () => xhr.abort();
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    const done = () => { if (signal) signal.removeEventListener("abort", onAbort); };
     xhr.onload = () => {
+      done();
       let j = null;
       try { j = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
       if (xhr.status === 403 && j && j.error === "bad_csrf" && !retried) {
-        refreshCsrf().then((ok) => (ok ? xhrUpload(url, makeFd, onProgress, true).then(resolve, reject) : reject(apiError(j, xhr.status))));
+        refreshCsrf().then((ok) => (ok ? xhrReq(method, url, body, opts, true).then(resolve, reject) : reject(apiError(j, xhr.status))));
         return;
       }
-      if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) resolve(j);
-      else reject(apiError(j, xhr.status));
+      if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) { resolve(j); return; }
+      const err = apiError(j, xhr.status);
+      if (!opts.quiet) relayTrouble(err);
+      reject(err);
     };
-    xhr.onerror = () => reject(netError("POST"));
-    xhr.send(makeFd());
+    xhr.onerror = () => { done(); reject(netError(method)); };
+    xhr.onabort = () => { done(); reject(cwUpload.abortError()); };
+    xhr.send(payload);
   });
+}
+// Server limits for uploads: /api/info.limits (bytes; older hubs only gcode_mb / gerber_mb)
+function limitBytes(kind) {
+  const b = Number(limits[kind + "_bytes"]);
+  if (b > 0) return b;
+  const mb = Number(limits[kind + "_mb"]);
+  return mb > 0 ? mb * 1048576 : 0;
+}
+// "20 MB" for a limit in bytes
+function fmtLimit(b) { return `${cwNum.format(b / 1048576, { max: 0 })} MB`; }
+// File upload with progress.
+async function apiUpload(url, file, onProgress, opts) {
+  return apiUploadForm(url, () => { const fd = new FormData(); fd.append("file", file, file.name); return fd; }, onProgress, opts);
+}
+// Multipart upload of a FormData built by makeFd() (called again on a retry). Files above
+// limits.chunk_threshold go through the chunk API first (upload.js); onProgress(0…1) covers everything.
+// opts.signal (AbortSignal) cancels the upload.
+async function apiUploadForm(url, makeFd, onProgress, opts = {}) {
+  await ensureUser();
+  const once = () => cwUpload.sendForm(makeFd, {
+    limits, signal: opts.signal, onProgress,
+    req: (method, u, body, o) => xhrReq(method, u, body, Object.assign({ signal: opts.signal }, o || {})),
+    post: (build, prog) => xhrReq("POST", url, build(), { signal: opts.signal, onProgress: prog ? (l, t) => prog(l / t) : null }),
+  });
+  try { return await once(); } catch (e) {
+    if (isIdentError(e) && await requireUser(true)) return once();
+    throw e;
+  }
 }
 
 // ---------------------------------------------------------------- identity dialog
 let userWaiters = [];    // resolvers of requireUser() while the dialog is open
 let userDlgForced = false; // opened because an action needs the identity
+function signedInText(u) { return `Přihlášen: ${u.name}${u.email && u.email !== u.name ? ` (${u.email})` : ""}`; }
 function updateUserChip() {
-  const t = currentUser ? (currentUser.team ? `${currentUser.name} · ${currentUser.team}` : currentUser.name) : "Kdo jsi?";
-  $("user-chip-text").textContent = t;
-  const lbl = currentUser ? `Jsi: ${personLabel(currentUser)} – klikni pro změnu` : "Kdo jsi? Nastavit jméno";
+  $("user-chip-text").textContent = currentUser ? currentUser.name : "Kdo jsi?";
+  const lbl = relayUser ? `${signedInText(relayUser)} – jméno je z přihlášení`
+    : currentUser ? `Jsi: ${personLabel(currentUser)} – klikni pro změnu` : "Kdo jsi? Nastavit jméno";
   $("btn-user").setAttribute("aria-label", lbl);
   $("btn-user").title = lbl;
   $("btn-user").classList.toggle("unset", !currentUser);
+  $("btn-user").classList.toggle("signed-in", !!relayUser);
   const as = $("fb-as");
   if (as) as.textContent = currentUser ? `Uloží se pod jménem ${personLabel(currentUser)}.` : "";
 }
-async function loadTeams() {
-  let r;
-  try { r = await api("GET", "/api/teams"); } catch (e) { return; }
-  const teams = r && Array.isArray(r.teams) ? r.teams : [];
-  $("team-list").replaceChildren(...teams.filter((t) => typeof t === "string" && t.trim())
-    .map((t) => el("option", { value: t })));
-}
 // Opens the "Kdo jsi?" dialog; resolves true once a valid identity is saved, false when closed.
 // force: the server rejected the identity -> always ask (even if one is stored).
+// Signed in through the relay: the identity is fixed, never asked for.
 function requireUser(force = false) {
+  if (relayUser) return Promise.resolve(!force);
   if (currentUser && !force) return Promise.resolve(true);
   return new Promise((resolve) => {
     userWaiters.push(resolve);
@@ -409,16 +479,21 @@ function requireUser(force = false) {
   });
 }
 function openUserDialog(forced = false) {
-  userDlgForced = userDlgForced || forced;
-  $("user-desc").textContent = (forced ? "Než budeš pokračovat, řekni ostatním, kdo jsi. " : "")
-    + "Nejde o přihlášení – jméno (a nepovinně tým) jen ukážou ostatním, kdo nahlásil chybu, vytvořil job nebo právě pracuje na Carveře. Uloží se jen v tomto prohlížeči.";
+  const ro = !!relayUser; // read-only: who is signed in
+  userDlgForced = !ro && (userDlgForced || forced);
+  $("user-title").textContent = ro ? "Přihlášený uživatel" : "Kdo jsi?";
+  $("user-desc").textContent = ro
+    ? `${signedInText(relayUser)}. Jméno je z přihlášení – tady ho změnit nejde. Uvidí ho ostatní u jobů, odeslání na SD a hlášení.`
+    : (forced ? "Než budeš pokračovat, řekni ostatním, kdo jsi. " : "")
+      + "Nejde o přihlášení – jméno jen ukáže ostatním, kdo nahlásil chybu, vytvořil job nebo právě pracuje na Carveře. Uloží se jen v tomto prohlížeči.";
+  $("user-save").classList.toggle("hidden", ro);
+  $("user-cancel").textContent = ro ? "Zavřít" : "Později";
   if ($("user-dialog").open) return;
+  $("user-name").readOnly = ro;
   $("user-name").value = currentUser ? currentUser.name : "";
-  $("user-team").value = currentUser ? currentUser.team : "";
-  setMsg("user-msg", ""); fieldError($("user-name"), null); fieldError($("user-team"), null);
-  loadTeams();
+  setMsg("user-msg", ""); fieldError($("user-name"), null);
   $("user-dialog").showModal();
-  $("user-name").focus();
+  if (ro) $("user-cancel").focus(); else $("user-name").focus();
 }
 function closeUserDialog(saved) {
   if (!saved && !currentUser) rememberUserPostponed();
@@ -429,14 +504,14 @@ function closeUserDialog(saved) {
 }
 $("user-form").onsubmit = (e) => {
   e.preventDefault();
-  const name = $("user-name").value.trim(), team = $("user-team").value.trim();
-  fieldError($("user-name"), null); fieldError($("user-team"), null);
+  if (relayUser) { closeUserDialog(false); return; }
+  const name = $("user-name").value.trim();
+  fieldError($("user-name"), null);
   if (!name) { fieldError($("user-name"), "Vyplň jméno – stačí křestní."); $("user-name").focus(); return; }
   if (name.length > USER_MAX) { fieldError($("user-name"), `Jméno může mít nejvýš ${USER_MAX} znaků.`); $("user-name").focus(); return; }
-  if (team.length > USER_MAX) { fieldError($("user-team"), `Tým může mít nejvýš ${USER_MAX} znaků.`); $("user-team").focus(); return; }
-  const changed = !currentUser || currentUser.name !== name || currentUser.team !== team;
-  currentUser = { name, team };
-  try { localStorage.setItem(USER_KEY, JSON.stringify(currentUser)); } catch (err) { /* kept for this page only */ }
+  const changed = !currentUser || currentUser.name !== name;
+  localUser = currentUser = { name };
+  try { localStorage.setItem(USER_KEY, JSON.stringify(localUser)); } catch (err) { /* kept for this page only */ }
   updateUserChip();
   closeUserDialog(true);
   if (changed) onUserChanged();
@@ -445,7 +520,6 @@ $("user-cancel").onclick = () => closeUserDialog(false);
 $("user-close").onclick = () => closeUserDialog(false);
 $("user-dialog").addEventListener("cancel", (e) => { e.preventDefault(); closeUserDialog(false); }); // Esc
 $("user-name").addEventListener("input", () => setMsg("user-msg", ""));
-$("user-team").addEventListener("input", () => setMsg("user-msg", ""));
 $("btn-user").onclick = () => openUserDialog(false);
 // "voted" flags depend on who asks
 function onUserChanged() {
@@ -579,7 +653,7 @@ $("banner-close").onclick = () => hideBanner();
 function updateNotifyButton() {
   let chip, chipCls, notifPossible = false, granted = false;
   if (!("Notification" in window)) { chip = "tady nejdou"; chipCls = "off"; }
-  else if (!window.isSecureContext) { chip = "tady nejdou (jen localhost/HTTPS)"; chipCls = "off"; }
+  else if (!window.isSecureContext) { chip = "tady nejdou (prohlížeč je povolí jen na zabezpečené adrese – HTTPS)"; chipCls = "off"; }
   else {
     const p = Notification.permission;
     notifPossible = true; granted = p === "granted";
@@ -745,8 +819,8 @@ function handleEvent(ev, opts = {}) {
     case "upload_started": log(`Odesílám do Carvery: ${ev.remote || file}`, false, "info"); break;
     case "upload_done":
       log(`Nahráno a vybráno v Controlleru: ${ev.remote || file}`, false, "info");
-      if (!q) showBanner(`Soubor ${ev.remote || file} je v Carveře a vybraný v Controlleru — spusť úlohu tam.`, "done", "upload");
-      if (sendPending) { sendPending = false; setMsg("send-msg", `✓ ${ev.remote || file} je v Carveře a vybraný v Controlleru – spusť úlohu tam.`, "ok"); }
+      if (!q) showBanner(sdDoneText(ev.remote || file), "done", "upload");
+      if (sendPending) { sendPending = false; setMsg("send-msg", "✓ " + sdDoneText(ev.remote || file), "ok"); }
       if (selectedJobId) loadJob(selectedJobId);
       refreshJobList(); // V4-02: the "na SD HH:MM" chip in the job list
       break;
@@ -1439,7 +1513,7 @@ function render(s) {
   // a stale "nahrává se…" under the send button once the upload is over (missed event)
   if (sendPending && live && up.state && up.state !== "uploading" && up.state !== "idle") {
     sendPending = false;
-    if (up.state === "done") setMsg("send-msg", `✓ ${up.file || "Soubor"} je v Carveře a vybraný v Controlleru – spusť úlohu tam.`, "ok");
+    if (up.state === "done") setMsg("send-msg", "✓ " + sdDoneText(up.file), "ok");
     else setMsg("send-msg", `⚠ Přenos ${up.file || ""}: ${UP[up.state] || up.state} ${up.message || ""}`, "err");
   }
   updateSendButton();
@@ -1510,14 +1584,34 @@ function updateSendButton() {
   jbUpdateSendButtons();
 }
 
+// Through the relay the stream fails also when the notebook at the machine is offline (the relay answers
+// 503 uplink_offline) – the offline banner then says so. Probed at most every 10 s while the stream is down.
+const OFFLINE_DEFAULT_TEXT = $("offline-text").textContent;
+const OFFLINE_TEXT = {
+  uplink_offline: "Notebook u stroje je offline – stav stroje není známý, zobrazené hodnoty jsou poslední známé. Zkouším se znovu připojit…",
+  relay_busy: "Vzdálený přístup je teď vytížený – stav stroje není známý, zobrazené hodnoty jsou poslední známé. Zkouším se znovu připojit…",
+  timeout: "Notebook u stroje neodpovídá – stav stroje není známý, zobrazené hodnoty jsou poslední známé. Zkouším se znovu připojit…",
+};
+let offlineProbeAt = 0;
+async function probeOffline() {
+  if (Date.now() - offlineProbeAt < 10000) return;
+  offlineProbeAt = Date.now();
+  let code = "";
+  try {
+    const r = await fetch("/api/health", { cache: "no-store", headers: { Accept: "application/json" } });
+    if (!r.ok) { const j = await r.json().catch(() => null); code = j && typeof j.error === "string" ? j.error : ""; }
+  } catch (e) { /* the web server (or the relay) itself is not reachable */ }
+  if (offline) $("offline-text").textContent = OFFLINE_TEXT[code] || OFFLINE_DEFAULT_TEXT;
+}
 function setOffline(on) {
   if (offline === on) return;
   offline = on;
   if (on && webOutSince === null) { webOutSince = Date.now(); webOutSinceSrv = Date.now() / 1000 - clockSkew; }
   $("offline-banner").classList.toggle("hidden", !on);
   if (on) { logLine("Spojení s web serverem ztraceno – zkouším znovu…", true, "off"); stopBeeps(); }
+  else { $("offline-text").textContent = OFFLINE_DEFAULT_TEXT; offlineProbeAt = 0; hideBanner("relay"); }
   // ER-05: a layout save that failed while the server was away is repeated once it is back
-  else if (typeof JB !== "undefined" && JB.layout && typeof JB.layout.retry === "function") JB.layout.retry();
+  if (!on && typeof JB !== "undefined" && JB.layout && typeof JB.layout.retry === "function") JB.layout.retry();
   render(snap);
 }
 
@@ -1688,7 +1782,7 @@ async function refreshJobList() {
   renderJobList();
   if (lastRun && lastRun.job_id && snap) render(snap); // HS-09: the last-run job link needs the job list
 }
-// ---- JQ-12 / FT-07: filter by status + author, sort, search in author / team / files; kept in localStorage
+// ---- JQ-12 / FT-07: filter by status + author, sort, search in author / files; kept in localStorage
 const JOB_LIST_KEY = "cw.jobs.list";
 const JOB_SORTS = ["updated", "used", "name"];
 const JOB_STATUS_F = {
@@ -2437,10 +2531,10 @@ function renderJob(resetForm = false) {
   // pending send message: the newest upload of this job already finished (event missed)
   if (sendPending && ups.length && ups[0].status !== "uploading") {
     sendPending = false;
-    // V6-01: "je v Carveře" only when that upload is the job's current program
+    // V6-01: "je na SD" only when that upload is the job's current program
     const o = (j.outputs || [])[Number(ups[0].output) || 0];
     const current = j.upload_current || !!(o && o.sent_current && o.last_send && o.last_send.status === "done");
-    if (ups[0].status === "done" && current) setMsg("send-msg", `✓ ${ups[0].remote} je v Carveře a vybraný v Controlleru – spusť úlohu tam.`, "ok");
+    if (ups[0].status === "done" && current) setMsg("send-msg", "✓ " + sdDoneText(ups[0].remote), "ok");
     else if (ups[0].status === "done") setMsg("send-msg", `⚠ ${ups[0].remote} je nahraný, ale není to aktuální verze jobu – odešli job znovu.`, "err");
     else setMsg("send-msg", `⚠ Přenos ${ups[0].remote} nepotvrzen – zkontroluj v Controlleru.`, "err");
   }
@@ -2650,9 +2744,9 @@ document.querySelectorAll("#job-body input[type=file][data-role]").forEach((inp)
     const role = inp.dataset.role;
     const span = document.querySelector(`.in-state[data-state="${role}"]`);
     const slot = span.closest(".fileslot");
-    const maxMb = role === "gcode" ? limits.gcode_mb : limits.gerber_mb;
-    if (maxMb && f.size > maxMb * 1048576) {
-      span.textContent = `✗ ${f.name} má ${fmtSize(f.size)} – limit je ${maxMb} MB.`;
+    const max = limitBytes(role === "gcode" ? "gcode" : "gerber");
+    if (max && f.size > max) {
+      span.textContent = `✗ ${f.name} má ${fmtSize(f.size)} – limit je ${fmtLimit(max)}.`;
       slot.classList.add("bad");
       return;
     }
@@ -2740,7 +2834,7 @@ async function sendJob(output) {
     const r = await api("POST", jobUrl(id, "/send"), Number.isInteger(output) ? { output } : {});
     if (id === selectedJobId) {
       sendPending = true;
-      setMsg("send-msg", `${r.remote}: nahrává se… Po dokončení bude soubor vybraný v Controlleru — spusť úlohu tam.`, "ok");
+      setMsg("send-msg", `${r.remote}: nahrává se na SD… Po dokončení bude vybraný v Controlleru – úlohu spustíš tam, u stroje.`, "ok");
     }
     hideBanner("send");
   } catch (e) {
@@ -3955,10 +4049,16 @@ async function loadInfo() {
     const info = await api("GET", "/api/info");
     infoFake = !!info.fake;
     if (info.sd_translit && typeof info.sd_translit === "object") sdTranslit = info.sd_translit;
-    if (info.limits) {
-      if (info.limits.gerber_mb > 0) limits.gerber_mb = info.limits.gerber_mb;
-      if (info.limits.gcode_mb > 0) limits.gcode_mb = info.limits.gcode_mb;
+    if (info.limits && typeof info.limits === "object") {
+      for (const [k, v] of Object.entries(info.limits)) if (typeof v === "number" && v > 0) limits[k] = v;
     }
+    relayMode = !!info.relay;
+    const was = currentUser;
+    setRelayUser(info.user);
+    infoKnown = true; infoReadyResolve();
+    if (relayUser && $("user-dialog").open && !$("user-name").readOnly) closeUserDialog(false); // asked before /api/info came
+    updateUserChip();
+    if (currentUser !== was && (!was || !currentUser || was.name !== currentUser.name)) onUserChanged();
     if (infoFake) loadScenarios(info);
     render(snap);
   } catch (e) { /* state stream still decides via snapshot.fake */ }
@@ -3986,6 +4086,7 @@ function connect() {
   es.onopen = () => {
     const initial = !everOnline;
     everOnline = true;
+    if (!infoKnown) loadInfo(); // /api/info failed while the notebook / web server was away
     logLine(initial ? "Spojení s web serverem OK" : "Spojení s web serverem obnoveno", false, "info");
     const out = webOutSince !== null ? { since: webOutSince, sinceSrv: webOutSinceSrv } : null;
     webOutSince = webOutSinceSrv = null;
@@ -3994,6 +4095,7 @@ function connect() {
   es.onerror = () => {
     if (unloading) return; // navigation / reload aborts the stream – not an outage
     setOffline(true);
+    if (relayMode || !everOnline) probeOffline();
     // the browser retries by itself unless the stream is closed for good (HTTP error)
     if (es.readyState === EventSource.CLOSED) reconnectTimer = setTimeout(connect, 3000);
   };
@@ -4040,13 +4142,15 @@ if (!jobsCache.length) refreshJobList();
 if (!library) loadLibrary();
 // first visit: ask who this is (not a login; can be postponed)
 // – not after "Později" (ST-07) and not over a tool change / alarm the visitor came to look at
-if (!currentUser && !userPostponed()) {
+// – only once /api/info said this is the local web (through the relay the name comes from the login)
+infoReady.then(() => {
+  if (currentUser || relayUser || userPostponed()) return;
   setTimeout(() => {
-    if (currentUser || userPostponed() || document.querySelector("dialog[open]")) return;
+    if (currentUser || relayUser || userPostponed() || document.querySelector("dialog[open]")) return;
     if (snap && (snap.state === "Tool" || snap.state === "Alarm")) return;
     openUserDialog(false);
   }, 300);
-}
+});
 setInterval(() => {
   if (document.hidden || offline) return;
   if (!$("view-chyby").classList.contains("hidden")) { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId, { quiet: true }); }

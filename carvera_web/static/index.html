@@ -100,7 +100,7 @@
     </header>
 
     <div class="content">
-      <div id="offline-banner" class="banner alarm sticky hidden" role="alert"><svg class="i sm" aria-hidden="true"><use href="#i-plug"/></svg><span class="banner-text">Spojení s web serverem ztraceno – stav stroje není známý, zobrazené hodnoty jsou poslední známé. Zkouším se znovu připojit…</span></div>
+      <div id="offline-banner" class="banner alarm sticky hidden" role="alert"><svg class="i sm" aria-hidden="true"><use href="#i-plug"/></svg><span class="banner-text" id="offline-text">Spojení s web serverem ztraceno – stav stroje není známý, zobrazené hodnoty jsou poslední známé. Zkouším se znovu připojit…</span></div>
       <div id="reload-banner" class="banner alarm hidden" role="alert"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="banner-text">Web server byl restartován a bezpečnostní token nejde obnovit – obnov stránku, jinak nepůjde nic uložit.</span><button type="button" id="reload-btn" class="btn sm">Obnovit stránku</button></div>
       <div id="banner" class="banner hidden" role="status" aria-live="polite"><svg class="i sm" aria-hidden="true"><use id="banner-ic" href="#i-info"/></svg><span id="banner-text"></span><button type="button" id="banner-close" class="btn ghost sm icon-btn" aria-label="Zavřít oznámení"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
 
@@ -249,7 +249,7 @@
         <div class="jobs-layout">
           <section class="card joblist" aria-label="Seznam jobů">
             <div class="head">
-              <div class="search"><svg class="i sm" aria-hidden="true"><use href="#i-search"/></svg><input id="job-search" type="search" placeholder="Hledat název, autora, soubor" aria-label="Hledat job podle názvu, autora, týmu nebo souboru"></div>
+              <div class="search"><svg class="i sm" aria-hidden="true"><use href="#i-search"/></svg><input id="job-search" type="search" placeholder="Hledat název, autora, soubor" aria-label="Hledat job podle názvu, autora nebo souboru"></div>
               <div class="seg" role="group" aria-label="Filtr typu jobu">
                 <button type="button" class="on" data-filter="all" aria-pressed="true">Vše</button>
                 <button type="button" data-filter="pcb" aria-pressed="false">PCB</button>
@@ -700,12 +700,9 @@
   <form id="user-form" method="dialog" novalidate>
     <div class="dlg-h"><svg class="i accent" aria-hidden="true"><use href="#i-user"/></svg><h2 id="user-title">Kdo jsi?</h2><span class="spacer"></span><button type="button" id="user-close" class="btn ghost icon-btn sm" aria-label="Zavřít"><svg class="i sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="dlg-b">
-      <p class="hint" id="user-desc">Nejde o přihlášení – jméno (a nepovinně tým) jen ukážou ostatním, kdo nahlásil chybu, vytvořil job nebo právě pracuje na Carveře. Uloží se jen v tomto prohlížeči.</p>
+      <p class="hint" id="user-desc">Nejde o přihlášení – jméno jen ukáže ostatním, kdo nahlásil chybu, vytvořil job nebo právě pracuje na Carveře. Uloží se jen v tomto prohlížeči.</p>
       <label class="f">Jméno
-        <input id="user-name" type="text" maxlength="40" required autocomplete="name" enterkeyhint="next"></label>
-      <label class="f">Tým (nepovinné)
-        <input id="user-team" type="text" maxlength="40" autocomplete="off" list="team-list" enterkeyhint="done"></label>
-      <datalist id="team-list"></datalist>
+        <input id="user-name" type="text" maxlength="40" required autocomplete="name" enterkeyhint="done"></label>
       <div id="user-msg" class="msg" role="status"></div>
     </div>
     <div class="dlg-f">
@@ -745,6 +742,7 @@
   </form>
 </dialog>
 
+<script src="/static/upload.js"></script>
 <script src="/static/preview.js"></script>
 <script src="/static/layout-editor.js"></script>
 <script src="/static/jobs-board.js"></script>
