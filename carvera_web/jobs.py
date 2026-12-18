@@ -719,6 +719,34 @@ def _merge_stats(stats: list) -> dict | None:
             "tools": tools}
 
 
+SAME_DIAMETER_MM = 0.01  # = pcbcam.job.DIAMETER_TOL_MM: inch files give 1.001 mm for a 1 mm hole
+
+
+def _snap_drill_sizes(sizes, library_drills) -> list[dict] | None:
+    """V5-09: hole sizes as the drill picker shows them – a size within SAME_DIAMETER_MM of a library drill
+    (0.0394" = 1.001 mm) is that drill's size ("1", one row with the counts merged; pcbcam uses the same
+    tolerance to pick the drill), the measured value stays in `measured`."""
+    if not isinstance(sizes, list):
+        return sizes
+    lib = sorted({float(d) for d in library_drills if isinstance(d, (int, float)) and d > 0})
+    out: dict = {}
+    for s in sizes:
+        if not isinstance(s, dict) or not isinstance(s.get("diameter"), (int, float)):
+            continue
+        d = float(s["diameter"])
+        near = min(lib, key=lambda x: abs(x - d), default=None)
+        key = near if near is not None and abs(near - d) <= SAME_DIAMETER_MM + 1e-9 else d
+        row = out.setdefault(key, {"diameter": key, "label": format_diameter(key), "count": 0, "measured": []})
+        row["count"] += int(s.get("count") or 0)
+        if d not in row["measured"]:
+            row["measured"].append(d)
+    rows = [out[k] for k in sorted(out)]
+    for r in rows:  # `measured` only where it differs from the shown size
+        if r["measured"] == [r["diameter"]]:
+            del r["measured"]
+    return rows
+
+
 def _drill_size_list(counts: dict) -> list[dict]:
     return [{"diameter": d, "label": format_diameter(d), "count": c} for d, c in sorted(counts.items())]
 
@@ -1103,6 +1131,15 @@ class JobStore:
         m["sd_stem"] = core.sd_stem(m["name"], fallback=m["id"])  # SD file name = <sd_stem>_<time>.nc
         m["kind"] = m["type"]
         m["boards"] = [_public_board(b, meta) for b in m.get("boards") or []]
+        if m.get("drill_sizes"):
+            try:
+                lib_drills = [t.diameter_mm for t in self.library.load().by_type("drill")]
+            except Exception:  # noqa: BLE001 – a broken library must not hide the job
+                lib_drills = []
+            m["drill_sizes"] = _snap_drill_sizes(m["drill_sizes"], lib_drills)
+            for pb in m["boards"]:
+                if pb.get("drill_sizes"):
+                    pb["drill_sizes"] = _snap_drill_sizes(pb["drill_sizes"], lib_drills)
         m["unassigned"] = [{"name": u["name"], "reason": u.get("reason") or "", "size": u.get("size")}
                            for u in m.get("unassigned") or []]
         m.pop("board_seq", None)

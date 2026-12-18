@@ -116,3 +116,37 @@ def test_job_list_has_input_file_names(tmp_path):
             assert corrupt and all(j["input_files"] == [] for j in corrupt)
 
     run(main())
+
+
+def test_drill_sizes_snap_to_library_drill():
+    """V5-09: 0.0394" NPTH = 1.001 mm is the 1 mm library drill (one row, counts merged), not a separate
+    "není v knihovně" size; sizes further than 0.01 mm stay as measured."""
+    from carvera_web.jobs import _snap_drill_sizes
+
+    sizes = [{"diameter": 0.8, "label": "0.8", "count": 4}, {"diameter": 1.0, "label": "1", "count": 2},
+             {"diameter": 1.001, "label": "1.001", "count": 3}, {"diameter": 1.1, "label": "1.1", "count": 1}]
+    out = _snap_drill_sizes(sizes, [0.8, 1.0, 3.0])
+    assert [(s["diameter"], s["label"], s["count"]) for s in out] == [(0.8, "0.8", 4), (1.0, "1", 5), (1.1, "1.1", 1)]
+    assert out[1]["measured"] == [1.0, 1.001]
+    assert _snap_drill_sizes(None, [1.0]) is None
+    assert [s["label"] for s in _snap_drill_sizes(sizes, [])] == ["0.8", "1", "1.001", "1.1"]
+
+
+def test_job_api_drill_sizes_snapped(tmp_path):
+    async def main():
+        async with Env(tmp_path / "e") as env:
+            job = await env.call("POST", "/api/jobs", {"name": "p", "type": "pcb"}, expect=201)
+            jid = job["id"]
+            meta_path = env.store.root / jid / "meta.json"
+            await env.upload(jid, "front", DATA / "test-F_Cu.gbr")
+            meta = json.loads(meta_path.read_text())
+            meta["drill_sizes"] = [{"diameter": 1.001, "label": "1.001", "count": 2}]
+            meta["boards"][0]["drill_sizes"] = meta["drill_sizes"]
+            meta_path.write_text(json.dumps(meta))
+            lib_drills = [t.diameter_mm for t in env.store.library.load().by_type("drill")]
+            assert 1.0 in lib_drills
+            j = await env.call("GET", "/api/jobs/" + jid)
+            assert [(s["diameter"], s["label"]) for s in j["drill_sizes"]] == [(1.0, "1")]
+            assert j["boards"][0]["drill_sizes"] == j["drill_sizes"]
+
+    run(main())
