@@ -206,16 +206,19 @@ async def create_job(request):
     repeatable `files`: Gerbers, drill files, ZIPs, a whole folder) -> PCB job with the boards found."""
     store: JobStore = request.app[JOBS_KEY]
     if request.content_type == "multipart/form-data":
-        fields, imp, items = await _read_import(request, store)
+        skipped: list = []
+        fields, imp, items = await _read_import(request, store, skipped)
         try:
             auto = core.validate_bool(fields.get("auto_name", "false") or "false", "auto_name")
+            if not items and skipped:  # only empty / hidden / too large files
+                raise _no_items_error(skipped)
             if not items:  # no files: same as the JSON variant
                 job = store.create(fields.get("name"), fields.get("type") or "pcb", auto_name=auto,
                                    created_by=request_user(request))
                 return _json(job, status=201)
             if (fields.get("type") or "pcb") != "pcb":
                 raise core.ActionError("invalid_type", "Soubory desek lze nahrát jen do PCB jobu.", 400)
-            prepared = await _io(request, store.prepare_import, imp, items)
+            prepared = await _io(request, functools.partial(store.prepare_import, imp, items, skipped=skipped))
             job = await _io(request, functools.partial(store.create_from_import, fields.get("name"), prepared,
                                                        created_by=request_user(request), auto_name=auto))
         finally:
@@ -230,18 +233,25 @@ async def create_job(request):
 IMPORT_FIELDS = ("name", "type", "auto_name")
 
 
-async def _read_import(request, store: JobStore):
+async def _read_import(request, store: JobStore, skipped: list | None = None):
     """Stream a multipart upload into a fresh <jobs>/.import-* dir. Returns (fields, dir, items):
     items = [{"path", "name" (original, with the folder path of a folder upload), "size"}]. Limits:
     MAX_IMPORT_FILES files, MAX_IMPORT_BYTES in total, one file / ZIP size. Hidden and empty files
-    are skipped. The caller removes the dir (store.remove_import_dir)."""
+    are skipped, and so is a file over the size limit that by its name is not Gerber / drill (3D
+    model, PDF … of a KiCad project folder). When `skipped` is a list, every skipped file is added
+    as {"name", "size", "kind": hidden|empty|too_large, "reason"}. The caller removes the dir
+    (store.remove_import_dir)."""
     try:
         reader = await request.multipart()
     except (ValueError, AssertionError):
         raise core.ActionError("invalid_upload", "Neplatný multipart požadavek.", 400) from None
+    importer = jobs_mod._pcbcam_module("importer")
+    non_cam = getattr(importer, "non_cam_reason", None) if importer is not None else None
+    reasons = getattr(importer, "IGNORE_REASONS", {}) if importer is not None else {}
     fields: dict = {}
     items: list = []
-    total = 0
+    skip: list = skipped if skipped is not None else []
+    total = slot = 0
     imp = await _io(request, store.new_import_dir)
     try:
         while True:
@@ -263,33 +273,78 @@ async def _read_import(request, store: JobStore):
             name = jobs_mod.clean_display_name(part.filename)
             if not name or any(x.startswith(".") for x in name.split("/")) or name.endswith("~"):
                 await part.release()  # hidden files (.git, .DS_Store), editor backups
+                if len(skip) < 1000:
+                    skip.append({"name": name or str(part.filename or ""), "size": None, "kind": "hidden",
+                                 "reason": "skrytý nebo záložní soubor"})
                 continue
             if len(items) >= jobs_mod.MAX_IMPORT_FILES:
                 raise core.ActionError("too_many_files", "Najednou lze nahrát nejvýš %d souborů." % jobs_mod.MAX_IMPORT_FILES, 413)
-            limit = jobs_mod.MAX_IMPORT_ZIP_BYTES if name.lower().endswith(".zip") else jobs_mod.MAX_IMPORT_FILE_BYTES
-            dest = await _io(request, store.import_slot, imp, len(items), name)
+            is_zip = name.lower().endswith(".zip")
+            limit = jobs_mod.MAX_IMPORT_ZIP_BYTES if is_zip else jobs_mod.MAX_IMPORT_FILE_BYTES
+            # a big file that is not CAM input by its name is left out instead of failing the upload
+            key = None
+            if not is_zip and non_cam is not None:
+                try:
+                    key = non_cam(name)
+                except Exception:  # noqa: BLE001 - only a hint
+                    key = None
+            dest = await _io(request, store.import_slot, imp, slot, name)
+            slot += 1  # own counter: a skipped (empty / too large) file must not reuse the slot
             size = 0
+            dropped = False
             with open(dest, "wb") as f:
                 while True:
                     chunk = await part.read_chunk(256 * 1024)
                     if not chunk:
                         break
                     size += len(chunk)
-                    total += len(chunk)
+                    if dropped:
+                        continue  # drain the rest of a skipped file
                     if size > limit:
-                        raise core.ActionError("too_large", "Soubor %s je větší než %d MB." % (name, limit // 2**20), 413)
+                        if key is None:
+                            raise core.ActionError("too_large", "Soubor %s je větší než %d MB." % (name, limit // 2**20), 413)
+                        dropped = True
+                        total -= size - len(chunk)
+                        continue
+                    total += len(chunk)
                     if total > jobs_mod.MAX_IMPORT_BYTES:
                         raise core.ActionError("too_large", "Nahrávané soubory mají dohromady víc než %d MB."
                                                % (jobs_mod.MAX_IMPORT_BYTES // 2**20), 413)
                     f.write(chunk)
+            if dropped:
+                os.remove(dest)
+                skip.append({"name": name, "size": size, "kind": "too_large",
+                             "reason": "%s (větší než %d MB, nenahráno)" % (reasons.get(key, "není Gerber ani vrtání"),
+                                                                         limit // 2**20)})
+                continue
             if size == 0:
                 os.remove(dest)
+                skip.append({"name": name, "size": 0, "kind": "empty", "reason": "prázdný soubor (0 B)"})
                 continue
             items.append({"path": str(dest), "name": name, "size": size})
     except BaseException:
         await _io(request, store.remove_import_dir, imp)
         raise
     return fields, imp, items
+
+
+def _no_items_error(skipped: list) -> core.ActionError:
+    """Why an upload brought no usable file (all were empty / hidden / too large)."""
+    empty = [s["name"] for s in skipped if s.get("kind") == "empty"]
+    big = [s for s in skipped if s.get("kind") == "too_large"]
+    if empty:
+        more = len(empty) - 1
+        return core.ActionError(
+            "empty_file", "Soubor %s je prázdný (0 B)%s. V KiCadu zkontroluj, že je vrstva při vykreslení "
+            "zaškrtnutá, a exportuj znovu." % (empty[0], " (a %d další)" % more if more else ""), 400)
+    if big:
+        return core.ActionError("no_boards", "Žádná deska – nahrané soubory nejsou Gerber ani vrtání (%s). V KiCadu: "
+                                "Soubor → Výrobní výstupy → Gerbery + Vrtací soubory."
+                                % ", ".join("%s – %s" % (s["name"], s["reason"]) for s in big[:5]), 400)
+    if skipped:
+        return core.ActionError("no_files", "Nahrané soubory jsou jen skryté nebo záložní (%s) – vyber Gerbery "
+                                "a vrtací soubory z KiCadu." % ", ".join(s["name"] for s in skipped[:5]), 400)
+    return core.ActionError("no_files", "Nepřišel žádný soubor – vyber Gerbery a vrtací soubory z KiCadu.", 400)
 
 
 @body_kind("multipart")
@@ -299,11 +354,12 @@ async def add_boards(request):
     store: JobStore = request.app[JOBS_KEY]
     job_id = request.match_info["job_id"]
     store.get(job_id)  # 404 / 400 before reading the upload
-    _fields, imp, items = await _read_import(request, store)
+    skipped: list = []
+    _fields, imp, items = await _read_import(request, store, skipped)
     try:
         if not items:
-            raise core.ActionError("no_files", "Chybí soubory (pole 'files').", 400)
-        prepared = await _io(request, store.prepare_import, imp, items)
+            raise _no_items_error(skipped)
+        prepared = await _io(request, functools.partial(store.prepare_import, imp, items, skipped=skipped))
         job = await _io(request, store.apply_import, job_id, prepared)
     finally:
         await _io(request, store.remove_import_dir, imp)
@@ -463,8 +519,11 @@ async def upload_board_file(request):
     store.get(m["job_id"])  # 404 / 400 before reading the upload
     if m["role"] not in store.BOARD_FILE_ROLES:
         raise core.ActionError("invalid_role", "Role souboru: front | back | outline | pth | npth", 400)
-    _fields, imp, items = await _read_import(request, store)
+    skipped: list = []
+    _fields, imp, items = await _read_import(request, store, skipped)
     try:
+        if not items and skipped:
+            raise _no_items_error(skipped)
         if len(items) != 1:
             raise core.ActionError("invalid_upload", "Nahraj právě jeden soubor (pole 'file').", 400)
         it = items[0]

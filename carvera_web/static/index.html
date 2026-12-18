@@ -301,13 +301,14 @@
                       <div class="src-title" id="src-title">Jak přidáš podklady z KiCadu?</div>
                       <div class="src-choices">
                         <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-zip"/></svg><b>Nahrát ZIP</b><span>archiv s Gerbery a vrtáním</span><input type="file" id="src-zip" class="vh" accept=".zip,application/zip"></label>
-                        <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><b>Vybrat složku</b><span>složka, kam KiCad vykreslil Gerbery</span><input type="file" id="src-dir" class="vh" multiple webkitdirectory directory></label>
+                        <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><b>Vybrat složku</b><span>složka s Gerbery nebo celý projekt KiCadu</span><input type="file" id="src-dir" class="vh" multiple webkitdirectory directory></label>
                         <label class="src-opt"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><b>Vybrat soubory</b><span>F_Cu, Edge_Cuts, .drl … (víc najednou)</span><input type="file" id="src-files" class="vh" multiple accept=".gbr,.ger,.gtl,.gbl,.gko,.gm1,.gml,.gm,.gbo,.gto,.gbs,.gts,.gbp,.gtp,.pho,.art,.drl,.xln,.exc,.txt,.zip,.gbrjob"></label>
                       </div>
                       <div class="hint src-drop">nebo sem přetáhni soubory, ZIP nebo celou složku</div>
                       <div class="src-cancel hidden" id="src-cancel-row"><button type="button" class="btn ghost sm" id="src-cancel">Zrušit</button></div>
                     </div>
                     <div class="dz-status hidden" id="src-status" role="status"></div>
+                    <div id="src-skipped" class="jb-import hidden"></div>
                     <div id="import-report" class="jb-import"></div>
                     <div class="src-more" id="src-more"><button type="button" class="btn sm" id="btn-add-board"><svg class="i sm" aria-hidden="true"><use href="#i-plus"/></svg>Přidat další desku</button>
                       <span class="hint">víc desek v jednom jobu – rozmístíš je v kroku 3</span></div>
@@ -397,6 +398,7 @@
                     <div id="gen-block" class="jb-gblock hidden" role="status"></div>
                     <div class="genrow"><button type="button" id="btn-generate" class="btn primary"><svg class="i sm" aria-hidden="true"><use href="#i-play"/></svg>Vygenerovat G-code</button>
                       <span id="gen-state"></span></div>
+                    <div id="gen-msg" class="msg" role="alert"></div>
                     <div id="ps-gen-slot"></div>
                   </div>
                 </section>
@@ -432,10 +434,10 @@
                 <!-- PCB job: tables for the advanced user, folded (jobs-board.js opens it for a G-code job) -->
                 <details id="result-details" class="jb-details">
                   <summary>Podrobnosti – nástroje, sekce programu, statistika, soubory</summary>
-                  <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tool</th><th>Název</th><th>Typ</th><th class="num">Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table></div>
+                  <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Nástroj</th><th>Název</th><th>Typ</th><th class="num">Průměr</th><th>Operace</th></tr></thead><tbody id="tools-table"></tbody></table></div>
                   <div id="sections-box" class="hidden">
                     <h4>Sekce programu</h4>
-                    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Operace</th><th>Tooly</th><th class="num">Řádky</th></tr></thead><tbody id="sections-table"></tbody></table></div>
+                    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Operace</th><th>Nástroje</th><th class="num">Řádky</th></tr></thead><tbody id="sections-table"></tbody></table></div>
                   </div>
                   <div id="outstats-box" class="jb-outbox"></div>
                   <div id="svgs" class="previews"></div>
@@ -485,7 +487,7 @@
                 <label class="f">ID <input name="id" required pattern="[a-z0-9][a-z0-9._\-]*" placeholder="drill-0.9"></label>
                 <label class="f">Název <input name="name" required placeholder="Drill 0.9 mm"></label>
                 <label class="f hidden" id="f-number">Číslo T (1–99) <input name="number" inputmode="numeric" pattern="[0-9]{1,2}" maxlength="2" placeholder="1" disabled></label>
-                <label class="f">Typ <select name="type"><option value="vbit">V-bit</option><option value="endmill">End mill</option><option value="drill">Drill</option></select></label>
+                <label class="f">Typ <select name="type"><option value="vbit">V-bit</option><option value="endmill">Fréza</option><option value="drill">Vrták</option></select></label>
                 <label class="f">Průměr [mm] <input name="diameter_mm" inputmode="decimal" required></label>
                 <label class="f">Otáčky [ot/min] <input name="spindle_rpm" inputmode="decimal" required></label>
                 <label class="f">Posuv [mm/min] <input name="feed_mm_min" inputmode="decimal" required></label>

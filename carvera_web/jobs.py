@@ -574,10 +574,18 @@ def _user_or_none(user) -> dict | None:
     return None
 
 
-def _call_classify(importer, paths: list, names: dict) -> dict:
-    """importer.classify(paths, original_names) -> {"boards", "ignored", "messages"}."""
+def _params_of(fn) -> set:
     try:
-        res = importer.classify(paths, original_names=names)
+        return set(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        return set()
+
+
+def _call_classify(importer, paths: list, names: dict, skipped: list | None = None) -> dict:
+    """importer.classify(paths, original_names[, skipped]) -> {"boards", "ignored", "messages"}."""
+    kw = {"skipped": skipped} if skipped and "skipped" in _params_of(importer.classify) else {}
+    try:
+        res = importer.classify(paths, original_names=names, **kw)
     except ValueError as e:  # ImportProblem
         raise core.ActionError("import_failed", str(e), 400) from None
     if not isinstance(res, dict):
@@ -621,6 +629,65 @@ def _gcode_stats(path) -> dict | None:
         log.warning("gcode_stats(%s) failed: %s", os.path.basename(str(path)), e)
         return None
     return json.loads(json.dumps(st, default=str)) if isinstance(st, dict) else None
+
+
+_TOOL_HDR_RE = re.compile(r"^\(@FC\|TOOL\|(.*)\)\s*$")
+_SECTION_RE = re.compile(r"^\(\s*([A-Za-z0-9_.-]+\.ngc)(\s+end)?\s*\)\s*$")
+_M6_RE = re.compile(r"^(?:N\d+\s+)?(?:M0?6\s*T(\d+)|T(\d+)\s*M0?6)\b", re.I)
+# pcb2gcode output file of a section -> operation key (pcbcam.gcode.OPERATION_NAMES, English)
+_SECTION_OPS = {"drill.ngc": "Drilling", "milldrill.ngc": "Milled holes", "front.ngc": "Isolation (front)",
+                "back.ngc": "Isolation (back)", "outline.ngc": "Outline", "pins.ngc": "Alignment pin holes"}
+
+
+def _tool_order(path) -> list[dict]:
+    """Tool changes of a merged program in the order the machine does them:
+    [{"number", "name", "type", "operations": [operation keys]}]; consecutive changes to the same
+    tool are one entry, a section without its own M6 (outline after milled holes) is added to the
+    tool already in the spindle. [] when the file cannot be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return []
+    hdr: dict = {}
+    for line in lines[:200]:
+        m = _TOOL_HDR_RE.match(line.strip())
+        if not m:
+            continue
+        kv = dict(p.split("=", 1) for p in m.group(1).split("|") if "=" in p)
+        try:
+            hdr[int(kv.get("number"))] = kv
+        except (TypeError, ValueError):
+            continue
+    order: list[dict] = []
+    op = None
+    changed = False  # an M6 inside the current section
+
+    def add_op(entry, name):
+        if entry is not None and name and name not in entry["operations"]:
+            entry["operations"].append(name)
+
+    for raw in lines:
+        line = raw.strip()
+        sm = _SECTION_RE.match(line)
+        if sm:
+            if sm.group(2):  # section end: no M6 in it -> the tool in the spindle did it
+                if not changed and order:
+                    add_op(order[-1], op)
+                op = None
+            else:
+                op, changed = _SECTION_OPS.get(sm.group(1), sm.group(1)), False
+            continue
+        mm = _M6_RE.match(line)
+        if not mm:
+            continue
+        n = int(mm.group(1) or mm.group(2))
+        changed = True
+        if not order or order[-1]["number"] != n:
+            h = hdr.get(n, {})
+            order.append({"number": n, "name": h.get("name") or "", "type": h.get("type") or "", "operations": []})
+        add_op(order[-1], op)
+    return order
 
 
 def _merge_stats(stats: list) -> dict | None:
@@ -963,7 +1030,8 @@ class JobStore:
                 out.append({"id": d.name, "name": d.name, "type": None, "kind": None, "status": "corrupt",
                             "created": mtime, "updated": mtime, "uploads": 0, "last_upload": None,
                             "error": e.message, "created_by": None, "uploaded_by": None, "uploaded_at": None,
-                            "cloned_from": None, "double_sided": False, "board_count": 0, "est_time_s": None})
+                            "cloned_from": None, "double_sided": False, "board_count": 0, "est_time_s": None,
+                            "last_upload_at": None, "last_upload_status": None, "sent": False})
                 continue
             stats = (m.get("result") or {}).get("stats") if isinstance(m.get("result"), dict) else None
             out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated",
@@ -973,7 +1041,11 @@ class JobStore:
                           "board_count": len(m.get("boards") or []),
                           "design_count": len([b for b in m.get("boards") or [] if not b.get("copy_of")]),
                           "est_time_s": stats.get("est_time_s") if isinstance(stats, dict) else None,
-                          "last_upload": (m.get("uploads") or [{}])[-1].get("remote")})
+                          "last_upload": (m.get("uploads") or [{}])[-1].get("remote"),
+                          # JQ-12 "na SD 18:29" chip: time / status of the last send
+                          "last_upload_at": (m.get("uploads") or [{}])[-1].get("ts"),
+                          "last_upload_status": (m.get("uploads") or [{}])[-1].get("status"),
+                          "sent": any(isinstance(u, dict) and u.get("status") == "done" for u in m.get("uploads") or [])})
         out.sort(key=lambda j: (j.get("created") or 0, j["id"]), reverse=True)
         return out
 
@@ -982,6 +1054,8 @@ class JobStore:
         m["ready"] = bool(self.gcode_path_of(m))
         # the G-code was generated with other tools / drills / options than the job has now
         m["outdated"] = bool(m["ready"] and self.selection_outdated(m))
+        # which part of the selection changed since the generation: tools | drills_available | options
+        m["outdated_by"] = self.selection_changes(m) if m["outdated"] else []
         m.pop("result_selection", None)
         m["sd_stem"] = core.sd_stem(m["name"], fallback=m["id"])  # SD file name = <sd_stem>_<time>.nc
         m["kind"] = m["type"]
@@ -1327,15 +1401,20 @@ class JobStore:
         if d.name.startswith(IMPORT_PREFIX) and not d.is_symlink():
             shutil.rmtree(d, ignore_errors=True)
 
-    def prepare_import(self, import_dir, items: list[dict]) -> dict:
+    def prepare_import(self, import_dir, items: list[dict], skipped: list | None = None) -> dict:
         """Extract ZIPs, classify every file (pcbcam.importer) and measure the boards found.
         `items`: [{"path", "name", "size"}] streamed into `import_dir`. Blocking: worker thread.
         Returns {"boards": [{"name", "files": {role: path|None}, "drills": [{"path", "kind"}],
-        "size", "drill_sizes", "problems"}], "ignored": [{"path"|None, "name", "reason"}], "messages", "names"}."""
+        "size", "drill_sizes", "problems"}], "ignored": [{"path"|None, "name", "reason"}], "messages", "names"}.
+        `skipped`: files the upload left out ({"name", "kind", "reason"}, server._read_import); empty and
+        too large ones are listed among the ignored files (path None), hidden ones are not.
+        Non-CAM members of a ZIP (3D models, PDFs …) are not extracted, only listed (path None)."""
         importer = _require_module("importer")
         root = Path(import_dir).resolve()
         paths, names, ignored = [], {}, []
+        zip_skipped: list = []  # [{"name": "x.zip/3d/model.step", "size", "reason"}] for classify
         extracted = 0
+        zip_skips = "skipped" in _params_of(importer.extract_zip)
         for i, it in enumerate(items):
             p = Path(it["path"]).resolve()
             if p.suffix.lower() != ".zip":
@@ -1345,7 +1424,8 @@ class JobStore:
             dest = root / ("z%04d" % i)
             dest.mkdir()
             try:
-                members = importer.extract_zip(p, dest)
+                zs: list = []
+                members = importer.extract_zip(p, dest, skipped=zs) if zip_skips else importer.extract_zip(p, dest)
             except (ValueError, zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as e:
                 raise core.ActionError("invalid_zip", "ZIP %s: %s" % (it["name"], e), 400) from None
             droot = dest.resolve()
@@ -1359,13 +1439,16 @@ class JobStore:
                     raise core.ActionError("too_large", "Obsah ZIPů je větší než %d MB." % (MAX_EXTRACTED_BYTES // 2**20), 413)
                 paths.append(rp)
                 names[str(rp)] = clean_display_name(it["name"] + "/" + str(rp.relative_to(droot)))
+            for sk in zs:
+                if isinstance(sk, dict):
+                    zip_skipped.append(dict(sk, name=clean_display_name(it["name"] + "/" + str(sk.get("name") or ""))))
             if len(paths) > MAX_IMPORT_FILES * 4:
                 raise core.ActionError("too_many_files", "V ZIPech je víc než %d souborů." % (MAX_IMPORT_FILES * 4), 413)
             try:
                 p.unlink()
             except OSError:
                 pass
-        res = _call_classify(importer, paths, names)
+        res = _call_classify(importer, paths, names, zip_skipped)
 
         def inside(x) -> Path | None:
             if x is None:
@@ -1394,8 +1477,15 @@ class JobStore:
             pb["checks"] = _check_board_files(fabs, names)
             boards.append(pb)
         seen = set(used)
+        listed = set()
         for ig in res.get("ignored") or []:
             ip = ig.get("path") if isinstance(ig, dict) else ig
+            if ip is None and isinstance(ig, dict):  # not extracted from a ZIP (non-CAM by name)
+                nm = str(ig.get("name") or "")
+                if nm and nm not in listed:
+                    listed.add(nm)
+                    ignored.append({"path": None, "name": nm, "reason": str(ig.get("reason") or "Nerozpoznaný soubor")})
+                continue
             try:
                 rp = inside(ip)
             except core.ActionError:
@@ -1408,6 +1498,14 @@ class JobStore:
         for p in paths:
             if str(p) not in seen:
                 ignored.append({"path": p, "name": names.get(str(p), p.name), "reason": "Nerozpoznaný soubor"})
+        # an older pcbcam.classify without `skipped`: list the ZIP members it did not get
+        for sk in zip_skipped:
+            if sk["name"] not in listed:
+                listed.add(sk["name"])
+                ignored.append({"path": None, "name": sk["name"], "reason": str(sk.get("reason") or "není Gerber ani vrtání")})
+        for sk in skipped or []:
+            if isinstance(sk, dict) and sk.get("kind") in ("empty", "too_large"):
+                ignored.append({"path": None, "name": str(sk.get("name") or ""), "reason": str(sk.get("reason") or "")})
         messages = json.loads(json.dumps(list(res.get("messages") or []), default=str))
         return {"boards": boards, "ignored": ignored, "messages": messages, "names": names}
 
@@ -1823,6 +1921,15 @@ class JobStore:
             return False
         return any(cur.get(k) != used.get(k) for k in ("tools", "drills_available", "options"))
 
+    @staticmethod
+    def selection_changes(meta: dict) -> list[str]:
+        """Keys of the selection (tools / drills_available / options) that differ from the one the
+        current result was generated with ([] when not outdated)."""
+        if not JobStore.selection_outdated(meta):
+            return []
+        used, cur = meta.get("result_selection"), meta.get("selection")
+        return [k for k in ("tools", "drills_available", "options") if cur.get(k) != used.get(k)]
+
     def set_selection(self, job_id: str, body: dict) -> dict:
         """POST /selection {"tools"?, "drills_available"?, "options"?}: the generation parameters are
         saved as soon as they change in the page (merged into the saved ones). The result is kept; when
@@ -2202,7 +2309,8 @@ class JobStore:
             outputs.append({"file": path.name, "side": o.get("side"),  # None | "top" | "bottom"
                             "title": o.get("title") or "Program",
                             "tools": o.get("tools") if o.get("tools") is not None else d.get("tools"),
-                            "size": path.stat().st_size, "stats": _gcode_stats(path)})
+                            "size": path.stat().st_size, "stats": _gcode_stats(path),
+                            "tool_order": _tool_order(path)})
         if not outputs:
             raise PcbCamError("Generování nevytvořilo žádný G-code.")
         return {

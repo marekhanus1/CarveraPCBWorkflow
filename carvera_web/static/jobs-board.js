@@ -40,9 +40,45 @@ async function jbFilesFromDrop(dt) {
   for (const e of entries) await walk(e, "");
   return out;
 }
-// hidden files, OS junk
-function jbCleanFiles(list) {
-  return list.filter((x) => x.file && !/(^|\/)(\.|__MACOSX\/|Thumbs\.db$|desktop\.ini$)/i.test(x.path));
+// Extensions that are never CAM input, grouped for the "vynecháno" summary. A copy of
+// pcbcam/importer.py NON_CAM_SUFFIXES (keep in sync; .zip is not here: a ZIP is sent whole).
+const JB_NON_CAM_GROUPS = {
+  "3D modely": ".3mf .f3d .f3z .fcstd .glb .gltf .iges .igs .obj .step .stl .stp .u3d .vrml .wrl .x_t",
+  "projekt KiCadu": ".brd .dcm .dsn .kicad_dru .kicad_jobset .kicad_mod .kicad_pcb .kicad_prl .kicad_pro .kicad_sch .kicad_sym .kicad_wks .lib .pro .sch .ses",
+  "dokumenty": ".bmp .doc .docx .dxf .eps .gif .htm .html .jpeg .jpg .log .md .odt .pdf .png .ps .rst .rtf .svg .tif .tiff .webp",
+  "soupisky": ".csv .ods .pos .xls .xlsx .xml",
+  "archivy": ".7z .bz2 .gz .rar .tar .tgz .xz",
+  "zálohy": ".bak .lck .orig .tmp",
+  "ostatní": ".d356 .gbrjob .gcode .ipc .json .net .ngc .rpt",
+};
+const JB_NON_CAM = new Map(Object.entries(JB_NON_CAM_GROUPS).flatMap(([g, exts]) => exts.split(" ").map((e) => [e, g])));
+const JB_KICAD_NAMES = new Set(["fp-info-cache", "fp-lib-table", "sym-lib-table", "design-block-lib-table"]);
+// group of a file that is not CAM input by its name (pcbcam.importer.non_cam_reason), else ""
+function jbNonCamGroup(path) {
+  const base = String(path || "").split("/").pop().toLowerCase();
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot) : "";
+  if (JB_NON_CAM.has(ext)) return JB_NON_CAM.get(ext);
+  if (JB_KICAD_NAMES.has(base)) return "projekt KiCadu";
+  if (base.endsWith("-bak") || base.endsWith("~") || base.startsWith("_autosave-") || base.startsWith("~")) return "zálohy";
+  return "";
+}
+// hidden files, OS junk; with `skipped` (folder / drag & drop) also files that are not CAM input
+// by name (3D models, project files, PDFs …): pushed there as {path, size, group}, not uploaded
+function jbCleanFiles(list, skipped) {
+  return list.filter((x) => {
+    if (!x.file || /(^|\/)(\.|__MACOSX\/|Thumbs\.db$|desktop\.ini$)/i.test(x.path)) return false;
+    const g = skipped && !/\.zip$/i.test(x.path) ? jbNonCamGroup(x.path) : "";
+    if (g) skipped.push({ path: x.path, size: x.file.size || 0, group: g });
+    return !g;
+  });
+}
+// "37 (3D modely, zálohy, dokumenty)" – most frequent groups first
+function jbSkippedText(skipped) {
+  const cnt = new Map();
+  for (const x of skipped) cnt.set(x.group, (cnt.get(x.group) || 0) + 1);
+  const groups = [...cnt.entries()].sort((a, b) => b[1] - a[1]).map(([g]) => g);
+  return `${skipped.length} (${groups.slice(0, 4).join(", ")}${groups.length > 4 ? " …" : ""})`;
 }
 function jbFormData(list, extra = {}) {
   const fd = new FormData();
@@ -62,8 +98,9 @@ function jbDropZone(zone, onFiles) {
     if (!jbHasFiles(e)) return;
     e.preventDefault(); e.stopPropagation();
     depth = 0; zone.classList.remove("over");
-    const files = jbCleanFiles(await jbFilesFromDrop(e.dataTransfer));
-    if (files.length) onFiles(files);
+    const skipped = [];
+    const files = jbCleanFiles(await jbFilesFromDrop(e.dataTransfer), skipped);
+    onFiles(files, skipped);
   });
 }
 function jbHasFiles(e) { return !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files")); }
@@ -140,7 +177,7 @@ function jbReset(jobId) {
   JB.cards.clear();
   JB.layout = null;
   JB.outPrev = null; JB.outSel = 0; JB.outSig = "";
-  JB.open = {}; JB.adding = false;
+  JB.open = {}; JB.adding = false; JB.importStale = false;
   JB.selSaving = false; JB.sumSig = ""; // a pending save of the previous job still goes out (its own values)
   $("boards").replaceChildren();
   delete $("import-report").dataset.sig;
@@ -169,14 +206,52 @@ function jbSrcStatus(text, kind) {
   s.classList.toggle("hidden", !text);
   s.classList.toggle("err", kind === "err");
   s.classList.toggle("ok", kind === "ok");
+  if (!text) jbSrcSkipped(null);
 }
-async function jbAddFiles(files) {
+// files left out of a folder / drag & drop upload (not CAM input by name): expandable list
+function jbSrcSkipped(skipped) {
+  const box = $("src-skipped");
+  if (!box) return;
+  const list = Array.isArray(skipped) ? skipped : [];
+  box.classList.toggle("hidden", !list.length);
+  if (!list.length) { box.replaceChildren(); return; }
+  const shown = list.slice(0, 300);
+  box.replaceChildren(el("details", { class: "jb-ignored" },
+    el("summary", { text: `Vynechané soubory (${list.length}) – nenahrály se` }),
+    el("p", { class: "hint", text: "Podle přípony to nejsou Gerbery ani vrtání (3D modely, projekt, dokumenty, zálohy). Kdyby byl některý potřeba, nahraj ho přes „Vybrat soubory“." }),
+    el("ul", { class: "jb-unused-list" }, ...shown.map((x) => el("li", { class: "jb-unused" },
+      el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: x.path, text: x.path }), el("span", { class: "hint", text: x.group })))),
+      ...(list.length > shown.length ? [el("li", { class: "hint", text: `… a ${list.length - shown.length} dalších` })] : []))));
+}
+// "Žádná deska – …" after an upload that brought no board, from the job's import report
+function jbNoBoardText(job) {
+  const rep = (job && job.import_report) || {};
+  const ign = Array.isArray(rep.ignored) ? rep.ignored : [];
+  const kept = new Set((Array.isArray(job && job.unassigned) ? job.unassigned : []).map((u) => String(u.name || "")));
+  const keptNow = ign.filter((x) => kept.has(String(x.name || "")));
+  if (keptNow.length) return `Žádná nová deska – v nahraných souborech není přední měď, obrys ani vrtání. ${keptNow.length} ${jbPlural(keptNow.length, "soubor je", "soubory jsou", "souborů je")} v seznamu „Nepoužité soubory“ níže – když se rozpoznal špatně, přiřaď mu roli.`;
+  const names = ign.slice(0, 3).map((x) => String(x.name || "").split("/").pop()).join(", ");
+  const what = ign.length ? ` (${names}${ign.length > 3 ? ` a ${ign.length - 3} další` : ""})` : "";
+  return `Žádná deska – nahrané soubory nejsou Gerber ani vrtání${what}. V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.`;
+}
+async function jbAddFiles(files, skipped) {
   const j = currentJob;
   const id = j && j.id;
-  if (!id || !files.length || JB.busy) return;
+  skipped = Array.isArray(skipped) ? skipped : [];
+  if (!id || JB.busy) return;
+  if (!files.length) {
+    // a folder with nothing but 3D models / project files / documents
+    if (skipped.length) { jbSrcStatus(`✗ Žádný Gerber ani vrtací soubor – vynecháno ${jbSkippedText(skipped)}. V KiCadu: Soubor → Výrobní výstupy → Gerbery + Vrtací soubory.`, "err"); jbSrcSkipped(skipped); }
+    return;
+  }
   if (j.status === "generating") { jbSrcStatus("✗ Job se právě generuje – počkej na dokončení.", "err"); return; }
   JB.busy = true;
   $("ps-src").classList.add("busy");
+  // a new import: the error / report of the previous one is not current any more
+  jbSrcSkipped(null);
+  JB.importStale = true;
+  if (currentJob) jbRenderImport(currentJob);
+  const skipTxt = skipped.length ? ` Nahráno ${files.length} ${jbPlural(files.length, "soubor", "soubory", "souborů")}, vynecháno ${jbSkippedText(skipped)}.` : "";
   try {
     const job = jbUnwrap(await jbAddBoard(id, files, (t) => { if (JB.jobId === id) jbSrcStatus(t); }));
     if (JB.jobId !== id) return;
@@ -186,13 +261,19 @@ async function jbAddFiles(files) {
     const bad = added.map((b) => [b, jbBoardState(job, b)]).filter(([, st]) => st === "miss" || st === "fix");
     const issue = bad.length ? jbBoardIssue(job, bad[0][0]) : "";
     const txt = n ? `Přidán${n === 1 ? "a 1 deska" : n < 5 ? `y ${n} desky` : `o ${n} desek`}` : "";
-    jbSrcStatus(!n ? "Žádná nová deska – soubory jsou mezi nepoužitými."
-      : bad.length ? `! ${txt}${n > 1 ? ` – ${bad[0][0].name}:` : " –"} ${issue}` : `✓ ${txt}.`, n && !bad.length ? "ok" : "err");
+    JB.importStale = false;
+    jbSrcStatus((!n ? "✗ " + jbNoBoardText(job)
+      : bad.length ? `! ${txt}${n > 1 ? ` – ${bad[0][0].name}:` : " –"} ${issue}` : `✓ ${txt}.`) + skipTxt, n && !bad.length ? "ok" : "err");
+    jbSrcSkipped(skipped);
     JB.adding = false;
     if (job && job.id) jbApply(job); else loadJob(id);
     if (job && job.name_auto) setTimeout(() => maybeSuggestName(id), 400);
   } catch (e) {
-    if (JB.jobId === id) jbSrcStatus("✗ " + jbUploadError(e), "err");
+    if (JB.jobId === id) {
+      jbSrcStatus("✗ " + jbUploadError(e) + skipTxt, "err");
+      jbSrcSkipped(skipped);
+      if (currentJob && currentJob.id === id) jbRenderImport(currentJob); // the old report: "z předchozího nahrání"
+    }
   } finally { JB.busy = false; $("ps-src").classList.remove("busy"); }
 }
 
@@ -221,6 +302,7 @@ function jbRender(j, reset) {
         post: (path, body) => jbPost(path, body),
         onJob: (job) => jbApply(job),
         onRemoveBoard: (b) => jbRemoveBoard(b),
+        onState: () => jbOnLayoutDirty(), // ER-05: unsaved / failed save -> step 3 header, step 5 blocked
       });
       $("layout-host").append(JB.layout.el);
     }
@@ -236,12 +318,19 @@ function jbRenderImport(j) {
   const rep = j.import_report || {};
   // files kept in the job without a role (can still be assigned); older backends: the import report
   const ignored = Array.isArray(j.unassigned) ? j.unassigned : (Array.isArray(rep.ignored) ? rep.ignored : []);
+  // files of the last import that were not kept (pictures, PDFs, 3D models …): read-only, with the reason
+  const inJob = new Set(ignored.map((x) => String(x.name || "")));
+  for (const b of j.boards || []) for (const [n] of jbFileRows(b)) inJob.add(String(n));
+  const dropped = Array.isArray(j.unassigned) && Array.isArray(rep.ignored)
+    ? rep.ignored.filter((x) => x && x.name && !inJob.has(String(x.name))) : [];
   const msgs = (Array.isArray(rep.messages) ? rep.messages : []).filter((m) => !(m && JB_LIVE_CODES.has(m.code)));
   const box = $("import-report");
-  const sig = JSON.stringify([ignored, msgs, (j.boards || []).map((b) => [b.id, b.name])]);
+  const stale = !!JB.importStale;
+  const sig = JSON.stringify([ignored, dropped, msgs, stale, (j.boards || []).map((b) => [b.id, b.name])]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const kids = [];
+  if (stale && (msgs.length || ignored.length || dropped.length)) kids.push(el("p", { class: "hint", text: "Z předchozího nahrání:" }));
   if (msgs.length) kids.push(el("ul", { class: "warnings" }, ...messageItems(msgs)));
   if (ignored.length) {
     const boards = j.boards || [];
@@ -263,12 +352,23 @@ function jbRenderImport(j) {
         catch (e) { roleSel.value = ""; roleSel.disabled = false; showBanner("Přiřazení souboru: " + e.message, "alarm", "roles"); }
       };
       return el("li", { class: "jb-unused" },
-        el("div", { class: "jb-unused-t" }, el("span", { class: "mono", text: name }), el("span", { class: "hint", text: String(x.reason || "") })),
+        el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: name, text: name }), el("span", { class: "hint", text: String(x.reason || "") })),
         el("div", { class: "jb-assign" }, roleSel, ...(boardSel ? [boardSel] : [])));
     });
     kids.push(el("details", { class: "jb-ignored" }, el("summary", { text: `Nepoužité soubory (${ignored.length})` }),
       el("p", { class: "hint", text: "Soubory, které nejsou měď, obrys ani vrtání (maska, potisk …). Když se některý rozpoznal špatně, vyber, k čemu patří." }),
       el("ul", { class: "jb-unused-list" }, ...rows)));
+  }
+  if (dropped.length) {
+    const shown = dropped.slice(0, 300);
+    const d = el("details", { class: "jb-ignored" }, el("summary", { text: `Nepoužito (${dropped.length})` }),
+      el("p", { class: "hint", text: "Tyhle soubory nejsou Gerber ani vrtání – v jobu se neuložily." }),
+      el("ul", { class: "jb-unused-list" }, ...shown.map((x) => el("li", { class: "jb-unused" },
+        el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: String(x.name), text: String(x.name) }),
+          el("span", { class: "hint", text: String(x.reason || "") })))),
+        ...(dropped.length > shown.length ? [el("li", { class: "hint", text: `… a ${dropped.length - shown.length} dalších` })] : [])));
+    if (!jbDesigns(j).length) d.open = true; // nothing else to see in step 1
+    kids.push(d);
   }
   box.replaceChildren(...kids);
 }
@@ -543,7 +643,7 @@ async function jbRemoveBoard(b) {
 
 // ---------------------------------------------------------------- steps: status, summary, open / closed
 const JB_STEP_KEYS = ["src", "tools", "layout", "opts", "gen", "send"];
-const JB_ST = { wait: ["čeká na opravu", "off"], ok: ["✓ hotovo", "idle"], miss: ["! chybí", "alarm"], fix: ["! oprav", "alarm"], err: ["! chyba", "alarm"], warn: ["! zkontroluj", "tool"], lock: ["zamčené", "off"], run: ["generuje se…", "run"], opt: ["volitelné", "off"] };
+const JB_ST = { chg: ["! změněno", "tool"], dirty: ["! neuloženo", "tool"], wait: ["čeká na opravu", "off"], ok: ["✓ hotovo", "idle"], miss: ["! chybí", "alarm"], fix: ["! oprav", "alarm"], err: ["! chyba", "alarm"], warn: ["! zkontroluj", "tool"], lock: ["zamčené", "off"], run: ["generuje se…", "run"], opt: ["volitelné", "off"] };
 function jbPlural(n, one, few, many) { return n === 1 ? one : n >= 2 && n <= 4 ? few : many; }
 function jbToolName(role) {
   const s = document.querySelector(`[data-tool-role="${role}"]`);
@@ -558,6 +658,7 @@ function jbGenBlock(j, st, ctx) {
     return { step: "src", text: `Nejdřív oprav krok 1 (Podklady)${b && ctx.boards.length > 1 ? ` – deska ${b.name}` : ""}${issue ? `: ${issue}` : "."}` };
   }
   if (st.tools === "miss") return { step: "tools", text: "Nejdřív v kroku 2 zaškrtni aspoň jeden vrták, který máš." };
+  if (ctx.layoutDirty) return { step: "layout", text: "Rozmístění není uložené – oprav ho v kroku 3." };
   if (j.double_sided && !ctx.stock) return { step: "layout", text: "Oboustranná deska: nejdřív v kroku 3 nastav rozměr cuprextitu – podle něj se umístí zarovnávací kolíky." };
   if (st.opts === "miss") return { step: "opts", text: "Nejdřív dokonči krok 4 (Možnosti) – oboustranná deska potřebuje zadní měď u každé desky." };
   if (ctx.layoutErr) return { step: "layout", text: "Nejdřív oprav rozmístění v kroku 3 – desky se překrývají nebo leží mimo cuprextit." };
@@ -586,6 +687,9 @@ function jbSteps(j) {
   const sent = (j.uploads || []).some((u) => u.status === "done");
   // the G-code was generated with other tools / drills / options (or a change is being saved)
   const outdated = !!(j.ready && j.outdated);
+  const changed = new Set(outdated && Array.isArray(j.outdated_by) ? j.outdated_by : []);
+  // the layout editor has a change that is not saved (failed / pending save; ER-05 hook of layout-editor.js)
+  const layoutDirty = !!(JB.layout && typeof JB.layout.isDirty === "function" && JB.layout.isDirty());
   const st = {}, sum = {};
   // 1 sources
   if (!boards.length && !has) { st.src = ""; sum.src = "Nahraj Gerbery a vrtání z KiCadu (ZIP, složka nebo soubory)."; }
@@ -610,9 +714,10 @@ function jbSteps(j) {
   else {
     const chosen = [...document.querySelectorAll("#drill-avail input:checked")].map((c) => c.value + " mm");
     const iso = jbToolName("isolation");
-    st.tools = sizes.length && !chosen.length ? "miss" : "ok";
+    st.tools = sizes.length && !chosen.length ? "miss" : (changed.has("tools") || changed.has("drills_available")) ? "chg" : "ok";
     sum.tools = [sizes.length ? `${sizes.length} ${jbPlural(sizes.length, "průměr", "průměry", "průměrů")} děr` + (chosen.length ? `, vrtáky ${chosen.join(", ")}` : " – vyber vrtáky") : "bez děr",
       iso ? `izolace ${iso}` : ""].filter(Boolean).join(" · ");
+    if (st.tools === "chg") sum.tools = "Změněno od posledního generování – " + sum.tools;
   }
   // 3 layout
   const multi = all.length > 1;
@@ -626,19 +731,29 @@ function jbSteps(j) {
     const sz = jbSizeText(boards[0]);
     sum.layout = `1 deska${sz ? ", " + sz : ""}, počátek v levém dolním rohu` + (stock ? ` · cuprextit ${j.stock.w} × ${j.stock.h} mm` : "");
   }
+  if (layoutDirty && st.layout !== "lock") {
+    const le = typeof JB.layout.lastError === "function" ? JB.layout.lastError() : "";
+    st.layout = "dirty";
+    sum.layout = "Rozmístění není uložené" + (le ? ` – ✗ ${le}` : "") + " · " + sum.layout;
+  }
   // 4 options
   if (!unlocked) { st.opts = "lock"; sum.opts = "Nejdřív nahraj podklady (krok 1)."; }
   else {
     const dblBlocked = j.double_sided && (!boards.every(jbHasBack) || !stock);
-    st.opts = dblBlocked ? "miss" : "ok";
+    st.opts = dblBlocked ? "miss" : changed.has("options") ? "chg" : "ok";
     sum.opts = [j.double_sided ? `Oboustranná (otočení podle osy ${j.flip_axis === "y" ? "Y" : "X"})` : "Jednostranná",
       $("opt-m118").checked ? "M118 zprávy" : "", $("opt-autoext").checked ? "Auto Ext. Out" : ""].filter(Boolean).join(" · ");
+    if (st.opts === "chg") sum.opts = "Změněno od posledního generování – " + sum.opts;
   }
   // 5 generate: blocked while an earlier step is not finished (it would only fail after a while)
-  const block = unlocked && !gen ? jbGenBlock(j, st, { boards, stock, layoutErr }) : null;
+  const block = unlocked && !gen ? jbGenBlock(j, st, { boards, stock, layoutErr, layoutDirty }) : null;
   if (!unlocked) { st.gen = "lock"; sum.gen = "Nejdřív nahraj podklady (krok 1)."; }
   else if (gen) { st.gen = "run"; sum.gen = "Generuji G-code… (obvykle 10–30 s)"; }
-  else if (j.ready && outdated) { st.gen = "warn"; sum.gen = "Nastavení se změnilo – vygeneruj znovu."; }
+  else if (j.ready && outdated) {
+    st.gen = "warn";
+    const where = [st.tools === "chg" ? "2" : "", st.opts === "chg" ? "4" : ""].filter(Boolean);
+    sum.gen = `Nastavení${where.length ? ` v kroku ${where.join(" a ")}` : ""} se změnilo – vygeneruj znovu.`;
+  }
   else if (j.ready) {
     st.gen = "ok";
     const outs = jbOutputs(j) || [];
@@ -659,9 +774,9 @@ function jbSteps(j) {
   // which steps are open by default: the first unfinished one + what needs attention
   const auto = {
     src: (st.src !== "ok" && st.src !== "warn") || JB.adding || (!j.ready && !gen),
-    tools: unlocked && !j.ready && !gen && st.tools !== "ok" ? true : unlocked && !j.ready && !j.error && j.status === "draft",
-    layout: unlocked && (multi || !!j.double_sided) && !j.ready,
-    opts: st.opts === "miss",
+    tools: st.tools === "chg" || (unlocked && !j.ready && !gen && st.tools !== "ok" ? true : unlocked && !j.ready && !j.error && j.status === "draft"),
+    layout: st.layout === "dirty" || (unlocked && (multi || !!j.double_sided) && !j.ready),
+    opts: st.opts === "miss" || st.opts === "chg",
     gen: unlocked,
     send: !!j.ready && !outdated,
   };
@@ -697,9 +812,17 @@ function jbSteps(j) {
   gbx.classList.toggle("hidden", !block);
   jbRenderSummary(j, outdated);
   jbLocalizeResult();
-  $("layout-lead").textContent = multi
+  $("layout-lead").textContent = (multi
     ? "Rozmísti desky na cuprextit: táhni je myší, nebo zvol „Rozmístit automaticky“."
-    : "Jedna deska: G-code má počátek v levém dolním rohu desky. Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde.";
+    : j.double_sided ? "Jedna deska: G-code má počátek v levém dolním rohu desky."
+    : "Jedna deska: G-code má počátek v levém dolním rohu desky. Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde.")
+    + (j.double_sided ? " Oboustranná deska: rozměr cuprextitu je nutný – podle něj se umístí zarovnávací kolíky." : "");
+  // the "Kopie jobu … vytvořena – G-code se generuje" banner is done once the copy has its G-code
+  if (j.cloned_from && j.ready && !gen && j.id === selectedJobId && typeof hideBanner === "function") hideBanner("clone");
+}
+// called by the layout editor when its unsaved state changes (window.jbOnLayoutDirty?.())
+function jbOnLayoutDirty() {
+  if (currentJob && currentJob.id === JB.jobId && currentJob.type === "pcb") jbSteps(currentJob);
 }
 function jbToggleStep(k) {
   const card = $("ps-" + k);
@@ -719,14 +842,16 @@ function jbRenderDouble(j) {
   if (document.activeElement !== cb) cb.checked = on;
   if (document.activeElement !== sel) sel.value = j.flip_axis === "y" ? "y" : "x";
   const noBack = boards.filter((b) => !jbHasBack(b)).map((b) => b.name);
+  // missing back copper: the option cannot be switched on; the stock size is needed only when it is on
   const blocked = !anyBack ? "Žádná deska nemá zadní měď (B_Cu) – nahraj ji, nebo souboru přiřaď roli Zadní měď."
-    : !allBack ? `Oboustranná deska potřebuje zadní měď (B_Cu) u každé desky – chybí u: ${noBack.join(", ")}.`
-    : !stock ? "Nejdřív nastav rozměr cuprextitu v kroku 3 (Rozmístění na desce) – podle něj se umístí zarovnávací kolíky." : "";
+    : !allBack ? `Oboustranná deska potřebuje zadní měď (B_Cu) u každé desky – chybí u: ${noBack.join(", ")}.` : "";
+  const needStock = on && !blocked && !stock
+    ? "Nastav rozměr cuprextitu v kroku 3 (Rozmístění na desce) – podle něj se umístí zarovnávací kolíky." : "";
   cb.disabled = !!blocked && !on;
   sel.disabled = !on;
   const hint = $("double-hint");
-  hint.textContent = blocked;
-  hint.classList.toggle("bad", !!blocked && on);
+  hint.textContent = blocked || needStock;
+  hint.classList.toggle("bad", !!(blocked || needStock) && on);
   $("double-how").classList.toggle("hidden", !on);
 }
 async function jbSetOptions(body) {
@@ -740,14 +865,19 @@ function jbInit() {
   for (const id of ["src-zip", "src-dir", "src-files"]) {
     const inp = $(id);
     inp.addEventListener("change", () => {
-      const files = jbCleanFiles(jbFilesFromInput(inp));
+      // a folder is pre-filtered (3D models, project files … stay home); picked files go as they are
+      const skipped = id === "src-dir" ? [] : null;
+      const files = jbCleanFiles(jbFilesFromInput(inp), skipped);
       const picked = (inp.files || []).length;
       inp.value = ""; // picking the same file / folder again must fire "change" again
-      if (!files.length) { jbSrcStatus(picked ? "✗ Ve výběru nejsou žádné použitelné soubory (jen skryté / systémové)." : "", "err"); return; }
-      jbAddFiles(files);
+      if (!files.length && !(skipped && skipped.length)) { jbSrcStatus(picked ? "✗ Ve výběru nejsou žádné použitelné soubory (jen skryté / systémové)." : "", "err"); return; }
+      jbAddFiles(files, skipped || []);
     });
   }
-  jbDropZone($("ps-src"), (files) => { if (!$("ps-src").classList.contains("locked")) jbAddFiles(files); });
+  jbDropZone($("ps-src"), (files, skipped) => {
+    if ($("ps-src").classList.contains("locked")) return;
+    if (files.length || skipped.length) jbAddFiles(files, skipped);
+  });
   $("btn-add-board").addEventListener("click", () => { JB.adding = true; JB.open.src = true; jbSrcStatus(""); if (currentJob) renderJob(false); $("src-pick").scrollIntoView({ block: "nearest" }); });
   $("src-cancel").addEventListener("click", () => { JB.adding = false; jbSrcStatus(""); if (currentJob) renderJob(false); });
   for (const id of ["opt-m118", "opt-autoext"]) $(id).addEventListener("change", jbSaveSelection);
@@ -825,6 +955,17 @@ function jbToolsInOrder(j, o) {
   const list = st && Array.isArray(st.tools) && st.tools.length ? st.tools : (o && Array.isArray(o.tools) ? o.tools : ((j.result && j.result.tools) || []));
   return list.map((t) => (Number.isInteger(t.number) ? `T${t.number} ${t.name || ""}` : String(t.name || ""))).filter((x) => x.trim());
 }
+// short Czech operation names for the tool-change order
+const JB_OPS_SHORT = { "Drilling": "vrtání", "Milled holes": "díry", "Isolation (front)": "izolace", "Isolation (back)": "izolace",
+  "Outline": "obrys", "Alignment pin holes": "kolíky" };
+// "T3 Drill 0.8 mm (vrtání) → T1 V-bit 0.2 mm (izolace) → T2 End mill 0.8 mm (díry, obrys)" or ""
+function jbToolOrderText(o) {
+  const list = o && Array.isArray(o.tool_order) ? o.tool_order : [];
+  return list.filter((t) => t && Number.isInteger(t.number)).map((t) => {
+    const ops = [...new Set((t.operations || []).map((x) => JB_OPS_SHORT[x] || String(x)))];
+    return `T${t.number}${t.name ? " " + t.name : ""}${ops.length ? ` (${ops.join(", ")})` : ""}`;
+  }).join(" → ");
+}
 function jbRenderSummary(j, outdated) {
   const box = $("gen-summary");
   const outs = jbOutputs(j) || [];
@@ -845,7 +986,14 @@ function jbRenderSummary(j, outdated) {
     : el("div", { class: "jb-gsum-h" }, el("b", { text: outs.length > 1 ? `✓ ${outs.length} programy G-code hotové` : "✓ G-code hotový" }),
       parts.length ? ` · ${parts.join(" · ")}` : "");
   const kids = [head];
-  if (tools.length && !outdated) kids.push(el("div", { class: "hint jb-gsum-tools", text: "Pořadí nástrojů: " + tools.join(" → ") }));
+  if (tools.length && !outdated) {
+    // real order of the tool changes (M6 order of the program, one line per side); older results: a plain list
+    const ordered = outs.map((o, i) => [o, i, jbToolOrderText(o)]).filter((x) => x[2]);
+    if (!ordered.length) kids.push(el("div", { class: "hint jb-gsum-tools", text: "Nástroje: " + tools.join(", ") }));
+    else for (const [o, i, txt] of ordered) {
+      kids.push(el("div", { class: "hint jb-gsum-tools", text: (outs.length > 1 ? `Pořadí výměn – ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}: ` : "Pořadí výměn: ") + txt }));
+    }
+  }
   const btns = outs.map((o, i) => {
     const b = el("button", { type: "button", class: "btn primary js-send-output" + (outs.length === 1 ? " lg" : ""), "data-n": String(i) },
       icon("send"), outs.length > 1 ? `Odeslat ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}` : "Odeslat do Carvery");
