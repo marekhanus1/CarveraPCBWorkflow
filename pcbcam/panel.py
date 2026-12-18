@@ -23,6 +23,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from .gcode import _comment_safe  # ASCII-only, no ()|; - shared with the tool header
 from .validate import CARVERA_AIR_TRAVEL_MM, Messages, gcode_extents
 
 ROTATIONS = (0, 90, 180, 270)
@@ -303,10 +304,6 @@ def combine_ngc(parts, zsafe: float, label: str = "", sort_by_diameter: bool = F
             out += moved
     out += first.trailer
     return "\n".join(out).rstrip() + "\n"
-
-
-def _comment_safe(text: str) -> str:
-    return re.sub(r"[()|;\r\n]", " ", str(text)).strip()
 
 
 # ---- layout ---------------------------------------------------------------------------------

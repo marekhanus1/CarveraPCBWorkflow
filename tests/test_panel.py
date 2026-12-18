@@ -155,6 +155,14 @@ def test_split_and_combine_groups_tools():
     assert lines[-1] == "M2"
 
 
+def test_combine_board_names_are_ascii_comments():
+    text = combine_ngc([("Řídicí deska č.1", NGC, Affine()), ("Deska (řízení); B|2", NGC, Affine(tx=30))],
+                       zsafe=1.5, label="F ")
+    text.encode("ascii")
+    assert "( F board: Ridici deska c.1 )" in text
+    assert "( F board: Deska  rizeni   B 2 )" in text
+
+
 # ---- layout ------------------------------------------------------------------------------------
 
 def B(i, x, y, rot=0, w=20, h=15):
@@ -246,6 +254,15 @@ def test_panel_two_boards_one_rotated(tmp_path):
     # same input files = copies of one design: checked once (messages of the first board only)
     assert any(m["message"].startswith("Deska deska-a: ") for m in d["messages"])
     assert not any(m["message"].startswith("Deska deska-b: ") for m in d["messages"])
+
+
+@real
+def test_panel_czech_board_name_gives_ascii_gcode(tmp_path):
+    a = dict(board("a", 0, 0), name="Řídicí deska č.1")
+    res = generate_job(tmp_path / "panel", boards=[a, board("b", 25, 3)], stock={"w": 60, "h": 40})
+    data = res.gcode_path.read_bytes()
+    text = data.decode("ascii")
+    assert "board: Ridici deska c.1 )" in text
 
 
 @real
