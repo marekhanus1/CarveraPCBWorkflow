@@ -1382,7 +1382,7 @@ function jobFileNames(j) {
   return f.map((x) => (x && typeof x === "object" ? x.name || x.file || "" : String(x || ""))).join(" ");
 }
 function jobHaystack(j) {
-  return [j.name, j.id, ...jobPeople(j).map(personLabel), j.last_upload || "", jobFileNames(j)].join(" ").toLocaleLowerCase(LOCALE);
+  return foldText([j.name, j.id, ...jobPeople(j).map(personLabel), j.last_upload || "", jobFileNames(j)].join(" "));
 }
 function sortJobs(list) {
   const byCreated = (a, b) => (b.created || 0) - (a.created || 0) || String(b.id).localeCompare(String(a.id));
@@ -1419,10 +1419,12 @@ function resetJobFilter() {
   saveJobView();
   renderJobList();
 }
+// V6-05: search ignores case and diacritics ("novacek" finds "Nováček")
+function foldText(s) { return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase(LOCALE); }
 function renderJobList() {
   const ul = $("job-list");
   renderJobFilterControls();
-  const q = $("job-search").value.trim().toLocaleLowerCase(LOCALE);
+  const q = foldText($("job-search").value.trim());
   const sf = JOB_STATUS_F[jobView.status];
   const list = sortJobs(jobsCache.filter((j) => (jobFilter === "all" || j.type === jobFilter)
     && (!sf || sf(j)) && jobMatchesAuthor(j) && (!q || jobHaystack(j).includes(q))));
