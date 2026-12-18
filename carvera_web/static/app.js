@@ -2124,6 +2124,114 @@ function renderJob(resetForm = false) {
   if (pcb) jbSteps(j);
 }
 
+// ---- JQ-08 / VAL-05: holes -> how each size is made. Mirrors pcbcam (job._plan_holes, settings):
+// holes from the milling threshold up are milled with the "frézované díry" tool; smaller ones are drilled
+// with the nearest ticked drill, but only within ±DRILL_SNAP_MM (an exact match = within DIAMETER_TOL_MM),
+// otherwise the generation stops with an error.
+const DRILL_SNAP_MM = 0.15;      // = pcbcam.settings.DRILL_TOLERANCE_MM
+const MILLDRILL_MIN_MM = 1.7;    // = pcbcam DEFAULT_SETTINGS["min-milldrill-hole-diameter"]
+const MILLDRILL_MARGIN_MM = 0.1; // = pcbcam.settings.MILLDRILL_MARGIN_MM (end mill + margin <= smallest milled hole)
+function mmText(d) { return cwNum.format(Number(d), { unit: "mm" }); }
+function drillPlanCtx() {
+  const lib = (library && Array.isArray(library.tools)) ? library.tools : [];
+  const sel = document.querySelector('[data-tool-role="milldrill"]');
+  const mid = (sel && sel.value) || ((library && library.defaults) || {}).milldrill || "";
+  const md = lib.find((t) => t.id === mid) || null;
+  const threshold = md ? Math.max(MILLDRILL_MIN_MM, +(md.diameter_mm + MILLDRILL_MARGIN_MM).toFixed(3)) : MILLDRILL_MIN_MM;
+  const avail = [...document.querySelectorAll("#drill-avail input:checked")].map((c) => Number(c.value)).filter((x) => x > 0);
+  return { lib, md, threshold, avail };
+}
+function tnoText(t) { return t && Number.isInteger(t.number) ? `T${t.number} ` : ""; }
+// {kind: "drill" | "mill" | "none", text, title}
+function drillPlan(d, ctx) {
+  if (d >= ctx.threshold - 1e-9) {
+    if (!ctx.md) return { kind: "none", text: "⚠ frézuje se – vyber nástroj pro frézované díry" };
+    return { kind: "mill", text: `frézuje ${tnoText(ctx.md)}(fréza ${mmText(ctx.md.diameter_mm)})`, title: ctx.md.name || ctx.md.id };
+  }
+  if (!ctx.avail.length) return { kind: "none", text: "⚠ není vybraný žádný vrták" };
+  const best = ctx.avail.reduce((a, b) => (Math.abs(b - d) < Math.abs(a - d) ? b : a));
+  if (Math.abs(best - d) > DRILL_SNAP_MM + 1e-6) {
+    const off = ctx.lib.find((x) => x.type === "drill" && Math.abs(x.diameter_mm - d) <= DRILL_SNAP_MM + 1e-6);
+    if (off) return { kind: "none", off, text: `⚠ vrták ${tnoText(off)}${mmText(off.diameter_mm)} je odškrtnutý` };
+    return { kind: "none", text: `⚠ bez vrtáku v ±${cwNum.format(DRILL_SNAP_MM, { max: 2 })} mm`,
+      title: `Nejbližší vybraný vrták ${mmText(best)}; díry pod ${mmText(ctx.threshold)} se jen vrtají.` };
+  }
+  const t = ctx.lib.find((x) => x.type === "drill" && sameDiameter(x.diameter_mm, best)) || null;
+  const snap = !sameDiameter(best, d) ? ` (přichytí se z ${mmText(d)})` : "";
+  return { kind: "drill", text: `vrták ${tnoText(t)}${mmText(best)}${t ? "" : " – není v knihovně"}${snap}`, title: t ? t.name : "" };
+}
+// holes of one size on all boards of the job incl. copies (j.drill_sizes counts each design once)
+function drillTotal(j, d) {
+  const boards = Array.isArray(j.boards) ? j.boards : [];
+  let n = 0, any = false;
+  for (const b of boards) for (const x of b.drill_sizes || []) {
+    if (x && typeof x.diameter === "number" && sameDiameter(x.diameter, d)) { n += Number(x.count) || 0; any = true; }
+  }
+  return any ? n : null;
+}
+function drillSizeCell(s) {
+  const d = Number(s.diameter);
+  const slots = Number(s.slots) || 0; // VAL-05: G85 slots (backend field, optional)
+  const len = Number(s.slot_len_mm || s.slot_length) || 0;
+  const measured = (Array.isArray(s.measured) ? s.measured : []).filter((m) => !sameDiameter(m, d) || Math.abs(m - d) > 1e-6);
+  const kids = [];
+  if (slots && slots >= (Number(s.count) || 0)) kids.push(`drážka ${cwNum.format(d)} × ${len ? mmText(len) : "…"}`.replace(" × …", " mm"));
+  else kids.push(typeof s.diameter === "number" ? mmText(d) : `${s.label} mm`);
+  if (slots && slots < (Number(s.count) || 0)) kids.push(el("small", { class: "muted", text: ` (z toho ${czCount(slots, "drážka", "drážky", "drážek")})` }));
+  if (measured.length) kids.push(el("small", { class: "muted", text: ` (v souboru ${measured.map((m) => cwNum.format(m, { max: 3 })).join(", ")})` }));
+  return el("td", {}, ...kids);
+}
+function renderDrillPlan(j) {
+  const sizes = (j && j.drill_sizes) || [];
+  const ctx = drillPlanCtx();
+  $("drill-sizes").replaceChildren(...sizes.map((s) => {
+    const d = Number(s.diameter);
+    const plan = drillPlan(d, ctx);
+    const count = Number(s.count) || 0, total = drillTotal(j, d);
+    const cnt = total !== null && total !== count
+      ? el("td", { class: "num", title: `${count} na jedné desce, ${total} na všech deskách včetně kopií` }, `${count} `, el("small", { class: "muted", text: `(celkem ${total} vč. kopií)` }))
+      : el("td", { class: "num", text: String(count) });
+    const how = el("td", { class: "dp-" + plan.kind }, el("span", plan.title ? { title: plan.title, text: plan.text } : { text: plan.text }));
+    if (plan.off) {
+      how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Upravit vrtáky",
+        onclick: () => { $("drill-adv").open = true; $("drill-adv").querySelector("summary").focus(); } }));
+    } else if (plan.kind === "none" && d < ctx.threshold) {
+      how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Přidat vrták do knihovny",
+        onclick: () => openToolEditor(null, { type: "drill", diameter_mm: +d.toFixed(3) }, "jobu") }));
+    }
+    return el("tr", {}, drillSizeCell(s), cnt, how);
+  }));
+  const hint = $("drill-rule");
+  if (hint) {
+    hint.textContent = `Díra se vyvrtá vrtákem z knihovny, který se od ní liší nejvýš o ±${cwNum.format(DRILL_SNAP_MM, { max: 2 })} mm `
+      + `(přesná shoda do ±${cwNum.format(DIAMETER_TOL_MM, { max: 2 })} mm). Díry od ${mmText(ctx.threshold)} se frézují nástrojem `
+      + "pro frézované díry. Jinak generování skončí chybou. Otáčky, posuv a hloubku bere každý vrták ze své karty v knihovně.";
+  }
+}
+// one-time markup: 3rd column "Čím se udělá", the drill checkboxes under a collapsed "pokročilé" block
+function drillBoxInit() {
+  const box = $("drill-box");
+  if (!box || box.dataset.init) return;
+  box.dataset.init = "1";
+  const table = $("drill-sizes").closest("table");
+  if (table && table.tHead) {
+    table.tHead.replaceChildren(el("tr", {}, el("th", { text: "Díra" }), el("th", { class: "num", text: "Počet" }), el("th", { text: "Čím se udělá" })));
+    table.classList.add("drill-plan");
+  }
+  const avail = $("drill-avail");
+  const adv = el("details", { class: "drill-adv", id: "drill-adv" },
+    el("summary", { text: "Upravit dostupné vrtáky (pokročilé)" }),
+    el("p", { class: "hint", text: "Odškrtni vrták, který zrovna nemáš – díry se pak přichytí k jinému vrtáku v toleranci, nebo generování ohlásí chybu." }));
+  avail.before(adv);
+  adv.append(avail);
+  const oldHint = box.querySelector(":scope > p.hint");
+  const rule = el("p", { class: "hint", id: "drill-rule" });
+  if (oldHint) oldHint.replaceWith(rule); else box.append(rule);
+  avail.addEventListener("change", () => { if (currentJob) renderDrillPlan(currentJob); });
+  const md = document.querySelector('[data-tool-role="milldrill"]');
+  if (md) md.addEventListener("change", () => { if (currentJob) renderDrillPlan(currentJob); });
+}
+
 // keep: drill diameters to keep checked (re-render after a library change), else selection / defaults
 function renderDrills(j, reset, keep = null) {
   const sizes = j.drill_sizes || [];
@@ -2137,11 +2245,11 @@ function renderDrills(j, reset, keep = null) {
     $("drill-none").classList.toggle("bad", hasDrillFile);
     return;
   }
-  $("drill-sizes").replaceChildren(...sizes.map((s) => el("tr", {}, el("td", { text: typeof s.diameter === "number" ? cwNum.format(s.diameter, { unit: "mm" }) : `${s.label} mm` }), el("td", { class: "num", text: s.count }))));
+  drillBoxInit();
   const box = $("drill-avail");
   const sizeSig = sizes.map((x) => x.diameter).join(",");
   if (!reset && !keep && box.dataset.job === j.id && box.children.length) {
-    if (box.dataset.sizes === sizeSig) return;
+    if (box.dataset.sizes === sizeSig) { renderDrillPlan(j); return; }
     // hole sizes changed (another drill file / board): rebuild, keep what the user ticked
     const ticked = [...box.querySelectorAll("input:checked")].map((c) => Number(c.value));
     if (ticked.length) keep = ticked;
@@ -2151,8 +2259,14 @@ function renderDrills(j, reset, keep = null) {
   const libDrills = ((library && library.tools) || []).filter((t) => t.type === "drill");
   const cands = new Map();
   for (const t of libDrills) cands.set(+Number(t.diameter_mm).toFixed(3), t);
-  for (const s of sizes) if (!cands.has(+s.diameter.toFixed(3))) cands.set(+s.diameter.toFixed(3), null);
   const chosen = keep || (j.selection && j.selection.drills_available) || null;
+  // sizes without a library drill (pcbcam then drills them with the role drill's parameters); milled
+  // sizes only when already picked – ticking one changes nothing, they are milled anyway
+  const millFrom = drillPlanCtx().threshold;
+  for (const s of sizes) {
+    const d = +s.diameter.toFixed(3);
+    if (!cands.has(d) && (d < millFrom - 1e-9 || (chosen || []).some((x) => sameDiameter(x, d)))) cands.set(d, null);
+  }
   const matching = libDrills.map((t) => t.diameter_mm).filter((d) => sizes.some((s) => sameDiameter(s.diameter, d)));
   const def = chosen || (matching.length ? matching : libDrills.map((t) => t.diameter_mm));
   box.replaceChildren(...[...cands.entries()].sort((a, b) => a[0] - b[0]).map(([d, t]) => {
@@ -2161,9 +2275,15 @@ function renderDrills(j, reset, keep = null) {
     // read-only: the drilling parameters come from the drill's library card
     const params = t ? [t.spindle_rpm != null ? cwNum.format(t.spindle_rpm, { max: 0, unit: "ot/min" }) : "", t.feed_mm_min != null ? `posuv ${cwNum.format(t.feed_mm_min, { max: 1, unit: "mm/min" })}` : "",
       t.depth_mm != null ? `hloubka ${cwNum.format(t.depth_mm, { unit: "mm" })}` : ""].filter(Boolean).join(" · ") : "";
-    return el("label", params ? { title: params } : {}, cb, ` ${cwNum.format(Number(d), { unit: "mm" })} – `,
+    return el("label", params ? { title: params } : {}, cb, ` ${tnoText(t)}${cwNum.format(Number(d), { unit: "mm" })} – `,
       el("span", { class: t ? "" : "miss", text: t ? t.name : "není v knihovně" }));
   }));
+  // the advanced block opens by itself when the pick differs from the default (a library drill for a hole
+  // size is unticked, or a size without a library drill is ticked) – the user sees why the plan says so
+  const ticked = [...box.querySelectorAll("input:checked")].map((c) => Number(c.value));
+  const custom = matching.some((d) => !ticked.some((x) => sameDiameter(x, d))) || ticked.some((x) => !libDrills.some((t) => sameDiameter(t.diameter_mm, x)));
+  if (reset || keep === null) $("drill-adv").open = custom;
+  renderDrillPlan(j);
 }
 
 // library changed while a PCB job is open: refresh tool selects + drill list, keep the user's picks

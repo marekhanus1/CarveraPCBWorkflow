@@ -1090,3 +1090,11 @@ table.tbl td b { font-weight: 500; }
 .warn.err > .err-head > b { flex: 1 1 auto; min-width: 0; }
 @media (max-width: 720px) { .warn.err .warnings .warn { padding-left: 0; } .warn.err .warnings .warn > svg { display: none; } }
 @media (max-width: 600px) { details.notes > summary .n-more { font-size: 0; } details.notes > summary .n-more::after { font-size: var(--fs-sm); } }
+/* JQ-08: holes -> how each size is made; drill checkboxes under "Upravit dostupné vrtáky (pokročilé)" */
+table.drill-plan td.dp-none { color: var(--st-alarm-fg); font-weight: 500; }
+table.drill-plan td.dp-mill { color: var(--muted); }
+table.drill-plan td small.muted { color: var(--muted); font-size: var(--fs-sm); }
+details.drill-adv { margin: 8px 0 4px; }
+details.drill-adv > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--muted); font-weight: 600; padding: 4px 0; }
+details.drill-adv > .hint { margin: 4px 0 0; }
+details.drill-adv > .drills { margin-top: 6px; }
