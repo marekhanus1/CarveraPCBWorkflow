@@ -49,7 +49,7 @@ KIND_RES_BODY = 2
 FRAME_HEADER = struct.Struct(">BI")
 MAX_FRAME_PAYLOAD = 1 << 20          # 1 MiB per binary frame
 MAX_CONTROL_BYTES = 64 << 10         # JSON control messages
-MAX_SSE_EVENT_BYTES = 1 << 20        # an sse_event may be larger than a control message (relay slack)
+MAX_SSE_EVENT_BYTES = 1 << 20        # whole sse_event message; larger than a control message (relay: 1 MiB + 5 B + 1 KiB)
 MAX_WS_MESSAGE = MAX_FRAME_PAYLOAD + FRAME_HEADER.size + (64 << 10)
 STREAM_WINDOW = 4 << 20              # un-acked bytes per stream
 CONN_WINDOW = 8 << 20                # un-acked bytes per connection
@@ -95,6 +95,8 @@ def _decoded_path(path) -> str | None:
     if not isinstance(path, str) or not path.startswith("/") or len(path) > 4096:
         return None
     if any(c in path for c in "?#\\") or any(ord(c) < 0x21 or ord(c) == 0x7F for c in path):
+        return None
+    if "%2f" in path.lower() or "%5c" in path.lower():  # encoded / or \ (same rule as the relay)
         return None
     dec = urllib.parse.unquote(path)
     if "\\" in dec or "//" in dec or any(ord(c) < 0x20 or ord(c) == 0x7F for c in dec):
@@ -948,11 +950,12 @@ class UplinkAgent:
                         data_lines.append(value)
 
     async def _send_sse(self, conn: _Conn, ev: dict) -> None:
-        size = len(ev["data"].encode())
+        data = json.dumps(ev, ensure_ascii=False, separators=(",", ":"))
+        size = len(data.encode())
         if size > MAX_SSE_EVENT_BYTES:
             log.warning("uplink: SSE event %s of %d B too large for the relay – dropped", ev["event"], size)
             return
-        await self._send_json(conn, ev)
+        await self._send(conn, data)
 
 
 def _is_loopback_name(host: str | None) -> bool:

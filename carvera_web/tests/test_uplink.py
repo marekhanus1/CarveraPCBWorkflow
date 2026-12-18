@@ -328,6 +328,7 @@ def test_path_policy():
     assert not ok("GET", "/api/%66ake/scenario") and not ok("GET", "/API/FAKE/x")
     assert not ok("GET", "/other") and not ok("GET", "/display") and not ok("GET", "/api")
     assert not ok("GET", "/static/../api/fake/x") and not ok("GET", "/api/jobs/%2e%2e/x")
+    assert not ok("GET", "/api/jobs/a%2Fb") and not ok("GET", "/api/jobs/a%5cb") and ok("GET", "/api/jobs/%C3%A9")
     assert not ok("GET", "/api//jobs") and not ok("GET", "/api/jobs?x=1") and not ok("GET", "api/jobs")
     assert not ok("OPTIONS", "/api/info") and not ok("TRACE", "/api/info") and not ok(None, "/api/info")
     # read phase: GET/HEAD only; unknown phase = read
@@ -715,3 +716,19 @@ def test_launcher_args_env_and_wiring(monkeypatch, tmp_path):
     if key is not None:
         assert app[key] is agent
     assert sec.relay_secret not in json.dumps(agent.status())
+
+
+def test_empty_streamed_body(tmp_path):
+    """The relay may send a body-less DELETE/POST as body:"stream" followed directly by end."""
+    async def main():
+        async with Setup(tmp_path) as s:
+            await s.connected()
+            for with_length in (True, False):
+                job = await s.env.call("POST", "/api/jobs", {"name": "x", "type": "gcode"}, expect=201)
+                st = await s.relay.request("DELETE", "/api/jobs/" + job["id"], body=b"", length=with_length,
+                                           headers=s.browser_headers())
+                head = await response(st)
+                assert head["status"] == 200, head
+                assert not (s.env.store.root / job["id"]).exists()
+
+    run(main())
