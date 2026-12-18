@@ -215,8 +215,8 @@ def validate_stock(stock) -> dict | None:
         return None
     if not isinstance(stock, dict) or set(stock) - {"w", "h"} or not {"w", "h"} <= set(stock):
         raise core.ActionError("invalid_stock", "stock: {\"w\": mm, \"h\": mm} nebo null.", 400)
-    return {"w": _num(stock["w"], "stock", 1, MAX_STOCK_MM, "Šířka cuprextitu", "100"),
-            "h": _num(stock["h"], "stock", 1, MAX_STOCK_MM, "Výška cuprextitu", "70")}
+    return {"w": _num(stock["w"], "stock", 1, MAX_STOCK_MM, "Šířka cuprextitu", "160"),
+            "h": _num(stock["h"], "stock", 1, MAX_STOCK_MM, "Výška cuprextitu", "100")}
 
 
 def validate_placement(p) -> dict:

@@ -29,8 +29,9 @@ def board(i, x, y, rot=0, w=20, h=15):
 
 # ---- geometry -------------------------------------------------------------------------------------
 
-def test_default_size_is_eurocard():
-    assert (DEFAULT_STOCK_SIZE["w"], DEFAULT_STOCK_SIZE["h"]) == (100.0, 160.0)
+def test_default_size_is_eurocard_landscape():
+    # 100 x 160 Eurocard laid landscape: 160 mm in X (width), 100 mm in Y (height); thickness unchanged
+    assert DEFAULT_STOCK_SIZE == {"w": 160.0, "h": 100.0, "t": 1.6}
 
 
 def test_used_areas_reach_margin_clip_and_pins():

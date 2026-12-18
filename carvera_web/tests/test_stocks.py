@@ -23,7 +23,7 @@ def area(x0, y0, x1, y1, label="a"):
 # ---- StockStore ---------------------------------------------------------------------------------
 def test_store_create_list_retire_delete(tmp_path):
     st = StockStore(tmp_path / "stocks.json")
-    assert st.list() == [] and st.default_size() == {"w": 100.0, "h": 160.0, "t": 1.6}
+    assert st.list() == [] and st.default_size() == {"w": 160.0, "h": 100.0, "t": 1.6}
     a = st.create({"w": 100, "h": 160})
     b = st.create({"name": "  Zbytek  ", "w": 80, "h": 50, "t": 1.0})
     assert a["name"] == "Cuprextit 1" and b["name"] == "Zbytek" and a["free_pct"] == 100.0
@@ -104,15 +104,32 @@ def _occupy(env, sid, rect, job_id=JOB, result="completed"):
                                        result=result)
 
 
+def test_new_stock_default_size_only_when_none(tmp_path):
+    """Default 160 x 100 (landscape) only fills a missing size: a typed size or an older job's saved stock stays."""
+    async def main():
+        async with Env(tmp_path) as env:
+            st = StockStore(tmp_path / "s.json")
+            assert st.create({})["w"] == 160.0 and st.create({})["h"] == 100.0
+            jid = await _job(env)
+            await env.call("POST", "/api/jobs/%s/layout" % jid, {"stock": {"w": 100, "h": 70}})
+            job = await env.call("POST", "/api/jobs/%s/layout" % jid, {"stock_mode": "new"})
+            assert job["stock"] == {"w": 100.0, "h": 70.0}
+            job = await env.call("POST", "/api/jobs/%s/layout" % jid, {"stock_mode": "new", "stock": {"w": 100, "h": 160}})
+            assert job["stock"] == {"w": 100.0, "h": 160.0}
+            jid2 = await _job(env, "Druhá")
+            assert (await env.call("GET", "/api/jobs/" + jid2))["stock"] is None  # no stock forced on a new job
+    run(main())
+
+
 def test_job_stock_modes_and_layout_check(tmp_path):
     async def main():
         async with Env(tmp_path) as env:
             jid = await _job(env)
             job = await env.call("GET", "/api/jobs/" + jid)
             assert job["stock_mode"] is None and job["stock_info"] is None and job["stock_problem"] is None
-            # "Nový cuprextit": the default size 100 x 160 when the job has none
+            # "Nový cuprextit": the default size 160 x 100 (landscape) when the job has none
             job = await env.call("POST", "/api/jobs/%s/layout" % jid, {"stock_mode": "new"})
-            assert job["stock_mode"] == "new" and job["stock"] == {"w": 100.0, "h": 160.0}
+            assert job["stock_mode"] == "new" and job["stock"] == {"w": 160.0, "h": 100.0}
             # continue on a used stock: its size, areas of other jobs are obstacles
             s = (await env.call("POST", "/api/stocks", {"w": 120, "h": 90}, expect=201))
             _occupy(env, s["id"], (0, 0, 40, 40))
@@ -249,7 +266,7 @@ def test_stock_api_area_actions(tmp_path):
             s = await env.call("POST", "/api/stocks", {"w": 100, "h": 160}, expect=201)
             _occupy(env, s["id"], (0, 0, 10, 10), result="alarm")
             lst = await env.call("GET", "/api/stocks")
-            assert lst["default_size"]["w"] == 100.0 and lst["stocks"][0]["maybe"] == 1
+            assert lst["default_size"] == {"w": 160.0, "h": 100.0, "t": 1.6} and lst["stocks"][0]["maybe"] == 1
             aid = lst["stocks"][0]["areas"][0]["id"]
             r = await env.call("POST", "/api/stocks/%s/areas/%s" % (s["id"], aid), {"status": "used"})
             assert r["maybe"] == 0

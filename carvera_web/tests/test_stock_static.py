@@ -41,3 +41,41 @@ def test_layout_editor_used_areas(tmp_path):
     files = [str(STATIC / n) for n in ("preview.js", "layout-editor.js", "jobs-board.js")]
     r = subprocess.run([NODE, str(f), json.dumps(files)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "OK" in r.stdout, r.stderr[-3000:]
+
+
+DEFAULT_SCRIPT = SHIM.split("vm.runInContext(`")[0] + r"""vm.runInContext(`
+  const walk = (e, f) => { f(e); (e.children || []).forEach((c) => walk(c, f)); };
+  if (LE_DEFAULT_STOCK.w !== 160 || LE_DEFAULT_STOCK.h !== 100) throw new Error("LE_DEFAULT_STOCK");
+  const d = jbDefStock();
+  if (d.w !== 160 || d.h !== 100) throw new Error("jbDefStock: " + JSON.stringify(d));
+  const posts = [];
+  const job = { id: "20260101-000000-abcdef", name: "Blink", type: "pcb", status: "draft", stock: null, spacing: 2,
+    boards: [{ id: "b1", name: "blink", size: { w: 20, h: 15 }, files: {}, placement: { x: 0, y: 0, rot: 0 } }] };
+  const ed = cwLayoutEditor({ jobId: job.id, previewUrl: () => "/x.svg",
+    post: async (url, body) => { posts.push(body); return { job: Object.assign({}, job, { stock: body.stock }) }; }, onJob() {}, onState() {} });
+  ed.update(job);
+  let sel = null; const inputs = [];
+  walk(ed.el, (e) => { if (e.tagName === "SELECT" && !sel) sel = e; if (e.tagName === "INPUT") inputs.push(e); });
+  const labels = sel.options.map((o) => o.textContent);
+  if (!labels.includes("160 × 100\\u00a0mm (výchozí)") || labels.filter((t) => /výchozí/.test(t)).length !== 1)
+    throw new Error("preset labels: " + JSON.stringify(labels));
+  // "Vlastní…" without a size: the fields start at the default 160 × 100 (W × H) and it is applied
+  sel.value = "custom";
+  sel.dispatchEvent(new Event("change"));
+  if (inputs[0].value !== "160" || inputs[1].value !== "100") throw new Error("custom prefill: " + inputs[0].value + " × " + inputs[1].value);
+  window.__check = () => {
+    const last = posts[posts.length - 1];
+    if (!last || !last.stock || last.stock.w !== 160 || last.stock.h !== 100) throw new Error("saved stock: " + JSON.stringify(posts));
+  };
+`, ctx);
+setTimeout(() => { try { ctx.__check(); console.log("OK"); } catch (e) { console.error(e.message); process.exit(1); } }, 900);
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_default_stock_160x100_landscape(tmp_path):
+    f = tmp_path / "default.js"
+    f.write_text(DEFAULT_SCRIPT)
+    files = [str(STATIC / n) for n in ("preview.js", "layout-editor.js", "jobs-board.js")]
+    r = subprocess.run([NODE, str(f), json.dumps(files)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "OK" in r.stdout, r.stderr[-3000:]

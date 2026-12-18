@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import math
 
-# a classic 100 x 160 mm Eurocard blank; w x h as the user lays it on the bed (X x Y)
-DEFAULT_STOCK_SIZE = {"w": 100.0, "h": 160.0, "t": 1.6}
+# a classic 100 x 160 mm Eurocard blank laid landscape on the bed: w x h = X x Y = 160 x 100 mm
+DEFAULT_STOCK_SIZE = {"w": 160.0, "h": 100.0, "t": 1.6}
 USED_MARGIN_MM = 1.0  # safety margin around a used area (cutter wobble, burr, the user's taping)
 _EPS = 1e-6
 

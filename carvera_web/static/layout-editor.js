@@ -15,6 +15,11 @@
 
 const LE_PRESETS = [[100, 70], [100, 100], [100, 160], [150, 100], [160, 100], [200, 150]];
 const LE_STOCK_MIN = 1, LE_STOCK_MAX = 1000; // = server limit for stock w / h [mm]
+// default stock size = pcbcam.stock.DEFAULT_STOCK_SIZE: 100 × 160 Eurocard laid landscape (X 160, Y 100)
+const LE_DEFAULT_STOCK = Object.freeze({ w: 160, h: 100 });
+function lePresetLabel(w, h) {
+  return `${w} × ${h}\u00a0mm` + (w === LE_DEFAULT_STOCK.w && h === LE_DEFAULT_STOCK.h ? " (výchozí)" : "");
+}
 const LE_AREA = { w: 302, h: 212 };          // Carvera Air work area [mm]
 const LE_SNAP = 0.5;
 const LE_SAVE_MS = 600;
@@ -77,7 +82,7 @@ function cwLayoutEditor(opts) {
   presetLab.append("Rozměr cuprextitu");
   const preset = mk("select");
   preset.append(new Option("– vyber –", ""));
-  for (const [w, h] of LE_PRESETS) preset.append(new Option(`${w} × ${h}\u00a0mm`, `${w}x${h}`));
+  for (const [w, h] of LE_PRESETS) preset.append(new Option(lePresetLabel(w, h), `${w}x${h}`));
   preset.append(new Option("Vlastní…", "custom"));
   presetLab.append(preset);
   const wLab = mk("label", "f le-num"); wLab.append("Šířka [mm]");
@@ -681,6 +686,11 @@ function cwLayoutEditor(opts) {
     if (v !== "custom") clearStockError();
     S.custom = v === "custom";
     if (v === "custom") {
+      if (!S.stock) {
+        // no size yet: start from the default (160 × 100 mm, landscape) – the user edits it from there
+        wIn.value = inVal(LE_DEFAULT_STOCK.w); hIn.value = inVal(LE_DEFAULT_STOCK.h);
+        onStockInput(); // applies + saves it like a typed size
+      }
       renderTools();
       wIn.focus();
       return;

@@ -1276,7 +1276,7 @@ function jbDStockReset() {
   const p = $("dstock-preset");
   if (!p.options.length) {
     p.append(new Option("– vyber –", ""));
-    for (const [w, h] of (typeof LE_PRESETS !== "undefined" ? LE_PRESETS : [])) p.append(new Option(`${w} × ${h}\u00a0mm`, `${w}x${h}`));
+    for (const [w, h] of (typeof LE_PRESETS !== "undefined" ? LE_PRESETS : [])) p.append(new Option(typeof lePresetLabel === "function" ? lePresetLabel(w, h) : `${w} × ${h}\u00a0mm`, `${w}x${h}`));
     p.append(new Option("Vlastní…", "custom"));
   }
   p.value = "";
@@ -1299,7 +1299,12 @@ function jbDStockInit() {
   p.addEventListener("change", () => {
     const v = p.value, custom = v === "custom";
     for (const id of ["dstock-wl", "dstock-hl", "dstock-apply"]) $(id).classList.toggle("hidden", !custom);
-    if (custom) { $("dstock-w").focus(); return; }
+    if (custom) {
+      // prefilled with the default size (160 × 100 mm, landscape) – applied only by "Použít"
+      const d = jbDefStock(), fw = $("dstock-w"), fh = $("dstock-h");
+      if (!String(fw.value).trim() && !String(fh.value).trim()) { fw.value = String(d.w); fh.value = String(d.h); }
+      fw.focus(); return;
+    }
     if (v) jbDStockSet(+v.split("x")[0], +v.split("x")[1]);
   });
   const apply = () => jbDStockSet(jbNum().parse($("dstock-w").value), jbNum().parse($("dstock-h").value));
@@ -1506,7 +1511,7 @@ function jbOriginText(j) {
   const stock = !!(j && j.stock && j.stock.w > 0 && j.stock.h > 0);
   return typeof cwOriginText === "function" ? cwOriginText(stock, !!(stock && j.stock_mode === "used")) : "";
 }
-// "cuprextitu 100 × 160 mm" / "cuprextitu Cuprextit 2 (100 × 160 mm, rozpracovaný)" – step 3 summary
+// "cuprextitu 160 × 100 mm" / "cuprextitu Cuprextit 2 (160 × 100 mm, rozpracovaný)" – step 3 summary
 function jbStockLabel(j) {
   const info = j.stock_mode === "used" && j.stock_info && !j.stock_info.missing ? j.stock_info : null;
   return info ? `rozpracovaném cuprextitu ${info.name} (${jbStockText(j.stock)})` : `cuprextitu ${jbStockText(j.stock)}`;
@@ -1891,12 +1896,14 @@ function jbRunsChanged() {
 // piece (recorded after its first run). Job: POST /layout {stock_mode: null|"new"|"used", stock_id}.
 // "Možná vyfrézováno" areas (a stopped run) are confirmed / removed here; "Vyřadit" = a new piece glued on.
 const JB_STOCK = { list: null, ts: 0, loading: null, err: "", sig: "" };
+// default stock size (= pcbcam.stock.DEFAULT_STOCK_SIZE, landscape 160 × 100 mm) until /api/stocks answers
+function jbDefStock() { return typeof LE_DEFAULT_STOCK !== "undefined" ? { w: LE_DEFAULT_STOCK.w, h: LE_DEFAULT_STOCK.h } : { w: 160, h: 100 }; }
 function jbStocksLoad(force) {
   if (JB_STOCK.loading) return JB_STOCK.loading;
   if (!force && JB_STOCK.list && Date.now() - JB_STOCK.ts < 15000) return Promise.resolve(JB_STOCK.list);
   JB_STOCK.loading = api("GET", "/api/stocks").then((r) => {
     JB_STOCK.list = Array.isArray(r && r.stocks) ? r.stocks : [];
-    JB_STOCK.def = (r && r.default_size) || { w: 100, h: 160 };
+    JB_STOCK.def = (r && r.default_size) || jbDefStock();
     JB_STOCK.ts = Date.now(); JB_STOCK.err = "";
     return JB_STOCK.list;
   }).catch((e) => { JB_STOCK.err = (e && e.message) || "evidence se nenačetla"; JB_STOCK.ts = Date.now(); return JB_STOCK.list || []; })
@@ -2021,9 +2028,9 @@ function jbRenderStock(j) {
     const nb = el("button", { type: "button", class: "jb-stock-opt" + (mode === "new" ? " on" : ""), "aria-pressed": String(mode === "new") },
       el("span", { class: "jb-stock-new", "aria-hidden": "true", text: "+" }),
       el("span", { class: "jb-stock-opt-t" }, el("b", { text: active.length ? "Nový cuprextit" : "Nový cuprextit do evidence" }),
-        el("span", { class: "hint", text: `${jbStockText(j.stock && mode !== "used" ? j.stock : (JB_STOCK.def || { w: 100, h: 160 }))} – rozměr změníš níž` })));
+        el("span", { class: "hint", text: `${jbStockText(j.stock && mode !== "used" ? j.stock : (JB_STOCK.def || jbDefStock()))} – rozměr změníš níž` })));
     nb.disabled = !!JB.stockBusy;
-    nb.onclick = () => jbStockSet(mode === "used" || !j.stock ? { stock_mode: "new", stock: { w: +(JB_STOCK.def || {}).w || 100, h: +(JB_STOCK.def || {}).h || 160 } } : { stock_mode: "new" }, "Nový cuprextit");
+    nb.onclick = () => jbStockSet(mode === "used" || !j.stock ? { stock_mode: "new", stock: { w: +(JB_STOCK.def || {}).w || jbDefStock().w, h: +(JB_STOCK.def || {}).h || jbDefStock().h } } : { stock_mode: "new" }, "Nový cuprextit");
     opts.push(nb);
     kids.push(el("div", { class: "jb-stock-k2", text: active.length ? "Na čem budeš frézovat?" : "Cuprextit" }));
     kids.push(el("div", { class: "jb-stock-opts" }, ...opts));
