@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Carvera Hub</title>
+  <!-- spindle collet + V-bit engraving a copper board; brand accent #ed6b21 (style.css accent), white mark -->
+  <rect width="32" height="32" rx="7" fill="#ed6b21"/>
+  <path fill="#fff" d="M7 3h18v6h-5v5l-4 8-4-8V9H7z"/>
+  <path fill="#fff" d="M4 23h9l3 3 3-3h9v5H4z"/>
+</svg>

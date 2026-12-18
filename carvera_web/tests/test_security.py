@@ -811,3 +811,26 @@ def test_stock_endpoints_behind_security(tmp_path, fake, method, path, body):
             assert r.status == 403
 
     run(main())
+
+
+@BOTH
+def test_favicon_served_and_linked(tmp_path, fake):
+    """Tab icon: SVG (versioned link in index.html) + /favicon.ico fallback, both plain GETs through the middleware."""
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            html = await (await env.get("/")).text()
+            assert 'rel="icon" href="/static/favicon.svg?v=' in html and 'type="image/svg+xml"' in html
+            assert 'rel="icon" href="/favicon.ico"' in html
+            r = await env.get("/static/favicon.svg")
+            assert r.status == 200 and r.content_type == "image/svg+xml"
+            assert r.headers["X-Content-Type-Options"] == "nosniff"
+            assert b"<svg" in await r.read()
+            r = await env.get("/favicon.ico")
+            assert r.status == 200 and r.content_type == "image/x-icon"
+            assert r.headers["Cache-Control"] == "no-cache"
+            assert (await r.read())[:4] == b"\x00\x00\x01\x00"  # ICO header
+            # a cross-site page may not get anything more than any other static GET
+            r = await env.client.get("/favicon.ico", headers={"Host": "evil.example:%d" % env.port})
+            assert r.status == 403
+
+    run(main())

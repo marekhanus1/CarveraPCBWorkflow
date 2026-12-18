@@ -130,7 +130,7 @@ async def _body(request) -> dict:
 
 
 # ------------------------------------------------------------------ status
-_STATIC_REF = re.compile(r'((?:src|href)="/static/[^"?#]+\.(?:js|css))"')
+_STATIC_REF = re.compile(r'((?:src|href)="/static/[^"?#]+\.(?:js|css|svg))"')
 
 
 def static_version() -> str:
@@ -155,6 +155,12 @@ async def index(request):
     ver = static_version()
     html = _STATIC_REF.sub(lambda m: f'{m.group(1)}?v={ver}"', html)
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def favicon(request):
+    """GET /favicon.ico: fallback icon (16/32/48 px) for browsers that ignore <link rel="icon" svg>."""
+    return web.FileResponse(os.path.join(STATIC_DIR, "favicon.ico"),
+                            headers={"Content-Type": "image/x-icon", "Cache-Control": "no-cache"})
 
 
 async def get_state(request):
@@ -1182,6 +1188,7 @@ def create_app(hub: core.Hub, adapter, *, jobs: JobStore | None = None,
     }
     r = app.router
     r.add_get("/", index)
+    r.add_get("/favicon.ico", favicon)
     r.add_get("/api/info", get_info)
     r.add_get("/api/health", get_health)
     r.add_get("/api/state", get_state)
