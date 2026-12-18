@@ -267,8 +267,13 @@ def test_layout_and_auto_layout(tmp_path):
             assert job["stock"] == {"w": 100, "h": 80} and job["spacing"] == 2
             assert job["boards"][1]["placement"] == {"x": 1, "y": 1, "rot": 90}
             assert any(m["code"] == "boards_overlap" and m["level"] == "error" for m in job["layout_messages"])
+            # JA-08: GET of the job says it too (step 5 stays blocked after a reload of the page)
+            got = await env.call("GET", "/api/jobs/%s" % jid)
+            assert any(m["code"] == "boards_overlap" and m["level"] == "error" for m in got["layout_messages"])
             job = await env.call("POST", "/api/jobs/%s/layout" % jid, {
                 "placements": {"b2": {"x": w + 5, "y": 0, "rot": 0}}})
+            got = await env.call("GET", "/api/jobs/%s" % jid)
+            assert not [m for m in got["layout_messages"] if m["level"] == "error"]
             assert job["stock"] == {"w": 100, "h": 80}  # not given -> unchanged
             assert not [m for m in job["layout_messages"] if m["level"] == "error"]
             for body in ({"placements": {"b1": {"x": 0, "y": 0, "rot": 45}}}, {"placements": {"b1": {"x": "a"}}},

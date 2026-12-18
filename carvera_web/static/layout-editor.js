@@ -108,6 +108,15 @@ function cwLayoutEditor(opts) {
   const saveState = mk("span", "hint le-save");
   actions.append(bAuto, bSnap, addLab, addDirLab, mk("span", "spacer"), saveState);
 
+  // JA-08: layout errors (boards outside the stock, overlapping boards) summed up ABOVE the canvas, in words,
+  // with the fix right in the message; the per-board "⚠" lines in the list stay as they are
+  const sumBox = mk("div", "warn lvl-error le-sum hidden");
+  sumBox.dataset.level = "error";
+  sumBox.setAttribute("role", "status");
+  const sumList = mk("div", "le-sum-l");
+  const bSumAuto = mk("button", "btn sm w-act", "Rozmístit automaticky"); bSumAuto.type = "button";
+  bSumAuto.title = "Rozmístí desky tak, aby se vešly na cuprextit (může je otočit)";
+  sumBox.append(sumList, bSumAuto);
   const wrap = mk("div", "le-wrap");
   const stageBox = mk("div", "le-stagebox");
   const stage = mk("div", "le-stage");
@@ -127,7 +136,7 @@ function cwLayoutEditor(opts) {
     "Desku přesuneš tažením (přichytává se po 0,5 mm); tažení se Shiftem (nebo s tlačítkem „Přichytávat k deskám“) "
     + "zarovná její hrany k okrajům ostatních desek a cuprextitu, případně na mezeru od nich. "
     + "Šipky posunou o 1 mm, Shift+šipky o 0,1 mm, R otočí o 90°."); // work origin: the step 3 lead (JA-09)
-  root.append(tools, spErr, actions, wrap, msgBox, help);
+  root.append(tools, spErr, actions, sumBox, wrap, msgBox, help);
 
   function setFieldErr(inp, box, text, invalid = !!text) {
     if (invalid) inp.setAttribute("aria-invalid", "true"); else inp.removeAttribute("aria-invalid");
@@ -176,6 +185,53 @@ function cwLayoutEditor(opts) {
     return out;
   }
 
+  // JA-08: concrete layout errors of the current (local) placement, as sentences:
+  // "Deska blink přečnívá cuprextit vpravo o 8 mm.", "Desky A a B se překrývají o 3 × 5 mm."
+  // Only boards with a known size (= what the server checks); without a stock: left of / below 0,0.
+  function issues() {
+    const out = [];
+    const eps = 0.005;
+    const rs = S.boards.filter((b) => boardSize(b).known).map((b) => [b, rectOf(b)]);
+    for (const [b, r] of rs) {
+      const W = S.stock ? S.stock.w : Infinity, H = S.stock ? S.stock.h : Infinity;
+      const side = [[-r.x, "vlevo"], [r.x + r.w - W, "vpravo"], [r.y + r.h - H, "nahoře"], [-r.y, "dole"]]
+        .filter(([d]) => d > eps).map(([d, w]) => `${w} o ${fmt(d, "mm")}`);
+      if (!side.length) continue;
+      const away = S.stock && (r.x >= W || r.y >= H || r.x + r.w <= 0 || r.y + r.h <= 0);
+      out.push({ code: "outside", text: S.stock
+        ? (away ? `Deska ${b.name} leží celá mimo cuprextit (${side.join(", ")}).` : `Deska ${b.name} přečnívá cuprextit ${side.join(" a ")}.`)
+        : `Deska ${b.name} leží mimo počátek 0,0 (${side.join(" a ")}).` });
+    }
+    for (let i = 0; i < rs.length; i++) {
+      for (let j = i + 1; j < rs.length; j++) {
+        const [a, ra] = rs[i], [b, rb] = rs[j];
+        const ox = Math.min(ra.x + ra.w, rb.x + rb.w) - Math.max(ra.x, rb.x);
+        const oy = Math.min(ra.y + ra.h, rb.y + rb.h) - Math.max(ra.y, rb.y);
+        if (ox > eps && oy > eps) out.push({ code: "overlap", text: `Desky ${a.name} a ${b.name} se překrývají o ${fmt(ox)} × ${fmt(oy, "mm")}.` });
+      }
+    }
+    return out;
+  }
+  // server codes that issues() says in words (the server message stays the source of truth for the rest)
+  const LE_SUM_CODES = new Set(["board_outside_stock", "board_negative", "boards_overlap"]);
+  const LE_SUM_MAX = 4;
+  let sumSig = "";
+  function renderSum() {
+    const list = issues().map((x) => x.text);
+    // other errors of the server check (outside the work area, invalid size …) go up here too
+    for (const m of S.msgs) if (m && m.level === "error" && !LE_SUM_CODES.has(m.code) && m.message && !list.includes(m.message)) list.push(String(m.message));
+    const sig = JSON.stringify([list, !!S.stock, S.busy]);
+    if (sig === sumSig) return;
+    sumSig = sig;
+    sumBox.classList.toggle("hidden", !list.length);
+    const shown = list.length > LE_SUM_MAX + 1 ? list.slice(0, LE_SUM_MAX) : list;
+    const more = list.length - shown.length;
+    sumList.replaceChildren(...shown.map((t) => mk("div", "", t)),
+      ...(more ? [mk("div", "hint", `… a ${more} ${more < 5 ? "další" : "dalších"} – viz desky v seznamu.`)] : []));
+    bSumAuto.classList.toggle("hidden", !S.stock);
+    bSumAuto.disabled = S.busy;
+  }
+
   // ---------------------------------------------------------------- render
   const boardEls = new Map(); // id -> {box, img, label, row, xIn, yIn, rotLab, probs}
   // boards lying outside the stock stay visible: the view grows by their overhang (capped)
@@ -202,7 +258,7 @@ function cwLayoutEditor(opts) {
     const has = !!S.stock;
     empty.classList.toggle("hidden", has);
     stage.classList.toggle("hidden", !has);
-    if (!has) return;
+    if (!has) { renderSum(); return; }
     if (!S.dragging || !S.over) { // keep the scale while dragging (no jumps under the pointer)
       S.over = overhang();
       S.k = scale(S.over);
@@ -244,6 +300,7 @@ function cwLayoutEditor(opts) {
       e.size.textContent = s.known ? `${fmt(r.w)} × ${fmt(r.h, "mm")}` : "rozměr neznámý (chybí obrys?)";
       e.box.title = `${b.name}: X ${fmt(p.x, "mm")}, Y ${fmt(p.y, "mm")}, ${p.rot || 0}°` + (bad ? ` – ${probs[b.id].join(", ")}` : "");
     }
+    renderSum();
   }
   function buildBoards() {
     // drop elements of removed boards
@@ -340,7 +397,8 @@ function cwLayoutEditor(opts) {
     });
   }
   function renderMsgs() {
-    const msgs = S.msgs.slice();
+    // JA-08: errors are in the summary above the canvas; here the warnings / info only
+    const msgs = S.msgs.filter((m) => !(m && m.level === "error" && (LE_SUM_CODES.has(m.code) || m.message)));
     // ER-05: stock larger than the work area – warn right away (unless the server already said so)
     const st = S.stock;
     if (st && (st.w > LE_AREA.w + 1e-9 || st.h > LE_AREA.h + 1e-9) && !msgs.some((m) => m && m.code === "stock_large")) {
@@ -349,6 +407,7 @@ function cwLayoutEditor(opts) {
     }
     const items = (typeof messageItems === "function") ? messageItems(msgs) : [];
     msgBox.replaceChildren(...items);
+    renderSum();
   }
   function renderTools() {
     const st = S.stock;
@@ -625,6 +684,7 @@ function cwLayoutEditor(opts) {
     setFieldErr(spIn, spErr, `„${bad}“ není platná mezera – vráceno na ${fmt(S.spacing, "mm")}.`, false);
   });
   bAuto.onclick = () => autoArrange();
+  bSumAuto.onclick = () => autoArrange();
   async function autoArrange() {
     if (!S.stock) return;
     clearTimeout(S.saveTimer);
@@ -643,7 +703,7 @@ function cwLayoutEditor(opts) {
       renderMsgs();
     } catch (e) {
       setSave("✗ " + e.message, "err");
-    } finally { S.busy = false; renderTools(); notifyState(); }
+    } finally { S.busy = false; renderTools(); renderSum(); notifyState(); }
   }
   const onAdd = async (inp) => {
     const files = [...inp.files];
@@ -699,6 +759,8 @@ function cwLayoutEditor(opts) {
     update(job) { sync(job, false); },
     flush,
     isDirty() { return S.rev !== S.savedRev || !!S.inputError; },
+    // JA-08: layout errors in words (local placement) – step 3 summary / step 5 block in jobs-board.js
+    issues() { return issues().map((x) => x.text); },
     lastError() { return S.inputError || S.error; },
     // after a reconnect: repeat a save that did not go through (no-op when saved / still saving)
     retry() { if (S.rev !== S.savedRev && !S.saving && !S.inputError) { clearTimeout(S.saveTimer); S.saveTimer = setTimeout(save, 300); } },

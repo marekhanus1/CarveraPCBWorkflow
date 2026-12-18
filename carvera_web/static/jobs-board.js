@@ -818,7 +818,8 @@ function jbGenBlock(j, st, ctx) {
   if (ctx.layoutDirty) return { step: "layout", text: "Rozmístění není uložené – oprav ho v kroku 3." };
   if (j.double_sided && !ctx.stock) return { step: "layout", text: "Oboustranná deska: nejdřív v kroku 3 nastav rozměr cuprextitu – podle něj se umístí zarovnávací kolíky." };
   if (st.opts === "miss") return { step: "opts", text: "Nejdřív dokonči krok 4 (Možnosti) – oboustranná deska potřebuje zadní měď u každé desky." };
-  if (ctx.layoutErr) return { step: "layout", text: "Nejdřív oprav rozmístění v kroku 3 – desky se překrývají nebo leží mimo cuprextit." };
+  // JA-08: the concrete finding ("Deska blink přečnívá cuprextit vpravo o 8 mm.") + "Přejít na krok 3"
+  if (ctx.layoutErr) return { step: "layout", text: `Oprav rozmístění (krok 3): ${ctx.layoutIssue || "desky se překrývají nebo leží mimo cuprextit."}` };
   return null;
 }
 // steps where the findings of the last failed generation are fixed (app.js fixPlace / fixPlaceOfText): Set
@@ -855,7 +856,11 @@ function jbSteps(j) {
     : ["miss", "fix", "warn"].find((x) => bStates.includes(x)) || "ok";
   const gen = j.status === "generating";
   const stock = j.stock && j.stock.w > 0 && j.stock.h > 0;
-  const layoutErr = (j.layout_messages || []).some((m) => m && m.level === "error");
+  // JA-08: layout errors in words – the editor's live check (local placement), else the server's messages
+  const leIssues = JB.layout && typeof JB.layout.issues === "function" && JB.jobId === j.id ? JB.layout.issues() : [];
+  const srvErr = (j.layout_messages || []).filter((m) => m && m.level === "error");
+  const layoutErr = leIssues.length > 0 || srvErr.length > 0;
+  const layoutIssue = leIssues[0] || (srvErr[0] && String(srvErr[0].message || "")) || "";
   const sent = (j.uploads || []).some((u) => u.status === "done");
   // the G-code was generated with other tools / drills / options (or a change is being saved)
   const outdated = !!(j.ready && j.outdated);
@@ -895,13 +900,13 @@ function jbSteps(j) {
   const multi = all.length > 1;
   if (!unlocked || !boards.length) { st.layout = "lock"; sum.layout = "Nejdřív nahraj podklady (krok 1)."; }
   else if (multi || j.double_sided) {
-    st.layout = !stock || layoutErr ? "warn" : "ok";
-    sum.layout = stock ? `${jbCountText(j)} na cuprextitu ${jbStockText(j.stock)}` + (layoutErr ? " – desky se překrývají nebo jsou mimo" : "")
+    st.layout = layoutErr ? "fix" : !stock ? "warn" : "ok";
+    sum.layout = stock ? (layoutErr ? `${layoutIssue || "Desky se překrývají nebo leží mimo cuprextit."} · ` : "") + `${jbCountText(j)} na cuprextitu ${jbStockText(j.stock)}`
       : `Nastav rozměr cuprextitu a rozmísti ${multi ? "desky" : "desku"}.`;
   } else {
-    st.layout = stock && layoutErr ? "warn" : "ok";
+    st.layout = layoutErr ? "fix" : "ok";
     const sz = jbSizeText(boards[0]);
-    sum.layout = `1 deska${sz ? ", " + sz : ""}` + (stock ? ` · cuprextit ${jbStockText(j.stock)} · work origin v rohu cuprextitu` : " · work origin v levém dolním rohu desky");
+    sum.layout = (layoutErr && layoutIssue ? `${layoutIssue} · ` : "") + `1 deska${sz ? ", " + sz : ""}` + (stock ? ` · cuprextit ${jbStockText(j.stock)} · work origin v rohu cuprextitu` : " · work origin v levém dolním rohu desky");
   }
   if (layoutDirty && st.layout !== "lock") {
     const le = typeof JB.layout.lastError === "function" ? JB.layout.lastError() : "";
@@ -925,7 +930,7 @@ function jbSteps(j) {
     if (failAt.has("opts") && st.opts !== "miss") { st.opts = "fix"; sum.opts = FAIL_SUM.opts + " · " + sum.opts; }
   }
   // 5 generate: blocked while an earlier step is not finished (it would only fail after a while)
-  const block = unlocked && !gen ? jbGenBlock(j, st, { boards, stock, layoutErr, layoutDirty }) : null;
+  const block = unlocked && !gen ? jbGenBlock(j, st, { boards, stock, layoutErr, layoutIssue, layoutDirty }) : null;
   if (!unlocked) { st.gen = "lock"; sum.gen = "Nejdřív nahraj podklady (krok 1)."; }
   else if (gen) { st.gen = "run"; sum.gen = +j.generate_duration_s > 0 ? `Generuji G-code… (minule ${jbRunDur(j.generate_duration_s)})` : "Generuji G-code… (obvykle 10–30 s)"; }
   else if (j.ready && outdated) {

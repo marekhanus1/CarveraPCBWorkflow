@@ -60,6 +60,12 @@ vm.runInContext(`
              { id: "b2", name: "blink", copy_of: "b1", size: { w: 20, h: 15 }, files: {}, placement: { x: 30, y: 0, rot: 0 } }] };
   const ed = cwLayoutEditor({ jobId: job.id, previewUrl: () => "/x.svg", post: async () => ({ job }), onJob() {}, onState() {} });
   ed.update(job);
+  // JA-08: layout errors in words (b1 rotated 90° at x = -2,5 sticks out of the stock on the left)
+  const iss = ed.issues();
+  if (iss.length !== 1 || !/^Deska blink přečnívá cuprextit vlevo o 2,5/.test(iss[0])) throw new Error("issues: " + JSON.stringify(iss));
+  ed.update(Object.assign({}, job, { boards: job.boards.map((b) => Object.assign({}, b, { placement: { x: 5, y: 5, rot: 0 } })) }));
+  const ov = ed.issues();
+  if (ov.length !== 1 || !/^Desky blink a blink se překrývají o 20 × 15/.test(ov[0])) throw new Error("overlap: " + JSON.stringify(ov));
   ed.update(Object.assign({}, job, { stock: null }));
   if (!ed.el || ed.isDirty()) throw new Error("layout editor: no element / dirty after load");
   if (typeof cwPreview === "function") cwPreview({ url: () => "/p.svg", layers: [], toggles: [], size: "20 × 15 mm", alt: "x" });

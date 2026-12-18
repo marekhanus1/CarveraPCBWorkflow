@@ -1263,6 +1263,10 @@ class JobStore:
         m["stats"] = res.get("stats") if res and m["outputs"] else None
         if m["type"] == "gcode" and m.get("ready"):
             m["stats"] = m.get("gcode_stats")
+        # JA-08: the layout check with every job (not only with a layout change), so step 3 / step 5 say
+        # "oprav rozmístění" after a reload too (rectangles only – cheap)
+        if m["type"] == "pcb" and meta.get("boards"):
+            m["layout_messages"] = self._layout_messages(meta)
         return m
 
     def _public_outputs(self, m: dict) -> list[dict]:
