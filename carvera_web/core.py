@@ -546,6 +546,9 @@ class Hub:
     """Thread-safe store. publish()/publish_line()/publish_event() may be called from any
     thread (normally the Kivy main thread); SSE subscribers live on the web asyncio loop.
     Listeners (plain callables) are called synchronously in the producer thread for every event.
+    Delivery (listeners, SSE subscribers, state listeners) goes through one FIFO outbox filled under
+    the lock in id order: a publish from a listener (reentrant) or from another thread while a
+    delivery is running only enqueues, and the running drainer delivers it after the earlier items.
     """
 
     # Diagnostics history (for bug reports): ~15 min of state samples (<= 1/s, only when something
@@ -588,6 +591,9 @@ class Hub:
         self._prev_state: str | None = None
         self._last_upload: dict | None = None
         self._closed = False
+        self._outbox: collections.deque = collections.deque()  # ("state" | "event" | "state_fns", payload)
+        self._out_lock = threading.Lock()  # guards _outbox + _draining (taken inside _lock, never around it)
+        self._draining = False
 
     # --- producer side -------------------------------------------------
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -648,25 +654,19 @@ class Hub:
             self._last_upload = dict(rec) if rec else None
             snap = self._decorate(self._snap)
             self._snap = snap
-        self._broadcast({"kind": "state", "data": snap})
+            self._enqueue("state", snap)
+        self._drain()
 
     def publish(self, snap: dict) -> list[dict]:
         with self._lock:
             events = self.detector.feed(snap)
             snap = self._decorate(snap)
             self._snap = snap
+            self._enqueue("state", snap)
             stamped = self._stamp(events)
+            self._enqueue("state_fns", snap)
             self._sample_state(self._snap)
-        self._broadcast({"kind": "state", "data": snap})
-        for e in stamped:
-            self._emit(e)
-        with self._subs_lock:
-            state_listeners = list(self._state_listeners)
-        for fn in state_listeners:
-            try:
-                fn(snap)
-            except Exception:  # noqa: BLE001 - a listener must never break the producer
-                log.exception("state listener failed")
+        self._drain()
         return stamped
 
     def publish_line(self, line: str, kind: int | None = None) -> list[dict]:
@@ -676,8 +676,7 @@ class Hub:
                 text = text[: self.SERIAL_LINE_MAX] + "…"
             self._serial_hist.append((self._clock(), kind, text))
             stamped = self._stamp(self.detector.feed_line(line))
-        for e in stamped:
-            self._emit(e)
+        self._drain()
         return stamped
 
     def publish_event(self, type_: str, **kw) -> dict:
@@ -685,7 +684,7 @@ class Hub:
         ev.update(kw)
         with self._lock:
             (ev,) = self._stamp([ev])
-        self._emit(ev)
+        self._drain()
         return ev
 
     def _stamp(self, events: list[dict]) -> list[dict]:
@@ -695,6 +694,7 @@ class Hub:
             e["boot"] = self.boot
             self._events.append(e)
             self._event_hist.append(e)
+            self._enqueue("event", e)
         if events:
             self._prune(self._event_hist, lambda e: e.get("ts", 0))
         return events
@@ -746,6 +746,50 @@ class Hub:
         """[(ts, msg_kind | None, line)] – last SERIAL_HISTORY_MAX lines the adapter passed in."""
         with self._lock:
             return list(self._serial_hist)
+
+    # --- ordered delivery ----------------------------------------------------
+    def _enqueue(self, kind: str, payload: dict) -> None:
+        """Lock held (so the outbox order is the id order)."""
+        with self._out_lock:
+            self._outbox.append((kind, payload))
+
+    def _drain(self) -> None:
+        """Deliver the outbox in FIFO order. Only one drainer at a time: a reentrant call (listener
+        publishing) or a concurrent producer returns at once and the active drainer delivers its items.
+        Check-empty and clearing the flag are atomic under _out_lock (no lost wakeup)."""
+        with self._out_lock:
+            if self._draining:
+                return
+            self._draining = True
+        try:
+            while True:
+                with self._out_lock:
+                    if not self._outbox:
+                        self._draining = False
+                        return
+                    kind, payload = self._outbox.popleft()
+                try:
+                    if kind == "event":
+                        self._emit(payload)
+                    elif kind == "state":
+                        self._broadcast({"kind": "state", "data": payload})
+                    else:
+                        self._call_state_listeners(payload)
+                except Exception:  # noqa: BLE001 - one bad item must not stop the delivery
+                    log.exception("hub delivery failed")
+        except BaseException:
+            with self._out_lock:
+                self._draining = False
+            raise
+
+    def _call_state_listeners(self, snap: dict) -> None:
+        with self._subs_lock:
+            state_listeners = list(self._state_listeners)
+        for fn in state_listeners:
+            try:
+                fn(snap)
+            except Exception:  # noqa: BLE001 - a listener must never break the producer
+                log.exception("state listener failed")
 
     def _emit(self, ev: dict) -> None:
         with self._subs_lock:
