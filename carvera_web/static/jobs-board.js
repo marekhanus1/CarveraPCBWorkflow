@@ -421,7 +421,9 @@ function jbHeadTip(j) {
 // V5-08: a double-sided job sends two files – "Soubor na SD" (job header, set by app.js from sd_stem) and
 // the send hint show the real per-side names (<name>_A_top_… / <name>_B_bottom_…, `sd_pattern` of the outputs)
 function jbSdNames(j) {
-  const outs = jbOutputs(j) || [];
+  const plan = Array.isArray(j.sd_patterns) ? j.sd_patterns : [];
+  let outs = jbOutputs(j) || [];
+  if (plan.length && outs.length !== plan.length) outs = plan.map((p) => ({ sd_pattern: p })); // V8a-04
   // V7-06: a side already sent (current program) shows its real SD file, else the pattern
   const pats = outs.map((o) => String((o.sd_name ? String(o.sd_name).split("/").pop() : o.sd_pattern) || "")).filter(Boolean);
   if (pats.length < 2) return;
@@ -607,7 +609,11 @@ function jbRenderBoards(j) {
       c.prev.setUrlBuilder((layers, o) => jbPreviewUrl(j.id, b, layers, !!o.mirror_back));
       jbFillChecklist(c, j, b);
       const probs = (b.problems || []).map((p) => (typeof p === "string" ? { level: "warning", message: p } : p));
-      c.problems.replaceChildren(...noteItems(probs.concat(jbChecks(b))));
+      const allProbs = probs.concat(jbChecks(b));
+      c.problems.replaceChildren(...noteItems(allProbs));
+      // V8a-06: a validation error is fixed with a new KiCad export – offer it right at the error (JQ-06)
+      if (allProbs.some((p) => p && p.level === "error") && j.status !== "generating")
+        c.problems.append(el("li", { class: "jb-fixexport" }, el("button", { type: "button", class: "btn sm", onclick: () => jbReplaceExport(b.id) }, icon("upload"), "Nahrát opravený export")));
     }
     c.del.disabled = boards.length <= 1;
     c.repl.classList.toggle("hidden", j.status === "generating");
@@ -1481,12 +1487,18 @@ function jbOriginText(j) {
 function jbOriginLine(j) { return el("div", { class: "hint jb-origin", text: jbOriginText(j) }); }
 // V7-01: SD file of THIS program (sd_name = sent current revision, else the name pattern); a file of an
 // older program version (sd_name_old) only greyed "(starší verze)" – never as the name of the current side
+// V8a-07: on its own line (never glued to the sentence before it), the name in <code> that may break only
+// after "_" / "-" (<wbr>), not in the middle of a word
+function jbFileCode(name) {
+  const parts = String(name || "").replace(/([_-])/g, "$1\u0000").split("\u0000").filter(Boolean);
+  return el("code", { class: "jb-fname" }, ...parts.flatMap((p, i) => (i ? [document.createElement("wbr"), p] : [p])));
+}
 function jbSdLine(o, cls, fallback) {
   const t = String(o.sd_name || o.sd_pattern || fallback || "");
   if (!t) return "";
   const old = !o.sd_name && o.sd_name_old ? String(o.sd_name_old) : "";
-  return el("div", { class: "hint mono" + (cls ? " " + cls : ""), title: old ? `${t}\nNa SD je starší verze: ${old}` : t }, t,
-    ...(old ? [el("span", { class: "jb-sdold", text: ` · na SD starší verze: ${old}` })] : []));
+  return el("div", { class: "hint jb-sdline" + (cls ? " " + cls : ""), title: old ? `${t}\nNa SD je starší verze: ${old}` : t }, jbFileCode(t),
+    ...(old ? [el("span", { class: "jb-sdold" }, " · na SD starší verze: ", jbFileCode(old))] : []));
 }
 // "07:10" today, else "17. 12. 18:29"
 function jbWhen(ts) { return typeof fmtWhen === "function" ? fmtWhen(ts).replace(/^dnes /, "") : fmtDate(ts); }
@@ -1649,16 +1661,19 @@ function jbRenderOutputs(j) {
       el("li", {}, el("b", { text: "2. Strana B – spodní" }), ` – desku překlop ${jbFlipText(j.flip_axis)}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`, st(1), sdLine(1), sendB)));
     kids.push(el("div", { class: "btnrow" }, jbDownloadMenu(j, outs)));
   } else kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
-    // the primary "Odeslat" buttons (one per program) are in the summary under the job header / in step 5 –
-    // here only the file + download (size audit C2.2, JQ-04: never the same primary button twice)
+    // V8a-02: step 6 says "odešli (znovu)" – so its own "Odeslat" next to the file, like the sides of a
+    // double-sided job (plain, small: the primary one is in the summary under the job header, JQ-04)
     const side = jbSideLabel(o, i);
+    const sent = jbLastSend(j, i);
     return el("li", { class: "jb-out" },
       el("span", { class: "le-num-badge", text: String(i + 1) }),
       el("div", { class: "jb-out-body" },
-        el("div", {}, el("b", { text: jbOutputTitle(o, i) }), ...(side && side !== jbOutputTitle(o, i) ? [el("span", { class: "chip plain info jb-side", text: side })] : [])),
+        el("div", {}, el("b", { text: jbOutputTitle(o, i) }), ...(side && side !== jbOutputTitle(o, i) ? [el("span", { class: "chip plain info jb-side", text: side })] : []),
+          ...(sent ? [el("span", { class: "hint", text: ` · ${jbSentText(sent)}` })] : [])),
         jbSdLine(o, "", o.file)),
-      el("div", { class: "btnrow" },
-        el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout")));
+      el("div", { class: "btnrow jb-sidesend" },
+        jbSendBtn(i, "btn sm", icon("send"), sent ? "Odeslat znovu" : "Odeslat"),
+        el("a", { class: "btn ghost sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout")));
   })));
   box.replaceChildren(...kids);
   // toolpath preview with one tab per output
@@ -1699,17 +1714,36 @@ function jbUpdateSendButtons() {
   jbSyncResultLayout(j);
 }
 // VAL-07: the send confirmation (app.js #send-msg in step 6) is also shown right under the clicked
-// "Odeslat" of the summary under the job header and scrolled into view (nearest) – no jump to step 6
+// "Odeslat" of the summary under the job header and scrolled into view (nearest) – no jump to step 6.
+// V8a-01: an "Odeslat" clicked in step 6 gets the message right under itself (the copy at the end of step 6
+// is hidden then) and only that one is scrolled to – never a jump up to the summary under the header.
+const JB_SEND_BTNS = ".js-send-output, #btn-send";
+document.addEventListener("click", (e) => {
+  const b = e.target && e.target.closest ? e.target.closest(JB_SEND_BTNS) : null;
+  if (!b) return;
+  JB.sendAt = { job: selectedJobId, step6: !!b.closest("#send-box"), n: b.dataset.n || "" };
+}, true);
+function jbSendMsgAnchor() {
+  const at = JB.sendAt;
+  if (!at || at.job !== selectedJobId || !at.step6) return null;
+  const sb = $("send-box");
+  if (!sb || sb.classList.contains("hidden")) return null;
+  const b = at.n !== "" ? sb.querySelector(`.js-send-output[data-n="${at.n}"]`) : $("btn-send");
+  if (!b || !b.offsetParent) return null;
+  return b.closest(".jb-sidesend, .sendbox") || b;
+}
 function jbSendMsgMirror(scroll) {
   const src = $("send-msg"), box = $("gen-summary");
   if (!src || !box) return;
   let m = $("gen-send-msg");
   const t = (src.textContent || "").trim();
+  const anchor = t ? jbSendMsgAnchor() : null;
   const inSum = !box.classList.contains("hidden") && box.parentElement === $("gen-top");
-  if (!inSum || !t) { if (m) m.remove(); if (scroll && t && src.offsetParent) src.scrollIntoView({ block: "nearest" }); return; }
-  if (!m || m.parentElement !== box) {
-    if (m) m.remove();
-    m = el("div", { id: "gen-send-msg", class: "msg", role: "status" });
+  src.classList.toggle("jb-mirrored", !!anchor);
+  if (!anchor && (!inSum || !t)) { if (m) m.remove(); if (scroll && t && src.offsetParent) src.scrollIntoView({ block: "nearest" }); return; }
+  if (!m) m = el("div", { id: "gen-send-msg", class: "msg", role: "status" });
+  if (anchor) { if (m.previousElementSibling !== anchor || m.parentElement !== anchor.parentElement) anchor.after(m); }
+  else if (m.parentElement !== box) {
     const why = $("gen-send-why");
     if (why && why.parentElement === box) why.after(m); else box.append(m);
   }

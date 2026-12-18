@@ -1302,6 +1302,11 @@ class JobStore:
                            for u in m.get("unassigned") or []]
         m.pop("board_seq", None)
         m["outputs"] = self._public_outputs(m)
+        # V8a-04: the SD file name(s) the NEXT generation will send – from the double_sided option, not from
+        # the (possibly older / not yet generated) outputs: <name>_A_top_… / <name>_B_bottom_… or <name>_…
+        plan = [{"side": "top"}, {"side": "bottom"}] if m["type"] == "pcb" and m.get("double_sided") else [{}]
+        m["sd_patterns"] = [core.sd_stem(_sd_base(m, plan, i), fallback=m["id"]) + "_RRRRMMDD-HHMMSS.nc"
+                            for i in range(len(plan))]
         res = m.get("result") if isinstance(m.get("result"), dict) else None
         m["stats"] = res.get("stats") if res and m["outputs"] else None
         if m["type"] == "gcode" and m.get("ready"):

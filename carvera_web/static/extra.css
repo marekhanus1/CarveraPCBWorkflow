@@ -264,3 +264,11 @@
 .jb-gsum-why.up .chip { margin-right: 4px; }
 .sendbox .send-reason.up { color: var(--muted); font-weight: 500; }
 #gen-send-msg { margin-top: 2px; font-size: var(--fs-sm); }
+/* V8a-07: the SD file name on its own line, in <code>, broken only after "_" / "-" (<wbr>) */
+.jb-sdline, .jb-order .hint.jb-sdline { display: block; }
+code.jb-fname { font-family: var(--mono); font-size: inherit; word-break: normal; overflow-wrap: break-word; }
+/* V8a-01: the send confirmation is shown right under the clicked "Odeslat" of step 6 (the copy below hidden) */
+#send-msg.jb-mirrored { display: none; }
+.jb-out #gen-send-msg, .jb-order #gen-send-msg { flex-basis: 100%; }
+/* V8a-06: "Nahrát opravený export" under a validation error of a board (step 1) */
+.jb-fixexport { list-style: none; margin-top: 6px; }

@@ -203,6 +203,22 @@ def test_double_sided_sd_names_have_the_side(tmp_path):
         assert name.startswith(o["sd_pattern"].split("RRRR")[0]) and name.endswith(".nc")
 
 
+def test_planned_sd_patterns_follow_the_double_sided_option(tmp_path):
+    """V8a-04: before (and without) a generation the job says the SD names the next generation will send –
+    a double-sided job <name>_A_top_… / <name>_B_bottom_…, never the single-sided <name>_…"""
+    s = _store(tmp_path)
+    jid = _pcb_job(s)
+    s.rename(jid, "Blikač")
+    stem = s.get(jid)["sd_stem"]
+    assert stem == "Blikac"
+    assert s.get(jid)["sd_patterns"] == [stem + "_RRRRMMDD-HHMMSS.nc"]
+    s.set_options(jid, {"double_sided": True})
+    j = s.get(jid)
+    assert j["outputs"] == [] and j["sd_patterns"] == [stem + "_A_top_RRRRMMDD-HHMMSS.nc", stem + "_B_bottom_RRRRMMDD-HHMMSS.nc"]
+    s.set_options(jid, {"double_sided": False})
+    assert s.get(jid)["sd_patterns"] == [stem + "_RRRRMMDD-HHMMSS.nc"]
+
+
 def test_single_output_sd_pattern(tmp_path):
     from carvera_web.jobs import _sd_base
 

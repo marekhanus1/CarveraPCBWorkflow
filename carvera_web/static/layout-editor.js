@@ -559,6 +559,9 @@ function cwLayoutEditor(opts) {
   }
   function changed() {
     S.rev++;
+    // V8a-03: "Všechny desky se vejdou." was said of the arrangement before this change – drop it at once
+    // (an unsaved move must not show it next to the red overhang / overlap summary)
+    if (S.msgs.some((m) => m && m.code === "le_fits")) { S.msgs = S.msgs.filter((m) => !(m && m.code === "le_fits")); renderMsgs(); }
     renderStage();
     setSave("Neuloženo…");
     clearTimeout(S.saveTimer);
@@ -705,7 +708,7 @@ function cwLayoutEditor(opts) {
       const fits = r && (r.fits !== undefined ? r.fits : (job && job.fits));
       S.msgs = msgs.slice();
       if (fits === false) S.msgs.unshift({ level: "error", message: `Desky se na cuprextit ${fmt(S.stock.w)} × ${fmt(S.stock.h, "mm")} nevejdou – zvětši rozměr nebo uber kusy. Rozmístění zůstalo beze změny.` });
-      else if (fits === true && !msgs.length) S.msgs.unshift({ level: "info", message: "Všechny desky se vejdou." });
+      else if (fits === true && !msgs.length) S.msgs.unshift({ level: "info", code: "le_fits", message: "Všechny desky se vejdou." });
       S.rev++; S.savedRev = S.rev; S.error = "";
       if (job && job.id) { sync(job, true); opts.onJob && opts.onJob(job); }
       setSave("Uloženo ✓", "ok");

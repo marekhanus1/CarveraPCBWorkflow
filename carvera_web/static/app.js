@@ -2265,7 +2265,10 @@ function renderJob(resetForm = false) {
   // <name>_A_top_… / <name>_B_bottom_…) – header short, full names in the title and the send hint
   // V7-06: once sent, the header shows the real SD name of the current revision (outputs[i].sd_name);
   // the send hint keeps the pattern (the next send gets a new time stamp)
-  const outs = j.outputs || [];
+  // V8a-04: outputs of an older generation (other number of sides than the double_sided option now says)
+  // do not name the files – then the planned names of the next generation (sd_patterns, from the option)
+  const plan = Array.isArray(j.sd_patterns) ? j.sd_patterns.map(String).filter(Boolean) : [];
+  const outs = plan.length && (j.outputs || []).length !== plan.length ? plan.map((p) => ({ sd_pattern: p })) : (j.outputs || []);
   const sdPats = outs.map((o) => String((o && o.sd_pattern) || "")).filter(Boolean);
   const sdName = sdPats.length > 1 ? sdPats.join(" · ") : (sdPats[0] || (j.sd_stem ? `${j.sd_stem}_RRRRMMDD-HHMMSS.nc` : ""));
   const sdReal = outs.map((o) => String((o && (o.sd_name ? baseName(o.sd_name) : o.sd_pattern)) || "")).filter(Boolean);
@@ -2443,45 +2446,66 @@ function drillPlan(d, ctx) {
   return { kind: "drill", text: `vrták ${tnoText(t)}${mmText(best)}${t ? "" : " – není v knihovně"}${snap}`, title: t ? t.name : "" };
 }
 // holes of one size on all boards of the job incl. copies (j.drill_sizes counts each design once)
-function drillTotal(j, d) {
+// what: "count" (all), "slots" (only the slots), "holes" (round holes only)
+function drillTotal(j, d, what = "count") {
   const boards = Array.isArray(j.boards) ? j.boards : [];
   let n = 0, any = false;
   for (const b of boards) for (const x of b.drill_sizes || []) {
-    if (x && typeof x.diameter === "number" && sameDiameter(x.diameter, d)) { n += Number(x.count) || 0; any = true; }
+    if (x && typeof x.diameter === "number" && sameDiameter(x.diameter, d)) {
+      const c = Number(x.count) || 0, sl = Math.min(c, Number(x.slots) || 0);
+      n += what === "slots" ? sl : what === "holes" ? c - sl : c;
+      any = true;
+    }
   }
   return any ? n : null;
 }
-function drillSizeCell(s) {
+// V8a-05: a slot is never "(z toho 1 drážka)" in a hole row – slots of a size get their own row
+// "drážka 1 × 2,5 mm → frézuje vrták T4 1 mm" (pcbcam/pcb2gcode handle them with the tool of their width:
+// the drill below the milling threshold – it moves along the slot –, else the end mill for milled holes)
+function drillSizeCell(s, slotRow) {
   const d = Number(s.diameter);
-  const slots = Number(s.slots) || 0; // VAL-05: G85 slots (backend field, optional)
   const len = Number(s.slot_len_mm || s.slot_length) || 0;
   const measured = (Array.isArray(s.measured) ? s.measured : []).filter((m) => !sameDiameter(m, d) || Math.abs(m - d) > 1e-6);
   const kids = [];
-  if (slots && slots >= (Number(s.count) || 0)) kids.push(`drážka ${cwNum.format(d)} × ${len ? mmText(len) : "…"}`.replace(" × …", " mm"));
+  if (slotRow) kids.push(`drážka ${cwNum.format(d)} × ${len ? mmText(len) : "…"}`.replace(" × …", " mm"));
   else kids.push(typeof s.diameter === "number" ? mmText(d) : `${s.label} mm`);
-  if (slots && slots < (Number(s.count) || 0)) kids.push(el("small", { class: "muted", text: ` (z toho ${czCount(slots, "drážka", "drážky", "drážek")})` }));
+  if (slotRow && len) kids.push(el("small", { class: "muted", text: Number(s.slots) > 1 ? " (nejdelší)" : "" }));
   if (measured.length) kids.push(el("small", { class: "muted", text: ` (v souboru ${measured.map((m) => cwNum.format(m, { max: 3 })).join(", ")})` }));
   return el("td", {}, ...kids);
+}
+function drillSlotPlanText(plan) {
+  if (plan.kind === "drill") return "frézuje " + plan.text.replace(/ \(přichytí se z [^)]*\)$/, ""); // "frézuje vrták T4 1 mm"
+  return plan.text;
 }
 function renderDrillPlan(j) {
   const sizes = (j && j.drill_sizes) || [];
   const ctx = drillPlanCtx();
-  $("drill-sizes").replaceChildren(...sizes.map((s) => {
+  const cntCell = (count, total) => (total !== null && total !== count
+    ? el("td", { class: "num", title: `${count} na jedné desce, ${total} na všech deskách včetně kopií` }, `${count} `, el("small", { class: "muted", text: `(celkem ${total} vč. kopií)` }))
+    : el("td", { class: "num", text: String(count) }));
+  $("drill-sizes").replaceChildren(...sizes.flatMap((s) => {
     const d = Number(s.diameter);
     const plan = drillPlan(d, ctx);
-    const count = Number(s.count) || 0, total = drillTotal(j, d);
-    const cnt = total !== null && total !== count
-      ? el("td", { class: "num", title: `${count} na jedné desce, ${total} na všech deskách včetně kopií` }, `${count} `, el("small", { class: "muted", text: `(celkem ${total} vč. kopií)` }))
-      : el("td", { class: "num", text: String(count) });
-    const how = el("td", { class: "dp-" + plan.kind }, el("span", plan.title ? { title: plan.title, text: plan.text } : { text: plan.text }));
-    if (plan.off) {
-      how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Upravit vrtáky",
-        onclick: () => { $("drill-adv").open = true; $("drill-adv").querySelector("summary").focus(); } }));
-    } else if (plan.kind === "none" && d < ctx.threshold) {
-      how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Přidat vrták do knihovny",
-        onclick: () => openToolEditor(null, { type: "drill", diameter_mm: +d.toFixed(3) }, "jobu") }));
+    const count = Number(s.count) || 0;
+    const slots = Math.min(count, Number(s.slots) || 0); // VAL-05: G85 / routed slots (backend field, optional)
+    const rows = [];
+    if (count > slots) {
+      const how = el("td", { class: "dp-" + plan.kind }, el("span", plan.title ? { title: plan.title, text: plan.text } : { text: plan.text }));
+      if (plan.off) {
+        how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Upravit vrtáky",
+          onclick: () => { $("drill-adv").open = true; $("drill-adv").querySelector("summary").focus(); } }));
+      } else if (plan.kind === "none" && d < ctx.threshold) {
+        how.append(" ", el("button", { type: "button", class: "linkbtn", text: "Přidat vrták do knihovny",
+          onclick: () => openToolEditor(null, { type: "drill", diameter_mm: +d.toFixed(3) }, "jobu") }));
+      }
+      rows.push(el("tr", {}, drillSizeCell(s, false), cntCell(count - slots, drillTotal(j, d, slots ? "holes" : "count")), how));
     }
-    return el("tr", {}, drillSizeCell(s), cnt, how);
+    if (slots) {
+      const txt = drillSlotPlanText(plan);
+      rows.push(el("tr", { class: "dp-slot" }, drillSizeCell(s, true), cntCell(slots, drillTotal(j, d, "slots")),
+        el("td", { class: "dp-" + plan.kind }, el("span", { text: txt, title: plan.kind === "drill" ? "Drážku projede nástroj její šířky." : (plan.title || "") }))));
+    }
+    return rows;
   }));
   const hint = $("drill-rule");
   if (hint) {
