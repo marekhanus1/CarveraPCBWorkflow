@@ -1,4 +1,5 @@
-"""„Chyby a nápady“ board, user identification (X-CW-User), job created_by/uploaded_by, operator."""
+"""„Chyby a nápady“ board, user identification (X-CW-User / relay), job created_by/uploaded_by, operator.
+No teams any more: users are {"name", "email"} (email None on the local web); older data with a team loads."""
 
 import json
 import os
@@ -13,9 +14,9 @@ from carvera_web.feedback import FeedbackError, FeedbackStore, parse_user
 
 from .helpers import Env, run
 
-SARKA = {"name": "Šárka Nováková", "team": "Elektro"}
-PETR = {"name": "Petr", "team": "Mechanika"}
-JANA = {"name": "Jana", "team": ""}  # no team (optional)
+SARKA = {"name": "Šárka Nováková", "email": None}
+PETR = {"name": "Petr", "email": None}
+JANA = {"name": "Jana", "email": None}
 
 
 def hdr(user) -> str:
@@ -32,16 +33,16 @@ def uh(env, user=SARKA, **extra):
 
 # ------------------------------------------------------------------ parse_user
 @pytest.mark.parametrize("raw,expected", [
-    ({"name": "Šárka", "team": "Elektro"}, {"name": "Šárka", "team": "Elektro"}),
-    ({"name": "  Jan   Novák ", "team": " Tým\tA "}, {"name": "Jan Novák", "team": "Tým A"}),
-    ({"name": "Ja\x00n\x1b", "team": "B\x7f"}, {"name": "Jan", "team": "B"}),
-    ({"name": "x" * 40, "team": "y" * 40}, {"name": "x" * 40, "team": "y" * 40}),
-    # team is optional: missing / null / empty / whitespace -> "" (key kept, always a string)
-    ({"name": "Jana"}, {"name": "Jana", "team": ""}),
-    ({"name": "Jana", "team": None}, {"name": "Jana", "team": ""}),
-    ({"name": "Jana", "team": ""}, {"name": "Jana", "team": ""}),
-    ({"name": " Jana ", "team": "  \t "}, {"name": "Jana", "team": ""}),
-    ({"name": "Jana", "team": "\x00\x01"}, {"name": "Jana", "team": ""}),
+    ({"name": "Šárka"}, {"name": "Šárka", "email": None}),
+    ({"name": "  Jan   Novák "}, {"name": "Jan Novák", "email": None}),
+    ({"name": "Ja\x00n\x1b"}, {"name": "Jan", "email": None}),
+    ({"name": "x" * 40}, {"name": "x" * 40, "email": None}),
+    # an old page still sends a team: ignored, whatever it is
+    ({"name": "Jana", "team": "Elektro"}, {"name": "Jana", "email": None}),
+    ({"name": "Jana", "team": 5}, {"name": "Jana", "email": None}),
+    ({"name": "Jana", "team": "y" * 99}, {"name": "Jana", "email": None}),
+    # the browser's header never sets an e-mail (only the relay is trusted for it)
+    ({"name": "Jana", "email": "boss@example.com"}, {"name": "Jana", "email": None}),
 ])
 def test_parse_user_valid(raw, expected):
     assert parse_user(hdr(raw)) == expected
@@ -49,11 +50,56 @@ def test_parse_user_valid(raw, expected):
 
 @pytest.mark.parametrize("header", [
     None, "", "not json", quote("{bad"), hdr(["a", "b"]), hdr({"team": "b"}), hdr({"name": "", "team": "b"}),
-    hdr({"name": "   "}), hdr({"name": 1, "team": "b"}), hdr({"name": "a", "team": 5}), hdr({"name": "a", "team": ["x"]}), hdr({"name": "x" * 41, "team": "b"}),
-    hdr({"name": "a", "team": "y" * 41}), hdr({"name": "\x00\x01", "team": "b"}), "%FF%FE", "x" * 2000,
+    hdr({"name": "   "}), hdr({"name": 1, "team": "b"}), hdr({"name": "x" * 41}), hdr({"email": "a@b.c"}),
+    hdr({"name": "\x00\x01", "team": "b"}), "%FF%FE", "x" * 2000,
 ])
 def test_parse_user_invalid(header):
     assert parse_user(header) is None
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ({"email": "jan.novak@example.com", "name": "Jan Novák"}, {"name": "Jan Novák", "email": "jan.novak@example.com"}),
+    ({"email": "jan.novak@example.com"}, {"name": "Jan Novak", "email": "jan.novak@example.com"}),
+    ({"email": "jan.novak@example.com", "name": ""}, {"name": "Jan Novak", "email": "jan.novak@example.com"}),
+    ({"email": "eva_marie-svobodova@example.com", "name": None},
+     {"name": "Eva Marie Svobodova", "email": "eva_marie-svobodova@example.com"}),
+    ({"email": "petr@example.com", "team": "x"}, {"name": "Petr", "email": "petr@example.com"}),
+])
+def test_parse_relay_user(raw, expected):
+    assert feedback.parse_relay_user(hdr(raw)) == expected
+
+
+@pytest.mark.parametrize("raw", [{"name": "Jan"}, {"email": "no-at-sign"}, {"email": "a b@c.d"}, {"email": 5},
+                                 {"email": "x@" + "y" * 300}, ["a"]])
+def test_parse_relay_user_needs_email(raw):
+    assert feedback.parse_relay_user(hdr(raw)) is None
+
+
+def test_name_from_email():
+    assert feedback.name_from_email("jan.novak@x") == "Jan Novak"
+    assert feedback.name_from_email("JAN_NOVAK@x") == "Jan Novak"
+    assert feedback.name_from_email("x--y..z@x") == "X Y Z"
+    assert feedback.name_from_email("...@x") == "..."
+
+
+def test_old_items_with_team_load_without_team(tmp_path):
+    fb = FeedbackStore(str(tmp_path))
+    it = fb.create("idea", "a", "", SARKA)
+    path = tmp_path / (it["id"] + ".json")
+    data = json.loads(path.read_text())
+    old = {"name": "Petr", "team": "Mechanika"}
+    data.update(author={"name": "Šárka", "team": "Elektro"}, votes=[old, {"name": "", "team": "x"}],
+                comments=[{"id": "c1", "author": old, "text": "t", "at": "x"}],
+                status_history=[{"status": "new", "by": {"name": "Šárka", "team": "Elektro"}, "at": "x", "note": ""}])
+    path.write_text(json.dumps(data))
+    os.utime(path, ns=(1, 10**18))
+    got = fb.get(it["id"])
+    assert got["author"] == {"name": "Šárka", "email": None}
+    assert got["votes"] == [PETR] and got["comments"][0]["author"] == PETR
+    assert got["status_history"][0]["by"] == {"name": "Šárka", "email": None}
+    assert "team" not in json.dumps(got) and "team" not in json.dumps(fb.list())
+    it = fb.toggle_vote(it["id"], PETR)  # the old vote (name only) is the same person -> removed
+    assert it["votes"] == []
 
 
 # ------------------------------------------------------------------ store
@@ -96,9 +142,9 @@ def test_store_vote_toggle_comment_status(tmp_path):
     it = fb.create("idea", "Nápad", "", SARKA)
     it = fb.toggle_vote(it["id"], PETR)
     assert it["votes"] == [PETR]
-    it = fb.toggle_vote(it["id"], {"name": "šárka nováková", "team": "ELEKTRO"})  # casefolded identity
+    it = fb.toggle_vote(it["id"], {"name": "Šárka Nováková", "email": "sarka@example.com"})  # e-mail identity
     assert len(it["votes"]) == 2
-    it = fb.toggle_vote(it["id"], SARKA)  # same person (case-insensitive) -> removed
+    it = fb.toggle_vote(it["id"], {"name": "jiné jméno", "email": "SARKA@example.com"})  # same e-mail -> removed
     assert it["votes"] == [PETR]
     assert fb.list(user=PETR)["items"][0]["voted"] is True
     assert fb.list(user=SARKA)["items"][0]["voted"] is False
@@ -106,15 +152,12 @@ def test_store_vote_toggle_comment_status(tmp_path):
     it = fb.add_comment(it["id"], PETR, "  Souhlas\r\n druhý řádek \x00 ")
     assert it["comments"][0]["text"] == "Souhlas\n druhý řádek" and it["comments"][0]["author"] == PETR
     assert it["comments"][0]["id"] and it["comments"][0]["at"].endswith("Z")
-    # identity without a team: casefolded name + "" team; differs from the same name with a team
+    # identity without an e-mail: the casefolded name; a team (old page) changes nothing
     it = fb.toggle_vote(it["id"], JANA)
     assert it["votes"][-1] == JANA and len(it["votes"]) == 2
-    it = fb.toggle_vote(it["id"], {"name": "Jana", "team": "Elektro"})
-    assert len(it["votes"]) == 3
     assert fb.list(user={"name": "JANA"})["items"][0]["voted"] is True
-    it = fb.toggle_vote(it["id"], {"name": "jana"})  # missing team == empty team -> removed
-    assert it["votes"] == [PETR, {"name": "Jana", "team": "Elektro"}]
-    it = fb.toggle_vote(it["id"], {"name": "Jana", "team": "Elektro"})
+    it = fb.toggle_vote(it["id"], {"name": "jana", "team": "Elektro"})  # same name -> removed
+    assert it["votes"] == [PETR]
     it = fb.set_status(it["id"], SARKA, "in_progress", "beru si to")
     assert it["status"] == "in_progress"
     assert it["status_history"][-1]["by"] == SARKA and it["status_history"][-1]["note"] == "beru si to"
@@ -129,6 +172,7 @@ def test_store_vote_toggle_comment_status(tmp_path):
     lambda fb, i: fb.set_status(i, PETR, "done", "x" * 501),
     lambda fb, i: fb.set_status(i, PETR, "done", 5),
     lambda fb, i: fb.toggle_vote(i, {"name": "", "team": "x"}),
+    lambda fb, i: fb.toggle_vote(i, {"name": "", "email": "bad"}),
 ])
 def test_store_validation_errors(tmp_path, call):
     fb = FeedbackStore(str(tmp_path))
@@ -203,7 +247,7 @@ def test_store_atomic_write_and_corrupt_files(tmp_path, monkeypatch):
 def test_store_reads_external_change_and_concurrent_votes(tmp_path):
     fb = FeedbackStore(str(tmp_path))
     it = fb.create("idea", "a", "", SARKA)
-    users = [{"name": "U%d" % i, "team": "T"} for i in range(20)]
+    users = [{"name": "U%d" % i} for i in range(20)]
     ts = [threading.Thread(target=fb.toggle_vote, args=(it["id"], u)) for u in users]
     for t in ts:
         t.start()
@@ -219,22 +263,18 @@ def test_store_reads_external_change_and_concurrent_votes(tmp_path):
     assert fb.get(it["id"])["title"] == "ručně"
 
 
-def test_teams_dedupe():
-    assert feedback.dedupe_teams(["elektro", "Elektro", " Mechanika ", "", "ab", "AB"]) == ["ab", "elektro", "Mechanika"]
-    assert len(feedback.dedupe_teams(["T%03d" % i for i in range(80)])) == 50
-
-
 # ------------------------------------------------------------------ operator (core)
 def test_operator_of():
-    lu = {"name": "Šárka", "team": "E", "job_id": "j", "job_name": "Deska", "file": "deska_1.nc", "at": "x"}
-    assert core.operator_of("/sd/gcodes/deska_1.nc", lu, True) == {k: lu[k] for k in ("name", "team", "job_id",
+    lu = {"name": "Šárka", "email": "s@x.cz", "job_id": "j", "job_name": "Deska", "file": "deska_1.nc", "at": "x"}
+    assert core.operator_of("/sd/gcodes/deska_1.nc", lu, True) == {k: lu[k] for k in ("name", "email", "job_id",
                                                                                          "job_name", "file")}
     assert core.operator_of("/sd/gcodes/deska_1.nc", lu, False) is None  # selected, but no job running
     assert core.operator_of("/sd/gcodes/jiny.nc", lu, True) is None
     assert core.operator_of("", lu, True) is None
     assert core.operator_of("/sd/gcodes/deska_1.nc", None, True) is None
     assert core.operator_of("/sd/gcodes/deska_1.nc", dict(lu, name=None), True) is None
-    assert core.operator_of("/sd/gcodes/deska_1.nc", dict(lu, team=""), True)["team"] == ""  # no team
+    assert core.operator_of("/sd/gcodes/deska_1.nc", dict(lu, email=None), True)["email"] is None
+    assert "team" not in core.operator_of("/sd/gcodes/deska_1.nc", dict(lu, team="E"), True)
 
 
 def _snap(state, playing, file="/sd/gcodes/a.nc", **kw):
@@ -249,7 +289,7 @@ def test_hub_snapshot_has_operator_and_last_upload():
     hub.publish(_snap("Idle", False))
     s = hub.snapshot()
     assert s["operator"] is None and s["last_upload"] is None
-    lu = {"name": "Petr", "team": "M", "job_id": "j", "job_name": "A", "file": "a.nc", "at": "2026-01-01T00:00:00Z"}
+    lu = {"name": "Petr", "email": None, "job_id": "j", "job_name": "A", "file": "a.nc", "at": "2026-01-01T00:00:00Z"}
     hub.set_last_upload(lu)
     s = hub.snapshot()
     # file uploaded and selected, but nothing runs yet -> only "last upload"
@@ -357,7 +397,8 @@ def test_api_bug_creates_bugreport_with_author(tmp_path):
             folder = env.bugreports.root / j["bugreport"]
             assert folder.is_dir() and "vymena-nastroje-chybi" in j["bugreport"]
             md = (folder / "report.md").read_text(encoding="utf-8")
-            assert "Šárka Nováková" in md and "Elektro" in md and j["id"] in md
+            assert "Šárka Nováková" in md and "tým" not in md and j["id"] in md
+            assert "- **Přes relay:** ne" in md
             assert "Karta se neukázala." in md and "boom" in (folder / "client.json").read_text(encoding="utf-8")
             meta = json.loads((folder / "bugreport.json").read_text(encoding="utf-8"))
             assert meta["author"] == SARKA and meta["feedback_id"] == j["id"]
@@ -438,10 +479,9 @@ def test_job_created_by_uploaded_by_operator_and_restart(tmp_path):
             env.adapter.set_scenario("start")  # the user starts the job in the Controller
             env.adapter.step(0)
             st = await env.call("GET", "/api/state")
-            assert st["operator"] == {"name": "Petr", "team": "Mechanika", "job_id": job["id"], "job_name": "Deska",
+            assert st["operator"] == {"name": "Petr", "email": None, "job_id": job["id"], "job_name": "Deska",
                                       "file": res["file"]}
-            teams = await env.call("GET", "/api/teams")
-            assert teams == {"teams": ["Elektro", "Mechanika"]}
+            assert (await env.client.get("/api/teams")).status == 404  # teams are gone
         # restart: last upload is read back from the jobs dir
         env2 = Env(tmp_path, True)
         assert env2.hub.snapshot()["last_upload"]["name"] == "Petr"
@@ -468,54 +508,66 @@ def test_send_without_user_records_null(tmp_path):
     run(main())
 
 
-def test_teams_from_feedback(tmp_path):
-    async def main():
-        async with Env(tmp_path, True) as env:
-            await env.call("POST", "/api/feedback", {"kind": "idea", "title": "a"}, expect=201,
-                           headers=uh(env, {"name": "A", "team": "zeta"}))
-            await env.call("POST", "/api/feedback", {"kind": "idea", "title": "b"}, expect=201,
-                           headers=uh(env, {"name": "B", "team": "Zeta"}))
-            await env.call("POST", "/api/feedback", {"kind": "idea", "title": "c"}, expect=201,
-                           headers=uh(env, {"name": "C", "team": "Alfa"}))
-            teams = (await env.call("GET", "/api/teams"))["teams"]
-            assert [t.casefold() for t in teams] == ["alfa", "zeta"]  # one spelling per team
-
-    run(main())
-
-
-def test_api_without_team(tmp_path):
-    """Team is optional: feedback, votes, bug reports, jobs and the operator work with just a name."""
+def test_api_old_page_sending_team(tmp_path):
+    """An old page still sends {"name", "team"}: everything works with the name, the team is dropped."""
     async def main():
         env = Env(tmp_path, True)
         env.tmp = tmp_path
+        old = {"name": "Jana", "team": "Elektro"}
         async with env:
             env.set_idle_connected()
             j = await env.call("POST", "/api/feedback", {"kind": "idea", "title": "Bez týmu"}, expect=201,
-                               headers=uh(env, {"name": "Jana"}))
+                               headers=uh(env, old))
             assert j["author"] == JANA
-            j = await env.call("POST", "/api/feedback/%s/vote" % j["id"], {}, headers=uh(env, JANA))
+            j = await env.call("POST", "/api/feedback/%s/vote" % j["id"], {}, headers=uh(env, old))
             assert j["votes"] == [JANA] and j["voted"] is True
-            j = await env.call("POST", "/api/feedback", {"kind": "bug", "title": "Chyba bez týmu"}, expect=201,
-                               headers=uh(env, JANA))
+            j = await env.call("POST", "/api/feedback", {"kind": "bug", "title": "Chyba"}, expect=201,
+                               headers=uh(env, old))
             md = (env.bugreports.root / j["bugreport"] / "report.md").read_text(encoding="utf-8")
-            assert "- **Nahlásil:** Jana\n" in md and "(tým" not in md
-            await env.call("POST", "/api/feedback", {"kind": "idea", "title": "S týmem"}, expect=201,
-                           headers=uh(env, PETR))
-            job = await _gcode_job(env, user=JANA)
+            assert "- **Nahlásil:** Jana\n" in md and "tým" not in md
+            job = await _gcode_job(env, user=old)
             assert job["created_by"] == JANA
-            res = await env.call("POST", "/api/jobs/%s/send" % job["id"], {}, headers=uh(env, {"name": "Jana"}))
+            res = await env.call("POST", "/api/jobs/%s/send" % job["id"], {}, headers=uh(env, old))
             j = await env.call("GET", "/api/jobs/" + job["id"])
             assert j["uploaded_by"] == JANA
             env.adapter.step(0)
             env.adapter.set_scenario("start")
             env.adapter.step(0)
             st = await env.call("GET", "/api/state")
-            assert st["last_upload"]["name"] == "Jana" and st["last_upload"]["team"] == ""
-            assert st["operator"] == {"name": "Jana", "team": "", "job_id": job["id"], "job_name": "Deska",
+            assert st["last_upload"]["name"] == "Jana" and "team" not in st["last_upload"]
+            assert st["operator"] == {"name": "Jana", "email": None, "job_id": job["id"], "job_name": "Deska",
                                       "file": res["file"]}
-            assert await env.call("GET", "/api/teams") == {"teams": ["Mechanika"]}  # empty teams skipped
-        env2 = Env(tmp_path, True)  # restart: persisted last upload keeps team ""
-        assert env2.hub.snapshot()["last_upload"]["team"] == ""
+        env2 = Env(tmp_path, True)
+        assert env2.hub.snapshot()["last_upload"]["email"] is None
+
+    run(main())
+
+
+def test_old_job_meta_and_last_upload_with_team_load(tmp_path):
+    """meta.json / last_upload.json written by an older version (with team) still load, without team."""
+    async def main():
+        env = Env(tmp_path, True)
+        env.tmp = tmp_path
+        async with env:
+            job = await _gcode_job(env)
+        meta_p = env.store.root / job["id"] / "meta.json"
+        meta = json.loads(meta_p.read_text())
+        meta["created_by"] = {"name": "Šárka", "team": "Elektro"}
+        meta["uploaded_by"] = {"name": "Petr", "team": ""}
+        meta["uploads"] = [{"ts": 1, "file": "deska_1.nc", "remote": "/sd/gcodes/deska_1.nc", "status": "done",
+                            "by": {"name": "Petr", "team": "M"}}]
+        meta_p.write_text(json.dumps(meta))
+        (env.store.root / "last_upload.json").write_text(json.dumps(
+            {"name": "Petr", "team": "M", "job_id": job["id"], "job_name": "Deska", "file": "deska_1.nc", "at": "x"}))
+        env2 = Env(tmp_path, True)
+        lu = env2.hub.snapshot()["last_upload"]
+        assert lu == {"name": "Petr", "email": None, "job_id": job["id"], "job_name": "Deska", "file": "deska_1.nc",
+                      "at": "x"}
+        j = env2.store.get(job["id"])
+        assert j["created_by"] == {"name": "Šárka", "email": None} and j["uploaded_by"] == PETR
+        assert j["uploads"][0]["by"] == PETR
+        lst = env2.store.list()
+        assert "team" not in json.dumps(lst) and "team" not in json.dumps(j)
 
     run(main())
 
@@ -523,7 +575,8 @@ def test_api_without_team(tmp_path):
 def test_bugreport_md_author_wording(tmp_path):
     async def main():
         async with Env(tmp_path, True) as env:
-            for user, line in ((PETR, "- **Nahlásil:** Petr (tým Mechanika)\n"), (JANA, "- **Nahlásil:** Jana\n")):
+            for user, line in (({"name": "Petr", "team": "Mechanika"}, "- **Nahlásil:** Petr\n"),
+                               (JANA, "- **Nahlásil:** Jana\n")):
                 r = await env.client.post("/api/bugreport", data=json.dumps({"description": "x"}),
                                           headers=uh(env, user))
                 j = await r.json()

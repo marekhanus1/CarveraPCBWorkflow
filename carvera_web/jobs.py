@@ -490,8 +490,11 @@ def _validate_meta(meta, job_id: str) -> dict:
     meta.setdefault("drill_sizes", None)
     meta["name_auto"] = meta.get("name_auto") is True
     meta.setdefault("gcode_tools", None)
-    for k in ("created_by", "uploaded_by"):  # {"name", "team"} of the hub user (X-CW-User) or None
+    for k in ("created_by", "uploaded_by"):  # {"name", "email"} of the hub user or None (older: + "team", dropped)
         meta[k] = _user_or_none(meta.get(k))
+    for u in uploads:
+        if "by" in u:
+            u["by"] = _user_or_none(u["by"])
     if not isinstance(meta.get("uploaded_at"), str):
         meta["uploaded_at"] = None
     if isinstance(meta.get("created"), bool) or not isinstance(meta.get("created"), (int, float)):
@@ -592,10 +595,11 @@ def _validate_boards(meta: dict) -> None:
 
 
 def _user_or_none(user) -> dict | None:
-    """{"name", "team"} (team "" when not given) or None; the name is required."""
-    if isinstance(user, dict) and isinstance(user.get("name"), str) and user["name"] \
-            and isinstance(user.get("team") or "", str):
-        return {"name": user["name"], "team": user.get("team") or ""}
+    """{"name", "email"} (email None when unknown) or None; the name is required. A `team` key of
+    older records is dropped."""
+    if isinstance(user, dict) and isinstance(user.get("name"), str) and user["name"]:
+        email = user.get("email")
+        return {"name": user["name"], "email": email if isinstance(email, str) and email else None}
     return None
 
 
@@ -1430,7 +1434,7 @@ class JobStore:
     def create(self, name, job_type: str, auto_name: bool = False, created_by: dict | None = None) -> dict:
         """`auto_name`: the name is only a placeholder (the user typed none) – the first uploaded
         input renames the job to the project name derived from its file name (suggest_job_name)
-        until the user confirms / renames it. `created_by`: {"name", "team"} of the hub user or None."""
+        until the user confirms / renames it. `created_by`: {"name", "email"} of the hub user or None."""
         name = core.sanitize_job_name(name)
         if job_type not in JOB_TYPES:
             raise core.ActionError("invalid_type", "Typ jobu: pcb | gcode", 400)
@@ -3034,7 +3038,7 @@ class JobStore:
     def mark_uploaded(self, job_id: str, file: str, user: dict | None, at: str) -> dict:
         """The Controller accepted the SD upload of `file`: remember who sent it (job meta
         `uploaded_by` / `uploaded_at` + <jobs_root>/last_upload.json, survives a restart).
-        Returns the last-upload record {"name", "team", "job_id", "job_name", "file", "at"}."""
+        Returns the last-upload record {"name", "email", "job_id", "job_name", "file", "at"}."""
         user = _user_or_none(user)
         with self._lock:
             meta = self._read(job_id)
@@ -3045,7 +3049,7 @@ class JobStore:
                     u["by"] = user
                     break
             self._write(meta)
-            rec = {"name": user["name"] if user else None, "team": user["team"] if user else None,
+            rec = {"name": user["name"] if user else None, "email": user["email"] if user else None,
                    "job_id": job_id, "job_name": meta.get("name"), "file": file, "at": at}
             _atomic_write_json(self.root / LAST_UPLOAD_FILE, rec)
             return rec
@@ -3058,28 +3062,10 @@ class JobStore:
             return None
         if not isinstance(rec, dict) or not isinstance(rec.get("file"), str) or not rec["file"]:
             return None
-        out = {k: rec.get(k) if isinstance(rec.get(k), str) else None
-               for k in ("name", "team", "job_id", "job_name", "file", "at")}
+        out = {k: rec.get(k) if isinstance(rec.get(k), str) and rec.get(k) else None
+               for k in ("name", "email", "job_id", "job_name", "file", "at")}
         if not out["name"]:
-            out["name"] = out["team"] = None
-        elif out["team"] is None:
-            out["team"] = ""
-        return out
-
-    def teams(self) -> list[str]:
-        """Teams of everyone who created or sent a job (for the team suggestions)."""
-        out = []
-        for d in self._job_dirs():
-            try:
-                meta = self._read(d.name)
-            except core.ActionError:
-                continue
-            for k in ("created_by", "uploaded_by"):
-                if meta.get(k) and meta[k].get("team"):
-                    out.append(meta[k]["team"])
-        lu = self.last_upload()
-        if lu and lu.get("team"):
-            out.append(lu["team"])
+            out["email"] = None
         return out
 
     def drop_upload(self, job_id: str, file: str) -> None:

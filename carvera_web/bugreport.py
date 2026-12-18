@@ -68,6 +68,14 @@ def slugify(text: str, max_len: int = 40) -> str:
     return slug or "report"
 
 
+def _author(user) -> dict | None:
+    """{"name", "email"} of the reporting user or None (a `team` of older callers is dropped)."""
+    if not isinstance(user, dict) or not user.get("name"):
+        return None
+    email = user.get("email")
+    return {"name": str(user["name"]), "email": email if isinstance(email, str) and email else None}
+
+
 def _run(cmd, cwd=None, timeout=5.0) -> str | None:
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
@@ -168,7 +176,8 @@ class BugReportStore:
     # ---------------------------------------------------------------- create
     @staticmethod
     def validate(body: dict, author: dict | None = None) -> dict:
-        """`author`: {"name", "team"} of the reporting user (X-CW-User header) or None."""
+        """`author`: {"name", "email"} of the reporting user (server.request_user) or None. The server
+        sets req["via_relay"] for a report sent through the relay."""
         desc = body.get("description")
         if not isinstance(desc, str) or not desc.strip():
             raise core.ActionError("invalid_description", "Popis problému je povinný.", 400)
@@ -184,7 +193,7 @@ class BugReportStore:
         if attach and not job_id:
             raise core.ActionError("invalid_attach", "Přiložit vstupy/výstupy lze jen s vybraným jobem.", 400)
         return {"description": desc, "job_id": job_id, "attach_job": attach, "client": clean_client(body.get("client")),
-                "author": author, "feedback_id": None, "title": None}
+                "author": _author(author), "feedback_id": None, "title": None, "via_relay": False}
 
     @staticmethod
     def for_feedback(item: dict, client=None) -> dict:
@@ -193,8 +202,8 @@ class BugReportStore:
         if item.get("description"):
             desc += "\n\n" + item["description"]
         return {"description": desc[:MAX_DESCRIPTION], "job_id": None, "attach_job": False,
-                "client": clean_client(client), "author": item.get("author"), "feedback_id": item.get("id"),
-                "title": item.get("title")}
+                "client": clean_client(client), "author": _author(item.get("author")), "feedback_id": item.get("id"),
+                "title": item.get("title"), "via_relay": False}
 
     def _new_dir_name(self, description: str, now: datetime) -> str:
         base = "%s-%s" % (now.strftime("%Y%m%d-%H%M%S"), slugify(description))
@@ -255,8 +264,8 @@ class BugReportStore:
             meta = {"name": name, "created": now.timestamp(), "created_iso": now.isoformat(timespec="seconds"),
                     "description": req["description"], "job_id": req["job_id"] or auto_job_id,
                     "job_auto_linked": bool(auto_job_id), "attach_job": req["attach_job"],
-                    "user_agent": user_agent[:500], "author": req.get("author"),
-                    "feedback_id": req.get("feedback_id")}
+                    "user_agent": user_agent[:500], "author": _author(req.get("author")),
+                    "feedback_id": req.get("feedback_id"), "via_relay": bool(req.get("via_relay"))}
             (tmp / "bugreport.json").write_text(redact(json.dumps(meta, ensure_ascii=False, indent=2)), encoding="utf-8")
             if auto_job_id:
                 notes.append("job %s přiřazen automaticky podle souboru vybraného v Controlleru (%s)"
@@ -311,12 +320,12 @@ class BugReportStore:
         L.append("# Bug report %s\n" % name)
         L.append("- **Vytvořeno:** %s" % now.isoformat(timespec="seconds"))
         L.append("- **Režim:** %s" % ("FAKE (simulace, bez Controlleru)" if fake else "Controller (launcher)"))
-        author = req.get("author")
+        author = _author(req.get("author"))
         if author:
-            team = str(author.get("team") or "").strip()
-            L.append("- **Nahlásil:** %s%s" % (author.get("name"), " (tým %s)" % team if team else ""))
+            L.append("- **Nahlásil:** %s%s" % (author["name"], " <%s>" % author["email"] if author["email"] else ""))
         else:
             L.append("- **Nahlásil:** neznámý (uživatel nevyplnil jméno)")
+        L.append("- **Přes relay:** %s" % ("ano" if req.get("via_relay") else "ne"))
         if req.get("feedback_id"):
             L.append("- **Položka „Chyby a nápady“:** `%s` (feedback/%s.json)" % (req["feedback_id"], req["feedback_id"]))
         if job_meta:

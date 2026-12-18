@@ -15,7 +15,7 @@ Normalized snapshot (keys used here):
     alarm_message: str, busy: bool, popup_open: bool, upload_in_progress: bool, ts: float,
     controller_loading: bool (optional)
 The Hub adds: boot (server boot id), tool_wait_since, alarm_since (epoch s or None),
-last_upload ({name, team, job_id, job_name, file, at} of the last SD upload from the web, or None) and
+last_upload ({name, email, job_id, job_name, file, at} of the last SD upload from the web, or None) and
 operator (same without `at`, only while a job is running/paused/waiting for a tool change – `playing`
 or the detector's job_active – with that uploaded file and its sender is known, else None) – "who is
 working on the Carvera". After the job ends the page shows only last_upload ("Naposledy nahrál").
@@ -526,7 +526,7 @@ class EventDetector:
 
 
 def operator_of(machine_file, last_upload: dict | None, active: bool) -> dict | None:
-    """{"name", "team", "job_id", "job_name", "file"} while a job is active (`active`: running, paused,
+    """{"name", "email", "job_id", "job_name", "file"} while a job is active (`active`: running, paused,
     tool change) and the machine's current file is the one last uploaded from the web by a known user,
     else None (compares base names). A merely selected file after the job ended is not an operator."""
     if not active or not last_upload or not last_upload.get("name") or not last_upload.get("file"):
@@ -534,7 +534,7 @@ def operator_of(machine_file, last_upload: dict | None, active: bool) -> dict | 
     cur = os.path.basename(str(machine_file or "").replace("\\", "/"))
     if not cur or cur != os.path.basename(str(last_upload["file"])):
         return None
-    return {k: last_upload.get(k) for k in ("name", "team", "job_id", "job_name", "file")}
+    return {k: last_upload.get(k) for k in ("name", "email", "job_id", "job_name", "file")}
 
 
 # --------------------------------------------------------------------------

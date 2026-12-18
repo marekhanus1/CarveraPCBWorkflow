@@ -18,7 +18,7 @@ needs_pcb2gcode = pytest.mark.skipif(shutil.which("pcb2gcode") is None, reason="
 KICAD = DATA / "import" / "kicad"
 TEST_FILES = [(DATA / "test-F_Cu.gbr", "test-F_Cu.gbr"), (DATA / "test-Edge_Cuts.gbr", "test-Edge_Cuts.gbr"),
               (DATA / "test-PTH.drl", "test-PTH.drl")]
-USER = quote(json.dumps({"name": "Šárka", "team": "Elektro"}, ensure_ascii=False), safe="")
+USER = quote(json.dumps({"name": "Šárka", "team": "Elektro"}, ensure_ascii=False), safe="")  # team: ignored
 
 FUSION_NC = b"%\n(T1 D=6. CR=0. - ZMIN=-3. - flat end mill)\nG90 G94\nT1 M6\nS10000 M3\nG0 X0 Y0\nG1 X10 F500\nM30\n%\n"
 
@@ -50,7 +50,7 @@ def test_create_job_from_files(tmp_path):
             job = await env.post_files("/api/jobs", TEST_FILES, headers=env.headers(json_body=False, **{"X-CW-User": USER}))
             assert job["kind"] == job["type"] == "pcb" and job["status"] == "draft"
             assert job["name"] == "test" and job["name_auto"] is True
-            assert job["created_by"] == {"name": "Šárka", "team": "Elektro"}
+            assert job["created_by"] == {"name": "Šárka", "email": None}
             [b] = job["boards"]
             assert b["id"] == "b1" and b["placement"] == {"x": 0, "y": 0, "rot": 0}
             assert b["files"]["front"]["name"] == "test-F_Cu.gbr"
@@ -414,7 +414,7 @@ def test_clone_copies_inputs_layout_options_and_params(tmp_path):
                                  {"params": {"options": {"auto_ext_out": True}}},
                                  headers=env.headers(**{"X-CW-User": USER}), expect=201)
             assert new["id"] != jid and new["cloned_from"] == jid and new["name"] == "Originál (kopie)"
-            assert new["created_by"] == {"name": "Šárka", "team": "Elektro"} and new["status"] == "draft"
+            assert new["created_by"] == {"name": "Šárka", "email": None} and new["status"] == "draft"
             assert new["stock"] == {"w": 100, "h": 70} and new["flip_axis"] == "y"
             assert new["boards"][0]["placement"] == {"x": 5, "y": 6, "rot": 0}
             assert new["boards"][0]["files"] == job["boards"][0]["files"]

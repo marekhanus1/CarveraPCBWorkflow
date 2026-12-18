@@ -220,7 +220,7 @@ class StubJobs:
         return "20261210-100000-abcd" if name == "deska_20261210-100000.nc" else None
 
     def get(self, job_id):
-        return {"id": job_id, "name": "Deska", "uploaded_by": {"name": "Eva", "team": "R&D"}}
+        return {"id": job_id, "name": "Deska", "uploaded_by": {"name": "Eva", "team": "R&D"}}  # older meta (team dropped)
 
     def gcode_path_of(self, meta):
         return self.gcode
@@ -272,7 +272,7 @@ def test_wear_from_gcode_stats_completed_and_partial(tmp_path):
     assert [r["result"] for r in runs] == ["aborted", "completed"]
     done = runs[1]
     assert done["job_id"] == "20261210-100000-abcd" and done["job_name"] == "Deska"
-    assert done["operator"] == {"name": "Eva", "team": "R&D"}
+    assert done["operator"] == {"name": "Eva", "email": None}
     assert [(t["number"], t["name"], t["cut_length_mm"]) for t in done["tools"]] == [
         (1, "V-bit 0.2 mm", 2000.0), (3, "Drill 0.8 mm", 100.0)]
     assert done["est_time_s"] == 600
@@ -290,11 +290,11 @@ def test_wear_from_gcode_stats_completed_and_partial(tmp_path):
 def test_operator_from_last_upload_and_unknown_file_counts_only():
     hub, rec, clock, _ = make()
     clock.t = T0
-    lu = {"name": "Petr", "team": "", "job_id": "j1", "job_name": "Moje deska", "file": "moje_1.nc", "at": "x"}
+    lu = {"name": "Petr", "email": "petr@example.com", "job_id": "j1", "job_name": "Moje deska", "file": "moje_1.nc", "at": "x"}
     _run_job(hub, clock, "moje_1.nc", 100, last_upload=lu)
     _run_job(hub, clock, "jiny.nc", 100, last_upload=lu)  # started from the Controller, not from the hub
     other, mine = items(rec)
-    assert mine["operator"] == {"name": "Petr", "team": ""} and mine["job_name"] == "Moje deska"
+    assert mine["operator"] == {"name": "Petr", "email": "petr@example.com"} and mine["job_name"] == "Moje deska"
     assert other["operator"] is None and other["job_id"] is None
     assert all(t["cut_length_mm"] is None for t in other["tools"])
 
@@ -312,7 +312,7 @@ def test_missing_gcode_stats_module_is_tolerated(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------------------ stats + query
-def _rec(i, day, result="completed", dur=60.0, name="Eva", team="R&D"):
+def _rec(i, day, result="completed", dur=60.0, name="Eva", team="R&D"):  # team: records of older versions
     ts = datetime.fromisoformat(day + "T12:00:00").timestamp() + i
     return {"id": "r%d" % i, "started_ts": ts, "started_at": history.iso(ts), "ended_ts": ts + dur,
             "ended_at": history.iso(ts + dur), "duration_s": dur, "result": result,
@@ -346,7 +346,9 @@ def test_query_history_filters_and_paging():
     starts = [i["started_at"] for i in history.query_history(runs, limit=50)["items"]]
     assert starts == sorted(starts, reverse=True)
     assert history.query_history(runs, user="eva")["total"] == 5  # 4 odd + running (Eva)
-    assert history.query_history(runs, team="b")["total"] == 2
+    runs[0]["operator"] = {"name": "Eva", "email": "eva.x@example.com"}
+    assert history.query_history(runs, user="EVA.X@example.com")["total"] == 1  # by e-mail
+    assert all("team" not in (i["operator"] or {}) for i in history.query_history(runs, limit=50)["items"])
     assert history.query_history(runs, result="running")["total"] == 1
     assert history.query_history(runs, limit=5, offset=8)["items"][0]["id"] == "r1"
 
@@ -371,7 +373,7 @@ def test_endpoints_shapes(tmp_path):
             assert set(it) >= {"id", "job_id", "job_name", "file", "operator", "started_at", "ended_at",
                                "duration_s", "result", "tools", "tool_changes"}
             assert it["id"] == "r2" and it["tools"][0]["number"] == 1
-            j = await env.call("GET", "/api/history?result=completed&user=Eva&team=R%26D")
+            j = await env.call("GET", "/api/history?result=completed&user=Eva&team=ignored")
             assert [i["id"] for i in j["items"]] == ["r1"]
             st = await env.call("GET", "/api/stats?from=2026-12-01&to=2026-12-31")
             assert set(st) == {"totals", "by_month", "tools"}

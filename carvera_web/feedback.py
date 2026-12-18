@@ -1,8 +1,11 @@
 """„Chyby a nápady“: a small board of bug reports and feature ideas from the hub's users.
 
-Users identify themselves only by name + team (no login): the page sends the header
-`X-CW-User: <encodeURIComponent(JSON.stringify({"name", "team"}))>` with every request and
-`parse_user()` turns it into `{"name", "team"}` or None.
+Identity (no login on the local web): the page sends the header
+`X-CW-User: <encodeURIComponent(JSON.stringify({"name"}))>` and `parse_user()` turns it into
+`{"name", "email": None}` (a `team` / `email` key in it is ignored). Through the relay the hub trusts
+only the relay's `X-CW-Relay-User` (`parse_relay_user()` -> `{"name", "email"}`, name derived from the
+e-mail when the relay has none, see security.py). Stored users are `{"name", "email"}` (email None
+for a local user); older records with a `team` key load fine, the team is dropped.
 
 Storage (`FeedbackStore`): one JSON file per item, `<root>/<id>.json` (default
 `carvera_web/feedback/`, gitignored; `--feedback DIR` / CARVERA_WEB_FEEDBACK_DIR). Writes are atomic
@@ -12,8 +15,8 @@ platform) behind the same methods.
 
 Item:
     {"id": "YYYYMMDD-HHMMSS-<4 hex>", "kind": "bug"|"idea", "title", "description",
-     "author": {"name", "team"}, "created_at": "...Z", "status": "new"|"in_progress"|"done"|"rejected",
-     "status_history": [{"status", "by", "at", "note"}], "votes": [{"name", "team"}],
+     "author": {"name", "email"}, "created_at": "...Z", "status": "new"|"in_progress"|"done"|"rejected",
+     "status_history": [{"status", "by", "at", "note"}], "votes": [{"name", "email"}],
      "comments": [{"id", "author", "text", "at"}], "bugreport": "<bugreports dir name>" | null}
 
 A "bug" item gets the diagnostic bug report (bugreport.py) attached by the server: `bugreport` is the
@@ -51,10 +54,9 @@ MAX_DESCRIPTION = 5000
 MAX_COMMENT = 2000
 MAX_NOTE = 500
 MAX_NAME = 40
-MAX_TEAM = 40
+MAX_EMAIL = 254
 MAX_USER_HEADER = 1000  # chars of the raw (URL-encoded) header
 EXCERPT = 200
-MAX_TEAMS = 50
 
 USER_REQUIRED = "Nejdřív vyplň své jméno."
 
@@ -100,37 +102,74 @@ def clean_text(value) -> str:
     return _strip_controls(s, keep_newlines=True).strip()
 
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
+
+
+def clean_email(value) -> str | None:
+    """A plausible e-mail address (one '@', no spaces, ≤ 254 chars) or None."""
+    if not isinstance(value, str):
+        return None
+    e = clean_line(value)
+    return e if e and len(e) <= MAX_EMAIL and _EMAIL_RE.match(e) else None
+
+
+def name_from_email(email: str) -> str:
+    """'jan.novak@x' -> 'Jan Novak' (local part split on . _ -, every word capitalised)."""
+    local = email.split("@", 1)[0]
+    words = [w.capitalize() for w in re.split(r"[._-]+", local) if w]
+    return clean_line(" ".join(words) or local)[:MAX_NAME].strip()
+
+
 def clean_user(data) -> dict | None:
-    """{"name", "team"}: name 1–40 chars after cleaning (required); team optional – missing, null or
-    blank -> "" (key kept, always a string), otherwise 1–40 chars. Else None."""
+    """{"name", "email"} of a stored / sent user: name 1–40 chars after cleaning (derived from the
+    e-mail when missing), email a valid address or None. A `team` key (older data) is ignored.
+    Else None."""
     if not isinstance(data, dict):
         return None
-    name, team = data.get("name"), data.get("team")
-    if team is None:
-        team = ""
-    if not isinstance(name, str) or not isinstance(team, str):
+    email = clean_email(data.get("email"))
+    name = data.get("name")
+    name = clean_line(name) if isinstance(name, str) else ""
+    if not name and email:
+        name = name_from_email(email)
+    if not 1 <= len(name) <= MAX_NAME:
         return None
-    name, team = clean_line(name), clean_line(team)
-    if not (1 <= len(name) <= MAX_NAME and len(team) <= MAX_TEAM):
-        return None
-    return {"name": name, "team": team}
+    return {"name": name, "email": email}
 
 
-def parse_user(header: str | None) -> dict | None:
-    """Value of the X-CW-User header -> {"name", "team"} or None (missing / invalid)."""
+def _decode_header(header) -> dict | None:
     if not header or not isinstance(header, str) or len(header) > MAX_USER_HEADER:
         return None
     try:
         data = json.loads(unquote(header.strip(), errors="strict"))
     except (ValueError, UnicodeDecodeError):
         return None
+    return data if isinstance(data, dict) else None
+
+
+def parse_user(header: str | None) -> dict | None:
+    """Value of the local X-CW-User header -> {"name", "email": None} or None (missing / invalid).
+    The browser's header is not trusted for an e-mail (only the relay is)."""
+    data = _decode_header(header)
+    return clean_user({"name": data.get("name")}) if data else None
+
+
+def parse_relay_user(header: str | None) -> dict | None:
+    """Value of X-CW-Relay-User (URL-encoded JSON {"email", "name"}, set by the uplink agent from the
+    relay's login) -> {"name", "email"} or None. Only read for requests with a valid relay secret."""
+    data = _decode_header(header)
+    if not data or clean_email(data.get("email")) is None:
+        return None
     return clean_user(data)
 
 
 def user_key(user: dict | None) -> str | None:
+    """Identity for votes: the e-mail when known, else the name (case-insensitive)."""
     if not user:
         return None
-    return "%s\x00%s" % (str(user.get("name", "")).casefold(), str(user.get("team", "")).casefold())
+    email = user.get("email")
+    if isinstance(email, str) and email:
+        return "e:" + email.casefold()
+    return "n:" + str(user.get("name", "")).casefold()
 
 
 def now_iso(now: datetime | None = None) -> str:
@@ -144,16 +183,6 @@ def check_id(item_id) -> str:
     if not isinstance(item_id, str) or not ID_RE.match(item_id):
         raise FeedbackError("feedback_not_found", "Položka neexistuje.", 404)
     return item_id
-
-
-def dedupe_teams(teams, limit: int = MAX_TEAMS) -> list[str]:
-    """Case-insensitive dedupe (first spelling wins), sorted case-insensitively, at most `limit`."""
-    seen: dict[str, str] = {}
-    for t in teams:
-        t = clean_line(t)
-        if t and len(t) <= MAX_TEAM and t.casefold() not in seen:
-            seen[t.casefold()] = t
-    return sorted(seen.values(), key=lambda s: (s.casefold(), s))[:limit]
 
 
 # ------------------------------------------------------------------ store
@@ -354,17 +383,6 @@ class FeedbackStore:
             self._write(item)
             return _copy(item)
 
-    def teams(self) -> list[str]:
-        out = []
-        with self._lock:
-            items = self._all()
-        for it in items:
-            people = [it.get("author")] + list(it.get("votes") or []) \
-                + [c.get("author") for c in it.get("comments") or []] \
-                + [h.get("by") for h in it.get("status_history") or []]
-            out += [p.get("team") for p in people if isinstance(p, dict)]
-        return [t for t in out if isinstance(t, str) and t.strip()]
-
 
 # ------------------------------------------------------------------ helpers
 def _copy(item: dict) -> dict:
@@ -376,13 +394,21 @@ def _normalize(item: dict) -> dict:
     item.setdefault("kind", "idea")
     item.setdefault("title", "")
     item.setdefault("description", "")
-    item.setdefault("author", None)
+    item["author"] = clean_user(item.get("author"))
     item.setdefault("created_at", "")
     if item.get("status") not in STATUSES:
         item["status"] = "new"
     for k in ("status_history", "votes", "comments"):
         if not isinstance(item.get(k), list):
             item[k] = []
+    # people as {"name", "email"} (older files: {"name", "team"} -> the team is dropped)
+    item["votes"] = [u for u in (clean_user(v) for v in item["votes"]) if u]
+    for c in item["comments"]:
+        if isinstance(c, dict):
+            c["author"] = clean_user(c.get("author"))
+    for h in item["status_history"]:
+        if isinstance(h, dict):
+            h["by"] = clean_user(h.get("by"))
     item.setdefault("bugreport", None)
     return item
 

@@ -6,7 +6,7 @@ job_ended_unknown, tool_change*, alarm) plus the published snapshots (progress, 
 
 Run record (persisted, one JSON object per line in <dir>/history.jsonl; append-only – every change
 of a run appends its full record again, the last line of an id wins; the file is compacted on load):
-    id, job_id, job_name, file (base name), operator {name, team} | None,
+    id, job_id, job_name, file (base name), operator {name, email} | None (older records: {name, team}, the team is dropped when read),
     started_at / ended_at (ISO UTC), started_ts / ended_ts / updated_ts (epoch s), duration_s,
     result "completed" | "aborted" | "alarm" | "disconnected" (None while running),
     end_reason (event source, "unknown" for an end nobody saw),
@@ -39,7 +39,7 @@ otherwise `wear_limit_m` read as drilled depth: holes × |depth_mm| of the libra
 `wear_limit_m` / `type` / `depth_mm` are read from the tool library entry (raw JSON keys, if present).
 
 Endpoints (GET only, behind security.security_middleware like every route; same-origin only):
-    GET /api/history?limit=50&offset=0&user=&team=&result=&job_id=&from=YYYY-MM-DD&to=YYYY-MM-DD
+    GET /api/history?limit=50&offset=0&user=<name or e-mail>&result=&job_id=&from=YYYY-MM-DD&to=YYYY-MM-DD
         (from/to = local start date, the same rule as /api/stats; job_id = hub job id;
         result = one of RESULTS, "running", or "unfinished" = aborted + alarm + disconnected)
     GET /api/stats?from=YYYY-MM-DD&to=YYYY-MM-DD
@@ -302,7 +302,7 @@ class HistoryRecorder:
             run["job_name"] = lu.get("job_name")
             op = core.operator_of(run["file"], lu, True)
             if op and op.get("name"):
-                run["operator"] = {"name": op["name"], "team": op.get("team") or ""}
+                run["operator"] = _operator(op)
         self._start_resolve(run)
 
     def _start_resolve(self, run: dict) -> None:
@@ -364,7 +364,7 @@ class HistoryRecorder:
                     if not run.get("operator"):
                         by = meta.get("uploaded_by")
                         if isinstance(by, dict) and by.get("name"):
-                            run["operator"] = {"name": by["name"], "team": by.get("team") or ""}
+                            run["operator"] = _operator(by)
                 gtools = []
                 for t in header or []:
                     gtools.append((t["number"], t.get("name") or ""))
@@ -653,7 +653,7 @@ def public_run(run: dict, now: float | None = None) -> dict:
     op = run.get("operator")
     return {
         "id": run["id"], "job_id": run.get("job_id"), "job_name": run.get("job_name"), "file": run.get("file") or "",
-        "operator": {"name": op.get("name"), "team": op.get("team") or ""} if isinstance(op, dict) and op.get("name") else None,
+        "operator": _operator(op),
         "started_at": run.get("started_at"), "ended_at": run.get("ended_at"), "duration_s": dur, "result": result,
         "end_reason": run.get("end_reason"),
         "tools": [{"number": t.get("number"), "name": t.get("name") or "", "cut_length_mm": t.get("cut_length_mm"),
@@ -664,6 +664,14 @@ def public_run(run: dict, now: float | None = None) -> dict:
         "connection_lost": bool(run.get("connection_lost")), "est_time_s": run.get("est_time_s"),
         "alarm_message": run.get("alarm_message") or None, "waiting_tool": run.get("waiting_tool"),
     }
+
+
+def _operator(op) -> dict | None:
+    """{"name", "email"} of a run's operator (email None when unknown) or None."""
+    if not isinstance(op, dict) or not op.get("name"):
+        return None
+    email = op.get("email")
+    return {"name": op["name"], "email": email if isinstance(email, str) and email else None}
 
 
 def _fold(s) -> str:
@@ -681,7 +689,7 @@ def _in_period(run: dict, date_from: date | None, date_to: date | None) -> bool:
     return not ((date_from and d < date_from) or (date_to and d > date_to))
 
 
-def query_history(runs: list[dict], limit: int = 50, offset: int = 0, user: str = "", team: str = "",
+def query_history(runs: list[dict], limit: int = 50, offset: int = 0, user: str = "",
                   result: str = "", now: float | None = None, job_id: str = "",
                   date_from: date | None = None, date_to: date | None = None) -> dict:
     items = sorted(runs, key=lambda r: r.get("started_ts") or 0, reverse=True)
@@ -690,9 +698,8 @@ def query_history(runs: list[dict], limit: int = 50, offset: int = 0, user: str 
     if job_id:
         items = [r for r in items if r.get("job_id") == job_id]
     if user:
-        items = [r for r in items if isinstance(r.get("operator"), dict) and _fold(r["operator"].get("name")) == _fold(user)]
-    if team:
-        items = [r for r in items if isinstance(r.get("operator"), dict) and _fold(r["operator"].get("team")) == _fold(team)]
+        items = [r for r in items if isinstance(r.get("operator"), dict)  # name or e-mail of the operator
+                 and _fold(user) in (_fold(r["operator"].get("name")), _fold(r["operator"].get("email")))]
     if result == "unfinished":
         items = [r for r in items if r.get("result") in UNFINISHED]
     elif result:
@@ -713,7 +720,7 @@ def compute_stats(runs: list[dict], date_from: date | None = None, date_to: date
                   limits: dict[int, dict] | None = None) -> dict:
     """Aggregates of ENDED runs whose local start date is within [date_from, date_to].
 
-    Deliberately no per-user / per-team breakdown (privacy); per-run operator is in /api/history."""
+    Deliberately no per-user breakdown (privacy); per-run operator is in /api/history."""
     limits = limits or {}
     totals = {"runs": 0, "completed": 0, "aborted": 0, "alarm": 0, "disconnected": 0, "unfinished": 0,
               "machine_time_s": 0.0, "pause_s": 0.0, "tool_wait_s": 0.0}
@@ -831,7 +838,7 @@ async def get_history(request):
         return _json(e.to_dict(), e.status)
     rec: HistoryRecorder = request.app[HISTORY_KEY]
     return _json(query_history(rec.all_runs(), limit, offset, request.query.get("user", "").strip(),
-                               request.query.get("team", "").strip(), result, rec.clock(), job_id=job_id,
+                               result, rec.clock(), job_id=job_id,
                                date_from=d_from, date_to=d_to))
 
 
