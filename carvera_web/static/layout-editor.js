@@ -232,8 +232,10 @@ function cwLayoutEditor(opts) {
         e.img.addEventListener("error", () => {
           const src = e.img.getAttribute("src") || "";
           if (src && !src.includes("retry=1")) setTimeout(() => { if (e.img.getAttribute("src") === src) e.img.src = src + "&retry=1"; }, 600);
+          else e.img.style.visibility = "hidden"; // V4-03: the board box stays, no broken-image icon
         });
         e.img.addEventListener("load", () => {
+          e.img.style.visibility = "";
           const PX_PER_MM = 96 / 25.4;
           ee.mmW = e.img.naturalWidth ? e.img.naturalWidth / PX_PER_MM : 0;
           ee.mmH = e.img.naturalHeight ? e.img.naturalHeight / PX_PER_MM : 0;

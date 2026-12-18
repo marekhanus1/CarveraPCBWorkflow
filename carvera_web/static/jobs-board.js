@@ -226,15 +226,20 @@ const JB_GROUP_REASON = { "3D modely": "3D model – k frézování není potře
 // category of a reason for the summary line: "dokumentace / obrázek – …" -> "dokumentace / obrázek"
 function jbReasonHead(reason) { return String(reason || "").split(/ – | \(/)[0].trim() || "nerozpoznaný soubor"; }
 // one list of files that are not in the job: [{name, reason, cat}] -> <details> "Nepoužito (N) · cat, cat …"
-function jbUnusedDetails(items, open) {
+// kept: [[li, cat]] files kept in the job without a role (role select) – listed first in the same list
+function jbUnusedDetails(items, open, kept) {
+  kept = kept || [];
   const cnt = new Map();
-  for (const x of items) cnt.set(x.cat, (cnt.get(x.cat) || 0) + 1);
+  for (const c of [...kept.map((k) => k[1]), ...items.map((x) => x.cat)]) cnt.set(c, (cnt.get(c) || 0) + 1);
   const cats = [...cnt.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
   const shown = items.slice(0, 300);
+  const why = kept.length && items.length ? "Tyhle soubory se k frézování nepoužijí. U uložených můžeš vybrat, k čemu patří; ostatní se do jobu neuložily (důvod je u každého)."
+    : kept.length ? "Soubory, které nejsou měď, obrys ani vrtání (maska, potisk …). Když se některý rozpoznal špatně, vyber, k čemu patří."
+      : "Tyhle soubory se do jobu neuložily – důvod je u každého z nich. Kdyby byl některý potřeba, oprav ho v KiCadu nebo ho nahraj přes „Vybrat soubory“.";
   const d = el("details", { class: "jb-ignored" },
-    el("summary", { text: `Nepoužito (${items.length})${cats.length ? " · " + cats.slice(0, 4).join(", ") + (cats.length > 4 ? " …" : "") : ""}` }),
-    el("p", { class: "hint", text: "Tyhle soubory se do jobu neuložily – důvod je u každého z nich. Kdyby byl některý potřeba, oprav ho v KiCadu nebo ho nahraj přes „Vybrat soubory“." }),
-    el("ul", { class: "jb-unused-list" }, ...shown.map((x) => el("li", { class: "jb-unused" },
+    el("summary", { text: `Nepoužito (${kept.length + items.length})${cats.length ? " · " + cats.slice(0, 4).join(", ") + (cats.length > 4 ? " …" : "") : ""}` }),
+    el("p", { class: "hint", text: why }),
+    el("ul", { class: "jb-unused-list" }, ...kept.map((k) => k[0]), ...shown.map((x) => el("li", { class: "jb-unused" },
       el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: x.name, text: x.name }), el("span", { class: "hint", text: x.reason })))),
       ...(items.length > shown.length ? [el("li", { class: "hint", text: `… a ${items.length - shown.length} dalších` })] : [])));
   if (open) d.open = true;
@@ -249,7 +254,7 @@ function jbNoBoardText(job) {
   const ign = Array.isArray(rep.ignored) ? rep.ignored : [];
   const kept = new Set((Array.isArray(job && job.unassigned) ? job.unassigned : []).map((u) => String(u.name || "")));
   const keptNow = ign.filter((x) => kept.has(String(x.name || "")));
-  if (keptNow.length) return `Žádná nová deska – v nahraných souborech není přední měď, obrys ani vrtání. ${keptNow.length} ${jbPlural(keptNow.length, "soubor je", "soubory jsou", "souborů je")} v seznamu „Nepoužité soubory“ níže – když se rozpoznal špatně, přiřaď mu roli.`;
+  if (keptNow.length) return `Žádná nová deska – v nahraných souborech není přední měď, obrys ani vrtání. ${keptNow.length} ${jbPlural(keptNow.length, "soubor je", "soubory jsou", "souborů je")} v seznamu „Nepoužito“ níže – když se rozpoznal špatně, přiřaď mu roli.`;
   // N-04: the reason of each file is in the "Nepoužito" list below (V3-03: said once, not here again);
   // an empty Gerber is "prázdný soubor", not "není Gerber ani vrtání"
   const empty = ign.filter((x) => /^prázdný/.test(String(x.reason || "")));
@@ -423,6 +428,7 @@ function jbRenderImport(j) {
   if (stale && skippedNow.length) kids.push(jbUnusedDetails(skippedNow, false));
   if (stale && (msgs.length || ignored.length || dropped.length)) kids.push(el("p", { class: "hint", text: "Z předchozího nahrání:" }));
   if (msgs.length) kids.push(el("ul", { class: "warnings" }, ...noteItems(msgs)));
+  const keptRows = [];
   if (ignored.length) {
     const boards = j.boards || [];
     const rows = ignored.map((x) => {
@@ -446,13 +452,12 @@ function jbRenderImport(j) {
         el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: name, text: name }), el("span", { class: "hint", text: String(x.reason || "") })),
         el("div", { class: "jb-assign" }, roleSel, ...(boardSel ? [boardSel] : [])));
     });
-    const cats = [...new Set(ignored.map((x) => jbReasonHead(x.reason)))];
-    kids.push(el("details", { class: "jb-ignored" }, el("summary", { text: `Nepoužité soubory (${ignored.length})${cats.length ? " · " + cats.slice(0, 4).join(", ") + (cats.length > 4 ? " …" : "") : ""}` }),
-      el("p", { class: "hint", text: "Soubory, které nejsou měď, obrys ani vrtání (maska, potisk …). Když se některý rozpoznal špatně, vyber, k čemu patří." }),
-      el("ul", { class: "jb-unused-list" }, ...rows)));
+    keptRows.push(...rows.map((li, i) => [li, jbReasonHead(ignored[i].reason)]));
   }
+  // N-04: one list "Nepoužito (N)" – files kept in the job (with the role select) and files that were
+  // not kept (read-only, with the reason)
   const unused = stale ? unusedOld : unusedNow;
-  if (unused.length) kids.push(jbUnusedDetails(unused, !jbDesigns(j).length)); // nothing else to see in step 1 -> open
+  if (unused.length || keptRows.length) kids.push(jbUnusedDetails(unused, !jbDesigns(j).length, keptRows)); // nothing else in step 1 -> open
   box.replaceChildren(...kids);
 }
 
@@ -498,6 +503,17 @@ function jbChecklist(j, b) {
     upload: "npth", state: npth.length ? "ok" : "opt",
     note: npth.length ? "" : (pth.some((d) => jbDrillKind(d) === "mixed") ? "v jednom souboru s PTH" : "chybí (volitelné) – jen pro montážní díry") });
   if (!dbl && !f.back) rows.push({ key: "back", label: "Zadní měď", files: [], upload: "back", state: "opt", note: "jen pro oboustranné desky", minor: true });
+  // V4-03: a file that is there but unusable (empty / unreadable / wrong layer …) is not a green ✓
+  const errs = jbChecks(b).filter((c) => c.level === "error");
+  for (const r of rows) {
+    if (r.state !== "ok" || !r.files.length) continue;
+    const pre = r.key === "pth" || r.key === "npth" ? "drill_" : r.key + "_";
+    const e = errs.find((c) => String(c.code || "").startsWith(pre));
+    if (e && (pre !== "drill_" || r.key === "pth" || !rows.some((x) => x.key === "pth" && x.files.length))) {
+      r.state = "fix";
+      r.note = /_empty$/.test(e.code) ? "soubor je prázdný – v KiCadu zkontroluj, že je vrstva při exportu zaškrtnutá" : "soubor má chybu – podrobnosti níže";
+    }
+  }
   return rows;
 }
 // findings of the input check run after import (pcbcam.validate.check_inputs); the checklist rows
@@ -845,7 +861,7 @@ function jbSteps(j) {
   else {
     const dblBlocked = j.double_sided && (!boards.every(jbHasBack) || !stock);
     st.opts = dblBlocked ? "miss" : changed.has("options") ? "chg" : "ok";
-    sum.opts = [j.double_sided ? `Oboustranná (otočení podle osy ${j.flip_axis === "y" ? "Y" : "X"})` : "Jednostranná",
+    sum.opts = [j.double_sided ? `Oboustranná (překlopit ${j.flip_axis === "y" ? "odspodu nahoru" : "zleva doprava"})` : "Jednostranná",
       $("opt-m118").checked ? "M118 zprávy" : "", $("opt-autoext").checked ? "Auto Ext. Out" : ""].filter(Boolean).join(" · ");
     if (st.opts === "chg") sum.opts = "Změněno od posledního generování – " + sum.opts;
     if (failAt.has("opts") && st.opts !== "miss") { st.opts = "fix"; sum.opts = FAIL_SUM.opts + " · " + sum.opts; }
@@ -960,6 +976,16 @@ function jbRenderDouble(j) {
   hint.textContent = blocked || needStock;
   hint.classList.toggle("bad", !!(blocked || needStock) && on);
   $("double-how").classList.toggle("hidden", !on);
+  jbFlipFigure(sel.value);
+}
+// JA-01: the small picture next to "Jak desku otočíš" follows the selected way of flipping
+function jbFlipFigure(axis) {
+  const fig = $("flip-fig");
+  if (!fig) return;
+  fig.dataset.axis = axis === "y" ? "y" : "x";
+  fig.querySelector("title").textContent = axis === "y"
+    ? "Strana A: roh ● vlevo dole. Po překlopení odspodu nahoru je roh ● vlevo nahoře."
+    : "Strana A: roh ● vlevo dole. Po překlopení zleva doprava je roh ● vpravo dole.";
 }
 async function jbSetOptions(body) {
   const id = JB.jobId;
@@ -992,7 +1018,7 @@ function jbInit() {
   $("drill-avail").addEventListener("change", jbSaveSelection);
   document.querySelectorAll("[data-tool-role]").forEach((s) => s.addEventListener("change", jbSaveSelection));
   $("opt-double").addEventListener("change", () => jbSetOptions({ double_sided: $("opt-double").checked, flip_axis: $("opt-flip").value }));
-  $("opt-flip").addEventListener("change", () => jbSetOptions({ flip_axis: $("opt-flip").value }));
+  $("opt-flip").addEventListener("change", () => { jbFlipFigure($("opt-flip").value); jbSetOptions({ flip_axis: $("opt-flip").value }); });
 }
 
 // ---------------------------------------------------------------- generation parameters saved on change
@@ -1104,7 +1130,8 @@ function jbRenderSummary(j, outdated) {
     toolsTip = !ordered.length ? "Nástroje: " + tools.join(", ")
       : ordered.map(([o, i, txt]) => (outs.length > 1 ? `Pořadí výměn – ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}: ` : "Pořadí výměn: ") + txt).join("\n");
   }
-  const tparts = parts.map((t) => (toolsTip && /nástroj/.test(t) ? el("span", { class: "jb-gsum-tools", title: toolsTip, tabindex: "0", text: t }) : t));
+  const tparts = parts.map((t) => (toolsTip && /nástroj/.test(t) ? el("span", { class: "jb-gsum-tools", title: toolsTip, tabindex: "0", text: t })
+    : el("span", { class: "jb-nowrap", text: t })));
   const kids = [];
   if (outdated) kids.push(el("div", { class: "warn lvl-warning", "data-level": "warning" }, icon("alert"),
     el("span", { text: "Nastavení se změnilo – G-code neodpovídá nástrojům, vrtákům nebo volbám. Vygeneruj ho znovu." })));
@@ -1173,10 +1200,13 @@ function jbDoubleSummary(j, outs, head) {
   const again = (n) => jbSendBtn(n, "linkbtn jb-again", "znovu");
   const quiet = (n, u) => el("span", { class: "jb-sent", title: `${fmtDate(u.ts)}: ${u.remote || ""}` },
     `Strana ${"AB"[n]} ${jbSentText(u)} · `, again(n));
+  // V4-01: phones get the short label "Odeslat stranu B", the full one stays in the tooltip / aria-label
   const primary = !a ? jbSendBtn(0, "btn primary", icon("send"), "Odeslat stranu A")
-    : !b ? jbSendBtn(1, "btn primary", icon("send"), "Odeslat stranu B (po otočení desky)") : null;
+    : !b ? jbSendBtn(1, "btn primary", icon("send"), el("span", { class: "jb-lbl-full", text: "Odeslat stranu B (po otočení desky)" }),
+      el("span", { class: "jb-lbl-short", text: "Odeslat stranu B" })) : null;
+  if (primary && a && !b) { primary.setAttribute("aria-label", "Odeslat stranu B (po otočení desky)"); primary.dataset.tip = "Odeslat stranu B (po otočení desky)"; }
   const kids = [el("div", { class: "jb-gsum-row" }, head,
-    el("div", { class: "jb-gsum-act one" }, ...(primary ? [primary] : []), jbDownloadMenu(j, outs)))];
+    el("div", { class: "jb-gsum-act one" + (primary ? "" : " nopri") }, ...(primary ? [primary] : []), jbDownloadMenu(j, outs)))];
   const sent = [a && quiet(0, a), b && quiet(1, b)].filter(Boolean);
   if (sent.length) kids.push(el("div", { class: "hint jb-gsum-last jb-sentrow" }, ...sent.flatMap((x, i) => (i ? [" · ", x] : [x]))));
   kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
@@ -1280,7 +1310,7 @@ function jbUpdateSendButtons() {
   const stale = !!(j && j.ready && (j.outdated || JB.selSaving));
   const reason = stale ? "G-code neodpovídá aktuálnímu nastavení – vygeneruj ho znovu (krok 5)." : sendBlockReason();
   const ok = !!(j && j.ready && j.id === selectedJobId);
-  document.querySelectorAll(".js-send-output").forEach((b) => { b.disabled = !!reason || !ok; b.title = reason; });
+  document.querySelectorAll(".js-send-output").forEach((b) => { b.disabled = !!reason || !ok; b.title = reason || b.dataset.tip || ""; });
   const why = $("gen-send-why");
   if (why) why.textContent = ok && reason ? reason : "";
   jbSyncResultLayout(j);

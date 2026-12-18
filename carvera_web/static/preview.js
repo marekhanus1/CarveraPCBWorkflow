@@ -167,6 +167,7 @@ function cwPreview(opts) {
     if (!nw || !nh) { nw = 800; nh = 600; } // SVG without intrinsic size
     const changed = nw !== st.nw || nh !== st.nh;
     st.nw = nw; st.nh = nh; st.loaded = true;
+    img.style.visibility = "";
     status.classList.add("hidden");
     vp.classList.remove("err");
     if (first || changed || !st.userMoved || st.needFit) fit(); else apply();
@@ -181,6 +182,7 @@ function cwPreview(opts) {
     status.textContent = "Náhled nejde načíst.";
     status.classList.remove("hidden");
     vp.classList.add("err");
+    img.style.visibility = "hidden"; // V4-03: no broken-image icon under the message
   });
   if (window.ResizeObserver) new ResizeObserver(() => { if (st.loaded && (!st.userMoved || st.needFit)) fit(); }).observe(vp);
   // pointerdown focuses the viewport (tabindex) = "active": the wheel zooms until focus leaves

@@ -188,3 +188,39 @@
 .jb-kicad-help b { font-weight: 500; color: var(--fg); }
 .jb-kicad-help > summary::after { content: " ▸"; }
 .jb-kicad-help[open] > summary::after { content: " ▾"; }
+
+/* JA-01: obrázek překlopení oboustranné desky (roh ● strany A → kde leží u strany B), jen stávající barvy */
+.jb-flip { width: auto; min-width: 220px; max-width: 100%; }
+.jb-flipfig { width: 124px; height: 44px; flex: 0 0 auto; color: var(--muted); }
+.jb-flipfig .ff-board { fill: none; stroke: currentColor; stroke-width: 1.2; }
+.jb-flipfig .ff-axis { stroke: currentColor; stroke-width: 1; stroke-dasharray: 3 2; }
+.jb-flipfig .ff-arrow { fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.jb-flipfig .ff-mark { fill: var(--accent); }
+.jb-flipfig .ff-t { fill: currentColor; font-size: 11px; text-anchor: middle; }
+.jb-flipfig[data-axis="x"] .ff-y, .jb-flipfig[data-axis="y"] .ff-x, .jb-flipfig:not([data-axis]) .ff-y { display: none; }
+
+/* V4-01 / V4-06: oboustranný souhrn bez vodorovného posuvu na telefonu, „4 nástroje“ nezalomit */
+.jb-nowrap, .jb-gsum-h .jb-gsum-tools { white-space: nowrap; }
+.jb-lbl-short { display: none; }
+.jb-sentrow .jb-again { min-height: 0; padding: 0; line-height: inherit; }
+.jb-gsum-act { min-width: 0; max-width: 100%; }
+@media (max-width: 720px) {
+  .jb-lbl-full { display: none; }
+  .jb-lbl-short { display: inline; }
+  .jb-gsum-act.nopri { flex: 0 0 auto; margin-left: auto; }
+}
+
+/* V3-05 (kolo 4): méně tučného v detailu jobu – přepínače vrstev, počty, popisky v průvodci */
+.pv-tog, .pv-size, .jb-cnt-l, .ps-h, .le-row-name, .jb-name, #ps-tools .roles label.f, .le-tools label.f { font-weight: 500; }
+.jb-gsum-h b { font-weight: 500; }
+
+/* JQ-04 (kolo 4): hlavička jobu na telefonu nižší – „Soubor na SD“ a „Na SD nahrál“ vždy na jeden řádek */
+.detail-head .dh-text { min-width: 0; }
+@media (max-width: 720px) {
+  .detail-head .dh-sd, .detail-head .dh-who > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .detail-head .dh-sd .mono { white-space: nowrap; }
+}
+@media (max-width: 720px) {
+  #gen-summary:has(.jb-dlmenu) { gap: 2px; }
+  #gen-summary:has(.jb-dlmenu) .jb-gsum-row { row-gap: 4px; }
+}
