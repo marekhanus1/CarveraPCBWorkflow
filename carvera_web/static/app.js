@@ -1696,6 +1696,7 @@ function renderJob(resetForm = false) {
   const sdName = j.sd_stem ? `${j.sd_stem}_RRRRMMDD-HHMMSS.nc` : "";
   $("job-sd").classList.toggle("hidden", !sdName);
   $("job-sd-name").textContent = sdName;
+  $("job-sd-name").title = sdName;
   $("send-sd-name").textContent = sdName || "název_RRRRMMDD-HHMMSS.nc";
   $("job-id").textContent = j.created ? `${j.id} · vytvořeno ${fmtDate(j.created)}` : j.id;
   renderJobWho(j);
@@ -1795,6 +1796,8 @@ function renderJob(resetForm = false) {
 
   // send
   $("send-box").classList.toggle("hidden", !j.ready);
+  const sendHint = $("send-box").querySelector(".hint");
+  if (sendHint) sendHint.classList.toggle("hidden", !!(j.double_sided && (j.outputs || []).length > 1));
   const ups = (j.uploads || []).slice().reverse();
   const UPD = { uploading: "info", done: "idle", unknown: "alarm" };
   $("upload-history").replaceChildren(...(ups.length ? ups.map((u) => el("li", { class: u.status === "unknown" ? "err" : "" },
