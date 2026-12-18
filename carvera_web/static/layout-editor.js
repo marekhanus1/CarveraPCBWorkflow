@@ -21,8 +21,21 @@ const LE_SAVE_MS = 600;
 
 function cwLayoutEditor(opts) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-  const fmt = (v) => (Math.round(v * 100) / 100).toLocaleString("cs-CZ", { maximumFractionDigits: 2 });
-  const parseNum = (v) => { const n = Number(String(v).trim().replace(",", ".")); return Number.isFinite(n) ? n : NaN; };
+  // KA-01: numbers via app.js window.cwNum (looked up at call time – app.js loads after this file):
+  // fmt = text ("−2,5", unit with a non-breaking space), inVal = value of an <input> ("-2,5"),
+  // parseNum accepts "2,5" / "2.5" / "−2,5" / "1 000"; anything else -> NaN
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const num = () => window.cwNum;
+  const fmt = (v, unit) => (num() ? num().format(r2(v), { max: 2, unit }) : r2(v).toLocaleString("cs-CZ", { maximumFractionDigits: 2 }) + (unit ? "\u00a0" + unit : ""));
+  const inVal = (v) => (num() ? num().input(r2(v), 2) : String(r2(v)).replace(".", ","));
+  const parseNum = (v) => {
+    if (num()) return num().parse(v);
+    const t = String(v ?? "").trim();
+    const n = Number(t.replace(",", "."));
+    return t && Number.isFinite(n) ? n : NaN;
+  };
+  // numeric fields: type=text + decimal keyboard (type=number refuses the decimal comma in some browsers)
+  const numInput = () => { const e = mk("input"); e.type = "text"; e.inputMode = "decimal"; e.autocomplete = "off"; e.spellcheck = false; return e; };
   const snap = (v, step) => Math.round(v / step) * step;
 
   const S = {
@@ -48,16 +61,17 @@ function cwLayoutEditor(opts) {
   presetLab.append("Rozměr cuprextitu");
   const preset = mk("select");
   preset.append(new Option("– vyber –", ""));
-  for (const [w, h] of LE_PRESETS) preset.append(new Option(`${w} × ${h} mm`, `${w}x${h}`));
+  for (const [w, h] of LE_PRESETS) preset.append(new Option(`${w} × ${h}\u00a0mm`, `${w}x${h}`));
   preset.append(new Option("Vlastní…", "custom"));
   presetLab.append(preset);
   const wLab = mk("label", "f le-num"); wLab.append("Šířka [mm]");
-  const wIn = mk("input"); wIn.inputMode = "decimal"; wLab.append(wIn);
+  const wIn = numInput(); wLab.append(wIn);
   const hLab = mk("label", "f le-num"); hLab.append("Výška [mm]");
-  const hIn = mk("input"); hIn.inputMode = "decimal"; hLab.append(hIn);
-  wIn.title = hIn.title = "1 až 1000 mm (pracovní plocha Carvery je 302 × 212 mm)";
+  const hIn = numInput(); hLab.append(hIn);
+  wIn.title = hIn.title = "1 až 1000 mm (pracovní plocha Carvery je 302 × 212 mm); desetinná čárka i tečka";
+  spIn.title = "0 až 50 mm";
   const spLab = mk("label", "f le-num"); spLab.append("Mezera [mm]");
-  const spIn = mk("input"); spIn.inputMode = "decimal"; spLab.append(spIn);
+  const spIn = numInput(); spLab.append(spIn);
   tools.append(presetLab, wLab, hLab, spLab);
 
   const actions = mk("div", "btnrow le-actions");
@@ -209,11 +223,11 @@ function cwLayoutEditor(opts) {
       e.row.classList.toggle("sel", S.selected === b.id);
       e.row.classList.toggle("bad", bad);
       e.probs.textContent = bad ? "⚠ " + probs[b.id].join(", ") : "";
-      if (document.activeElement !== e.xIn) e.xIn.value = fmt(p.x);
-      if (document.activeElement !== e.yIn) e.yIn.value = fmt(p.y);
+      if (document.activeElement !== e.xIn) e.xIn.value = inVal(p.x);
+      if (document.activeElement !== e.yIn) e.yIn.value = inVal(p.y);
       e.rotLab.textContent = `${p.rot || 0}°`;
-      e.size.textContent = s.known ? `${fmt(r.w)} × ${fmt(r.h)} mm` : "rozměr neznámý (chybí obrys?)";
-      e.box.title = `${b.name}: X ${fmt(p.x)} mm, Y ${fmt(p.y)} mm, ${p.rot || 0}°` + (bad ? ` – ${probs[b.id].join(", ")}` : "");
+      e.size.textContent = s.known ? `${fmt(r.w)} × ${fmt(r.h, "mm")}` : "rozměr neznámý (chybí obrys?)";
+      e.box.title = `${b.name}: X ${fmt(p.x, "mm")}, Y ${fmt(p.y, "mm")}, ${p.rot || 0}°` + (bad ? ` – ${probs[b.id].join(", ")}` : "");
     }
   }
   function buildBoards() {
@@ -253,9 +267,9 @@ function cwLayoutEditor(opts) {
         head.append(e.num, e.name, e.size);
         const ctr = mk("div", "le-row-ctr");
         const xl = mk("label", "le-xy"); xl.append("X");
-        e.xIn = mk("input"); e.xIn.inputMode = "decimal"; e.xIn.setAttribute("aria-label", `X desky ${b.name} [mm]`); xl.append(e.xIn);
+        e.xIn = numInput(); e.xIn.setAttribute("aria-label", `X desky ${b.name} [mm]`); xl.append(e.xIn);
         const yl = mk("label", "le-xy"); yl.append("Y");
-        e.yIn = mk("input"); e.yIn.inputMode = "decimal"; e.yIn.setAttribute("aria-label", `Y desky ${b.name} [mm]`); yl.append(e.yIn);
+        e.yIn = numInput(); e.yIn.setAttribute("aria-label", `Y desky ${b.name} [mm]`); yl.append(e.yIn);
         e.rotLab = mk("span", "le-rot", "0°");
         const rb = mk("button", "btn sm", "↻ 90°"); rb.type = "button"; rb.title = "Otočit o 90°";
         rb.setAttribute("aria-label", `Otočit desku ${b.name} o 90°`);
@@ -278,6 +292,7 @@ function cwLayoutEditor(opts) {
           inp.addEventListener("change", commit);
           inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); commit(); } });
           inp.addEventListener("focus", () => select(b.id, false));
+          inp.addEventListener("blur", () => renderStage()); // KA-01: "12.5" typed -> "12,5" once left
         };
         onNum("x", e.xIn); onNum("y", e.yIn);
         boardEls.set(b.id, e);
@@ -304,7 +319,7 @@ function cwLayoutEditor(opts) {
     const st = S.stock;
     if (st && (st.w > LE_AREA.w + 1e-9 || st.h > LE_AREA.h + 1e-9) && !msgs.some((m) => m && m.code === "stock_large")) {
       msgs.push({ level: "warning", code: "stock_large",
-        message: `Cuprextit ${fmt(st.w)} × ${fmt(st.h)} mm je větší než pracovní plocha Carvery (${LE_AREA.w} × ${LE_AREA.h} mm) – frézovat se bude jen část.` });
+        message: `Cuprextit ${fmt(st.w)} × ${fmt(st.h, "mm")} je větší než pracovní plocha Carvery (${LE_AREA.w} × ${LE_AREA.h}\u00a0mm) – frézovat se bude jen část.` });
     }
     const items = (typeof messageItems === "function") ? messageItems(msgs) : [];
     msgBox.replaceChildren(...items);
@@ -324,9 +339,9 @@ function cwLayoutEditor(opts) {
     const custom = S.custom;
     wLab.classList.toggle("hidden", !custom); hLab.classList.toggle("hidden", !custom);
     // an invalid size stays in the fields (with the error) until fixed – not overwritten by the saved one
-    if (document.activeElement !== wIn && !S.inputError) wIn.value = st ? fmt(st.w) : "";
-    if (document.activeElement !== hIn && !S.inputError) hIn.value = st ? fmt(st.h) : "";
-    if (document.activeElement !== spIn) spIn.value = fmt(S.spacing);
+    if (document.activeElement !== wIn && !S.inputError) wIn.value = st ? inVal(st.w) : "";
+    if (document.activeElement !== hIn && !S.inputError) hIn.value = st ? inVal(st.h) : "";
+    if (document.activeElement !== spIn) spIn.value = inVal(S.spacing);
     bAuto.disabled = !st || S.busy;
     bAuto.title = st ? "Rozmístí desky tak, aby se vešly (může je otočit)" : "Nejdřív vyber rozměr cuprextitu";
   }
@@ -541,8 +556,8 @@ function cwLayoutEditor(opts) {
     markStock(hIn, !hEmpty && !okSize(h));
     if (!okSize(w) || !okSize(h)) {
       S.inputError = wEmpty || hEmpty
-        ? `Zadej šířku i výšku cuprextitu (${LE_STOCK_MIN} až ${LE_STOCK_MAX} mm).`
-        : `Šířka i výška cuprextitu musí být ${LE_STOCK_MIN} až ${LE_STOCK_MAX} mm.`;
+        ? `Zadej šířku i výšku cuprextitu (${LE_STOCK_MIN} až ${fmt(LE_STOCK_MAX, "mm")}).`
+        : `Šířka i výška cuprextitu musí být ${LE_STOCK_MIN} až ${fmt(LE_STOCK_MAX, "mm")} (desetinná čárka i tečka).`;
       setSave("✗ " + S.inputError, "err");
       notifyState();
       return;
@@ -567,9 +582,11 @@ function cwLayoutEditor(opts) {
   }
   wIn.addEventListener("change", onStockInput);
   hIn.addEventListener("change", onStockInput);
+  // KA-01: a value typed with a dot is shown with the decimal comma once the field is left
+  for (const inp of [wIn, hIn, spIn]) inp.addEventListener("blur", () => setTimeout(renderTools, 0));
   spIn.addEventListener("change", () => {
     const v = parseNum(spIn.value);
-    if (!(v >= 0) || v > 50) { spIn.value = fmt(S.spacing); return; }
+    if (!(v >= 0) || v > 50) { spIn.value = inVal(S.spacing); return; }
     S.spacing = v;
     changed();
   });
@@ -584,7 +601,7 @@ function cwLayoutEditor(opts) {
       const { job, msgs } = unpack(r);
       const fits = r && (r.fits !== undefined ? r.fits : (job && job.fits));
       S.msgs = msgs.slice();
-      if (fits === false) S.msgs.unshift({ level: "error", message: `Desky se na cuprextit ${fmt(S.stock.w)} × ${fmt(S.stock.h)} mm nevejdou – zvětši rozměr nebo uber kusy. Rozmístění zůstalo beze změny.` });
+      if (fits === false) S.msgs.unshift({ level: "error", message: `Desky se na cuprextit ${fmt(S.stock.w)} × ${fmt(S.stock.h, "mm")} nevejdou – zvětši rozměr nebo uber kusy. Rozmístění zůstalo beze změny.` });
       else if (fits === true && !msgs.length) S.msgs.unshift({ level: "info", message: "Všechny desky se vejdou." });
       S.rev++; S.savedRev = S.rev; S.error = "";
       if (job && job.id) { sync(job, true); opts.onJob && opts.onJob(job); }

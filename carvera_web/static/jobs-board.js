@@ -131,6 +131,20 @@ async function jbAddBoard(jobId, files, setStatus, extra) {
   return r && r.job && r.job.id ? r.job : r;
 }
 
+// ---------------------------------------------------------------- numbers (KA-01)
+// app.js window.cwNum (cs-CZ: decimal comma, true minus, non-breaking space before the unit); a plain
+// fallback only for a page where app.js did not load
+const JB_NUM_FALLBACK = {
+  parse: (v) => { const n = Number(String(v ?? "").trim().replace(",", ".")); return String(v ?? "").trim() && Number.isFinite(n) ? n : NaN; },
+  format: (v, o = {}) => (typeof v === "number" && Number.isFinite(v) ? String(+v.toFixed(o.max ?? 3)) + (o.unit ? "\u00a0" + o.unit : "") : "–"),
+  input: (v) => (typeof v === "number" && Number.isFinite(v) ? String(v) : ""),
+};
+function jbNum() { return window.cwNum || JB_NUM_FALLBACK; }
+// "12,5" / "−0,1 mm" (max fraction digits, optional unit)
+function jbN(v, max = 3, unit = "") { return jbNum().format(+v, { max, unit }); }
+// stock "100 × 70 mm"
+function jbStockText(st) { return st && st.w > 0 && st.h > 0 ? `${jbN(+st.w, 2)} × ${jbN(+st.h, 2, "mm")}` : ""; }
+
 // ---------------------------------------------------------------- board helpers
 function jbBoards(j) { return j && Array.isArray(j.boards) ? j.boards : null; }
 function jbFiles(b) { return (b && b.files) || {}; }
@@ -143,8 +157,7 @@ function jbHasBack(b) { return !!jbFiles(b).back; }
 function jbSizeText(b) {
   const s = b && b.size;
   if (!s || !(s.w > 0) || !(s.h > 0)) return "";
-  const f = (v) => (Math.round(v * 10) / 10).toLocaleString(LOCALE);
-  return `${f(s.w)} × ${f(s.h)} mm`;
+  return `${jbN(+s.w, 1)} × ${jbN(+s.h, 1, "mm")}`;
 }
 function jbBoardSig(b) { return JSON.stringify([b.name, b.size, b.files, b.copies]); }
 function jbHash(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
@@ -588,13 +601,14 @@ function jbBuildCard(j, b) {
   // number of pieces of this design: [−] N [+]
   const minus = el("button", { type: "button", class: "btn sm jb-cnt-b", "aria-label": "O kus méně", title: "O kus méně" }, "−");
   const plus = el("button", { type: "button", class: "btn sm jb-cnt-b", "aria-label": "O kus víc", title: "O kus víc" }, "+");
-  c.cntIn = el("input", { type: "number", class: "jb-cnt-in", min: "1", max: "50", step: "1", inputmode: "numeric",
+  // KA-01: type=text (type=number rejects "2," / spaces in some browsers and its spinner duplicates [−] [+])
+  c.cntIn = el("input", { type: "text", class: "jb-cnt-in", inputmode: "numeric", autocomplete: "off", maxlength: "4",
     "aria-label": `Počet kusů desky ${b.name}` });
   c.cntNote = el("span", { class: "hint jb-cnt-note" });
   c.cntMsg = el("div", { class: "hint jb-cnt-msg hidden" });
   minus.onclick = () => jbSetCount(c, jbPieces(c.board) - 1);
   plus.onclick = () => jbSetCount(c, jbPieces(c.board) + 1);
-  c.cntIn.addEventListener("change", () => jbSetCount(c, Math.round(+c.cntIn.value)));
+  c.cntIn.addEventListener("change", () => jbSetCount(c, jbCountOf(c.cntIn.value)));
   c.cntIn.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); c.cntIn.blur(); } });
   c.cntMinus = minus; c.cntPlus = plus;
   c.count = el("div", { class: "jb-count", title: "Kolik stejných desek se vyfrézuje z jednoho cuprextitu" },
@@ -693,6 +707,8 @@ function jbFillCount(c, j, b) {
   c.cntMsg.classList.toggle("hidden", !msg);
   c.cntMsg.classList.toggle("bad", !!c.cntErr);
 }
+// "3" -> 3; "2,5" / "abc" / "" -> NaN (the field goes back to the current count)
+function jbCountOf(v) { const n = jbNum().parse(v); return Number.isInteger(n) ? n : NaN; }
 async function jbSetCount(c, n) {
   const b = c.board;
   if (!b || !Number.isFinite(n)) { if (currentJob) jbFillCount(c, currentJob, b); return; }
@@ -705,7 +721,7 @@ async function jbSetCount(c, n) {
     if (r && r.fits === false) {
       const st = (jbUnwrap(r) || {}).stock;
       const ov = (r.overflow || []).length;
-      c.cntErr = `Všechny kusy se na cuprextit${st ? ` ${st.w} × ${st.h} mm` : ""} nevejdou${ov ? ` (${ov} ${ov === 1 ? "deska leží" : ov < 5 ? "desky leží" : "desek leží"} vpravo mimo něj)` : ""} – v kroku 3 zvětši rozměr nebo kusy uber.`;
+      c.cntErr = `Všechny kusy se na cuprextit${jbStockText(st) ? " " + jbStockText(st) : ""} nevejdou${ov ? ` (${ov} ${ov === 1 ? "deska leží" : ov < 5 ? "desky leží" : "desek leží"} vpravo mimo něj)` : ""} – v kroku 3 zvětši rozměr nebo kusy uber.`;
       c.cntErrStock = JSON.stringify((jbUnwrap(r) || {}).stock || null);
     }
     if (n > 1) JB.open.layout = true; // show where the copies went
@@ -826,7 +842,7 @@ function jbSteps(j) {
   const sizes = j.drill_sizes || [];
   if (!unlocked) { st.tools = "lock"; sum.tools = "Nejdřív nahraj podklady (krok 1)."; }
   else {
-    const chosen = [...document.querySelectorAll("#drill-avail input:checked")].map((c) => c.value + " mm");
+    const chosen = [...document.querySelectorAll("#drill-avail input:checked")].map((c) => jbN(+c.value, 3, "mm"));
     const iso = jbToolName("isolation");
     st.tools = sizes.length && !chosen.length ? "miss" : (changed.has("tools") || changed.has("drills_available")) ? "chg" : "ok";
     sum.tools = [sizes.length ? `${sizes.length} ${jbPlural(sizes.length, "průměr", "průměry", "průměrů")} děr` + (chosen.length ? `, vrtáky ${chosen.join(", ")}` : " – vyber vrtáky") : "bez děr",
@@ -838,12 +854,12 @@ function jbSteps(j) {
   if (!unlocked || !boards.length) { st.layout = "lock"; sum.layout = "Nejdřív nahraj podklady (krok 1)."; }
   else if (multi || j.double_sided) {
     st.layout = !stock || layoutErr ? "warn" : "ok";
-    sum.layout = stock ? `${jbCountText(j)} na cuprextitu ${j.stock.w} × ${j.stock.h} mm` + (layoutErr ? " – desky se překrývají nebo jsou mimo" : "")
+    sum.layout = stock ? `${jbCountText(j)} na cuprextitu ${jbStockText(j.stock)}` + (layoutErr ? " – desky se překrývají nebo jsou mimo" : "")
       : `Nastav rozměr cuprextitu a rozmísti ${multi ? "desky" : "desku"}.`;
   } else {
     st.layout = stock && layoutErr ? "warn" : "ok";
     const sz = jbSizeText(boards[0]);
-    sum.layout = `1 deska${sz ? ", " + sz : ""}, počátek v levém dolním rohu` + (stock ? ` · cuprextit ${j.stock.w} × ${j.stock.h} mm` : "");
+    sum.layout = `1 deska${sz ? ", " + sz : ""}, počátek v levém dolním rohu` + (stock ? ` · cuprextit ${jbStockText(j.stock)}` : "");
   }
   if (layoutDirty && st.layout !== "lock") {
     const le = typeof JB.layout.lastError === "function" ? JB.layout.lastError() : "";
@@ -1226,7 +1242,7 @@ function jbFmtDur(s) {
 }
 function jbFmtLen(mm) {
   if (!(mm >= 0)) return "–";
-  return mm >= 1000 ? `${(mm / 1000).toLocaleString(LOCALE, { maximumFractionDigits: 2 })} m` : `${Math.round(mm).toLocaleString(LOCALE)} mm`;
+  return mm >= 1000 ? jbN(mm / 1000, 2, "m") : jbN(Math.round(mm), 0, "mm");
 }
 function jbStatsNode(stats) {
   if (!stats || typeof stats !== "object") return null;
@@ -1236,8 +1252,8 @@ function jbStatsNode(stats) {
   if (stats.est_time_s > 0) kv.push(["Odhad času", jbFmtDur(stats.est_time_s)]);
   const total = tools.reduce((a, t) => a + (+t.cut_length_mm || 0), 0);
   if (total > 0) kv.push(["Délka řezu celkem", jbFmtLen(total)]);
-  if (tools.length) kv.push(["Nástrojů", String(tools.length)]);
-  if (stats.tool_changes > 0) kv.push(["Výměn nástroje", String(stats.tool_changes)]);
+  if (tools.length) kv.push(["Nástrojů", jbN(tools.length, 0)]);
+  if (stats.tool_changes > 0) kv.push(["Výměn nástroje", jbN(+stats.tool_changes, 0)]);
   if (kv.length) kids.push(el("div", { class: "jb-stats" }, ...kv.map(([k, v]) => el("div", { class: "stat" }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v })))));
   if (tools.length) {
     kids.push(el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" },
@@ -1247,7 +1263,7 @@ function jbStatsNode(stats) {
         el("td", {}, Number.isInteger(t.number) ? el("span", { class: "tno", text: `T${t.number}` }) : "–"),
         el("td", {}, el("b", { text: String(t.name || "–") })),
         el("td", { class: "num", text: +t.cut_length_mm > 0 ? jbFmtLen(+t.cut_length_mm) : "–" }),
-        el("td", { class: "num", text: t.plunges != null ? String(t.plunges) : "–" }),
+        el("td", { class: "num", text: t.plunges != null ? jbN(+t.plunges, 0) : "–" }),
         el("td", { class: "num", text: (t.cut_time_s || t.est_time_s) > 0 ? jbFmtDur(t.cut_time_s || t.est_time_s) : "–" })))))));
   }
   return kids.length ? el("div", { class: "jb-statsbox" }, ...kids) : null;
