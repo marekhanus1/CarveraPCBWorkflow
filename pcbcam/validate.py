@@ -497,10 +497,10 @@ def _read_drill(msgs: Messages, path, name: str | None) -> DrillData | None:
         msgs.error("drill_coords", f"Vrtání: nesmyslně velké souřadnice děr (až {cz_num(d.max_abs, 0)} mm) – špatný formát "
                                    f"čísel nebo jednotky. Exportuj vrtání znovu (jednotky mm, formát Desítkový).")
     if _drill_kind(d, name) is True:
-        msgs.warning("npth_missing", f"Vrtání: {shown} obsahuje jen pokovené díry (PTH) – nepokovené díry (NPTH, "
-                                     f"např. montážní) KiCad ukládá do samostatného souboru *-NPTH.drl a ty se "
-                                     f"nevyvrtají. Pokud deska NPTH díry má, exportuj vrtání s volbou "
-                                     f"„PTH a NPTH v jednom souboru“.")
+        # JQ-10: information only (most boards have no NPTH holes) – a warning on nearly every board hid the
+        # warnings that matter
+        msgs.info("npth_missing", f"Nahrán jen PTH soubor vrtání ({shown}) – montážní díry (NPTH) se nevyvrtají. "
+                                  f"Pokud je deska má, přidej *-NPTH.drl.")
     return d
 
 

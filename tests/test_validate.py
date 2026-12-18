@@ -168,7 +168,11 @@ def test_hole_without_copper_is_a_warning_except_npth():
 
 
 def test_npth_hint_for_pth_only_file():
-    assert "npth_missing" in codes(check_inputs(FRONT, OUTLINE, DRILL), "warning")
+    # JQ-10: info, not a warning (short text pointing at *-NPTH.drl)
+    c = check_inputs(FRONT, OUTLINE, DRILL)
+    assert "npth_missing" in codes(c, "info") and "npth_missing" not in codes(c, "warning")
+    [m] = [m for m in c.messages.to_list() if m["code"] == "npth_missing"]
+    assert "jen PTH" in m["message"] and "*-NPTH.drl" in m["message"] and len(m["message"]) < 160
 
 
 def test_copper_outside_outline_is_a_warning():

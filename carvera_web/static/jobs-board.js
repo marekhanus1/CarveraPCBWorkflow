@@ -535,9 +535,12 @@ function jbChecklist(j, b) {
     state: f.outline ? "ok" : "warn", note: f.outline ? "" : "chybí – deska se nevyřízne a neznáme její rozměr" });
   rows.push({ key: "pth", label: "Vrtání PTH", files: pth.map((d) => ({ name: d.name, role: jbDrillKind(d) === "mixed" ? "drill:mixed" : "drill:pth", mixed: jbDrillKind(d) === "mixed" })),
     upload: "pth", state: pth.length ? "ok" : "opt", note: pth.length ? "" : "chybí (volitelné) – deska nemá pokovené díry?" });
+  // JQ-10: only a PTH file uploaded (finding npth_missing, info) -> the row says it and offers "nahrát NPTH"
+  const pthOnly = !npth.length && (Array.isArray(b && b.checks) ? b.checks : []).some((c) => c && c.code === "npth_missing");
   rows.push({ key: "npth", label: "Vrtání NPTH", files: npth.map((d) => ({ name: d.name, role: "drill:npth" })),
-    upload: "npth", state: npth.length ? "ok" : "opt",
-    note: npth.length ? "" : (pth.some((d) => jbDrillKind(d) === "mixed") ? "v jednom souboru s PTH" : "chybí (volitelné) – jen pro montážní díry") });
+    upload: "npth", state: npth.length ? "ok" : "opt", upLabel: pthOnly ? "nahrát NPTH" : "",
+    note: npth.length ? "" : (pth.some((d) => jbDrillKind(d) === "mixed") ? "v jednom souboru s PTH"
+      : pthOnly ? "nahrán jen PTH – montážní díry se nevyvrtají; má-li je deska, nahraj *-NPTH.drl" : "chybí (volitelné) – jen pro montážní díry") });
   if (!dbl && !f.back) rows.push({ key: "back", label: "Zadní měď", files: [], upload: "back", state: "opt", note: "jen pro oboustranné desky", minor: true });
   // V4-03: a file that is there but unusable (empty / unreadable / wrong layer …) is not a green ✓
   const errs = jbChecks(b).filter((c) => c.level === "error");
@@ -553,8 +556,8 @@ function jbChecklist(j, b) {
   return rows;
 }
 // findings of the input check run after import (pcbcam.validate.check_inputs); the checklist rows
-// already say what is missing, the "PTH only" hint is just information
-const JB_CHECK_SKIP = new Set(["outline_missing", "board_size", "origin_shifted"]);
+// already say what is missing – also the "PTH only" information (JQ-10: the NPTH row offers the upload)
+const JB_CHECK_SKIP = new Set(["outline_missing", "board_size", "origin_shifted", "npth_missing"]);
 const JB_CHECK_INFO = new Set(["npth_missing"]);
 function jbChecks(b) {
   return (Array.isArray(b && b.checks) ? b.checks : []).filter((c) => c && c.message && !JB_CHECK_SKIP.has(c.code))
@@ -695,7 +698,7 @@ function jbFillChecklist(c, j, b) {
     const note = el("span", { class: "ck-note", text: r.note || "" });
     // replace / add just this file
     const inp = el("input", { type: "file", class: "vh", accept: JB_UPLOAD_ACCEPT[r.upload] });
-    const upLab = el("label", { class: "btn ghost sm ck-up" + (busy ? " disabled" : "") }, r.files.length ? "změnit" : "nahrát", inp);
+    const upLab = el("label", { class: "btn ghost sm ck-up" + (busy ? " disabled" : "") }, r.files.length ? "změnit" : (r.upLabel || "nahrát"), inp);
     inp.disabled = busy;
     inp.addEventListener("change", async () => {
       const file = inp.files && inp.files[0];
