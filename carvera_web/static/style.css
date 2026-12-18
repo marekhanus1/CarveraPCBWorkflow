@@ -1036,10 +1036,26 @@ details.notes > .warnings .warn > svg { position: absolute; left: 12px; top: 5px
   input[type=text], input[type=search], input[type=number], input:not([type]), input[inputmode], select, textarea,
   select.ck-role, #view-kalkulacka input.vb-in-big, .jb-count .jb-cnt-in { font-size: 16px; }
 }
+/* KA-09: touch targets ≥ 44 px on touch screens only – the desktop (fine pointer) keeps its compact sizes;
+   neighbouring targets in rows ≥ 8 px apart */
 @media (pointer: coarse) {
-  .btn { min-height: 36px; }
-  .btn.sm { min-height: 32px; }
-  details.notes > summary { min-height: 36px; }
+  .btn, .btn.sm, .btn.lg, .banner .btn.sm, .attn .tc-beep-btn { min-height: 44px; }
+  .btn.icon-btn, .btn.sm.icon-btn, .banner .btn.sm.icon-btn, .topbar .btn { min-width: 44px; flex-shrink: 0; }
+  .nav button, .side-bottom button, .ps-head, .pv-tog { min-height: 44px; }
+  .seg button { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  .linkbtn { min-height: 44px; }
+  .check, .drills label, label:has(> input[type=checkbox]), label:has(> input[type=radio]) { min-height: 44px; align-items: center; }
+  .check input { margin-top: 0; }
+  summary { min-height: 44px; padding-block: 10px; box-sizing: border-box; }
+  .rowact, .tf-offer { gap: 8px; }
+  #tool-form .tf-adv > summary { padding-block: 12px; }
+}
+/* LH-06: three row actions (✓ výchozí, upravit, smazat) stay next to the name in the card layout (LH-07) */
+@media (max-width: 960px) {
+  #view-library table.tbl.lib-table td.nm { flex-basis: calc(100% - 190px); }
+}
+@media (max-width: 960px) and (pointer: coarse) {
+  #view-library table.tbl.lib-table td.nm { flex-basis: calc(100% - 220px); }
 }
 .warn.err details.notes-plain { margin-top: 2px; }
 .warn.err details.notes-plain > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--muted); font-weight: 500; padding: 2px 0; }
