@@ -1579,7 +1579,7 @@ function showView(name, opts = {}) {
   $("page-title").replaceChildren(...(short ? [el("span", { class: "t-full", text: title }), el("span", { class: "t-short", text: short })] : [title]));
   $("crumb").textContent = TITLES[name][1] || `${machineName(snap)} · přehled`;
   if (changed) window.scrollTo(0, 0);
-  if (name === "jobs") { refreshJobList(); loadLibrary(); }
+  if (name === "jobs") { refreshJobList(); loadLibrary(); if (!selectedJobId && !currentJob && !/^#jobs\//.test(location.hash)) renderJobHowTo(true); }
   if (name === "library") loadLibrary();
   if (name === "chyby") { refreshFeedback(); if (fbSelectedId) loadFeedback(fbSelectedId); }
   if (name === "status") refreshFbMini();
@@ -2178,11 +2178,32 @@ function renderJobError(j) {
   if (detail) box.append(el("pre", { text: detail }));
 }
 
+// FT-01: nothing selected -> how a board gets milled, in 3 steps, with the primary "Nový PCB job"
+function renderJobHowTo(show) {
+  let box = $("job-howto");
+  if (!box && show) {
+    const step = (n, title, text) => el("li", {}, el("span", { class: "ht-n", "aria-hidden": "true", text: String(n) }),
+      el("span", { class: "ht-t" }, el("b", { text: title }), el("span", { class: "hint", text })));
+    box = el("div", { id: "job-howto", class: "job-howto" },
+      el("h2", { text: "Jak se frézuje deska ve 3 krocích" }),
+      el("ol", { class: "ht-steps" },
+        step(1, "Nahraj export z KiCadu", "Gerbery (F.Cu, Edge.Cuts) a vrtání – nejlépe jako ZIP. Hub sám pozná, co je co."),
+        step(2, "Zkontroluj a vygeneruj", "Nástroje a vrtáky, rozmístění na cuprextitu, pak „Vygenerovat G-code“."),
+        step(3, "Odešli na SD a spusť v Controlleru", "„Odeslat do Carvery“ – v Controlleru nastav počátek (levý dolní roh desky), spusť a měň nástroje.")),
+      el("div", { class: "btnrow" },
+        el("button", { type: "button", class: "btn primary", onclick: () => createJob("pcb") }, icon("plus"), "Nový PCB job"),
+        el("span", { class: "hint", text: "nebo vyber job vlevo" })));
+    $("job-empty").after(box);
+  }
+  if (box) box.classList.toggle("hidden", !show);
+  $("job-empty").classList.toggle("hidden", show || !!currentJob);
+}
 function renderJob(resetForm = false) {
   const j = currentJob;
   $("job-empty").classList.toggle("hidden", !!j);
   $("job-body").classList.toggle("hidden", !j);
   $("job-empty-text").textContent = selectedJobId && !j ? "Načítám job…" : "Vyber job vlevo nebo vytvoř nový.";
+  renderJobHowTo(!j && !selectedJobId);
   updateTitle();
   if (!j) { markActiveJob(); updateSendButton(); return; }
   $("job-name").textContent = j.name;

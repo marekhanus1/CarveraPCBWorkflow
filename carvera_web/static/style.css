@@ -1107,3 +1107,14 @@ details.drill-adv > .drills { margin-top: 6px; }
 /* KA-10: one inline error pattern for all forms (app.js fieldError) */
 .f-err { margin: 0; font-size: var(--fs-sm-up); font-weight: 500; color: var(--st-alarm-fg); text-transform: none; letter-spacing: 0; }
 input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--st-alarm); box-shadow: var(--ring-bad); }
+/* FT-01: empty job detail – how a board gets milled */
+.job-howto { padding: 24px 20px; display: flex; flex-direction: column; gap: 14px; }
+.job-howto h2 { margin: 0; font-size: var(--fs-h3); }
+.job-howto .ht-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.job-howto .ht-steps li { display: flex; gap: 12px; align-items: flex-start; }
+.job-howto .ht-n { flex: none; width: 28px; height: 28px; border-radius: var(--radius-round); background: var(--accent-50); color: var(--accent-fg); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.job-howto .ht-t { display: flex; flex-direction: column; gap: 2px; }
+.job-howto .btnrow { align-items: center; }
+/* LH-10: empty Historie – one explanatory card */
+.hs-empty { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.hs-empty p { margin: 0; }

@@ -133,16 +133,20 @@
     refs.hist = el("div", { class: "hs-list" });
     refs.pager = el("div", { class: "hs-pager" });
 
+    refs.empty = el("section", { class: "card hs-empty hidden", role: "status" });
+    refs.grid = el("div", { class: "hs-grid" },
+      card("Strojový čas po měsících", "doba běhu", refs.chart),
+      card("Opotřebení nástrojů", "délka řezu / počet děr vs. limit", refs.tools));
+    refs.histCard = card("Poslední běhy", el("label", { class: "hs-filter", for: "hs-result" }, el("span", { class: "sub", text: "Výsledek" }), refs.resSel),
+      refs.hist, refs.pager);
     root.replaceChildren(el("div", { class: "hs-wrap" },
       el("div", { class: "hs-toolbar" }, seg, refs.custom,
         el("button", { type: "button", class: "btn sm ghost", onclick: () => refreshAll(), "aria-label": "Obnovit" }, "Obnovit")),
       refs.banner,
+      refs.empty,
       refs.tiles,
-      el("div", { class: "hs-grid" },
-        card("Strojový čas po měsících", "doba běhu", refs.chart),
-        card("Opotřebení nástrojů", "délka řezu / počet děr vs. limit", refs.tools)),
-      card("Poslední běhy", el("label", { class: "hs-filter", for: "hs-result" }, el("span", { class: "sub", text: "Výsledek" }), refs.resSel),
-        refs.hist, refs.pager)));
+      refs.grid,
+      refs.histCard));
     syncControls();
   }
   function syncControls() {
@@ -196,7 +200,26 @@
     return el("div", { class: "hs-tile" + (cls ? " " + cls : "") }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v }),
       sub ? el("div", { class: "s", text: sub }) : null);
   }
+  // LH-10: no runs -> one explanatory card instead of zero tiles and three empty cards
+  function renderEmpty(s) {
+    const empty = !!s && n((s.totals || {}).runs) === 0 && !st.result;
+    refs.empty.classList.toggle("hidden", !empty);
+    for (const x of [refs.tiles, refs.grid, refs.histCard]) x.classList.toggle("hidden", empty);
+    if (!empty) return;
+    const go = (hash) => (ctx && typeof ctx.navigate === "function" ? ctx.navigate(hash) : (location.hash = hash));
+    if (st.period === "all") {
+      refs.empty.replaceChildren(el("h2", { text: "Zatím tu nic není" }),
+        el("p", { text: "Každá úloha spuštěná na Carveře se sem zapíše sama – kdy běžela, jak dlouho, jak skončila a kdo ji poslal." }),
+        el("p", { class: "hint", text: "Opotřebení nástrojů se počítá u jobů vytvořených tady v hubu; limit opotřebení nastavíš u nástroje v Nástrojích." }),
+        el("div", { class: "btnrow" }, el("button", { type: "button", class: "btn sm", onclick: () => go("#library") }, "Otevřít Nástroje")));
+    } else {
+      const label = (PERIOD_SUFFIX[st.period] || " za zvolené období").trim();
+      refs.empty.replaceChildren(el("p", { text: `${label.charAt(0).toUpperCase() + label.slice(1)} na Carveře nic neběželo.` }),
+        el("div", { class: "btnrow" }, el("button", { type: "button", class: "btn sm", onclick: () => { st.period = "all"; save(); syncControls(); shown = PAGE; refreshAll(); } }, "Zobrazit vše")));
+    }
+  }
   function renderStats(s) {
+    renderEmpty(s);
     const t = (s && s.totals) || {};
     const runs = n(t.runs), bad = n(t.aborted) + n(t.alarm);
     refs.tiles.replaceChildren(
