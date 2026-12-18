@@ -212,13 +212,50 @@ function personNode(p) {
 }
 
 // ---------------------------------------------------------------- API + CSRF
+// ER-11: server error codes -> one human Czech sentence (pattern of translateLibError). A function gets
+// the server message and may keep its more specific Czech text.
+const KICAD_EXT_RE = /\.(zip|gbr|gtl|gbl|gko|gm1|drl|xln|exc|gbrjob)\b/i;
+const ERR_CZ = {
+  job_not_found: (m) => (/mezitím|smazán/i.test(m) ? m : "Job mezitím někdo smazal."),
+  board_not_found: () => "Deska mezitím z jobu zmizela (někdo ji smazal) – obnov stránku.",
+  invalid_stock: () => "Rozměr cuprextitu musí být 1–1000 mm.",
+  invalid_spacing: () => "Mezera mezi deskami musí být 0–50 mm.",
+  invalid_placement: () => "Poloha desky je mimo povolený rozsah (±2000 mm).",
+  invalid_extension: (m) => (KICAD_EXT_RE.test(m) ? "Tohle jsou podklady z KiCadu – patří do PCB jobu (tlačítko „Nový PCB job“)." : m),
+  invalid_job_id: () => "Odkaz na job je neplatný – vyber job ze seznamu.",
+  invalid_json: () => "Požadavek se nepodařilo zpracovat – obnov stránku a zkus to znovu.",
+  invalid_body: () => "Požadavek se nepodařilo zpracovat – obnov stránku a zkus to znovu.",
+  bad_csrf: () => "Bezpečnostní token vypršel – obnov stránku.",
+  bad_origin: () => "Požadavek přišel z cizí stránky a byl odmítnut – otevři hub přímo.",
+  missing_origin: () => "Prohlížeč neposlal původ požadavku – obnov stránku, případně zkus jiný prohlížeč.",
+  bad_host: () => "Hub je otevřený přes nepovolenou adresu – otevři ho adresou, kterou ti dal správce.",
+  bad_content_type: () => "Požadavek se nepodařilo zpracovat – obnov stránku a zkus to znovu.",
+  internal: () => "Na serveru se něco pokazilo – zkus to znovu; když to nepomůže, nahlas chybu.",
+  client_disconnected: () => "Spojení se přerušilo dřív, než server odpověděl – zkus to znovu.",
+  not_found: (m) => (/SVG/.test(m) ? "Náhled zatím není k dispozici." : m),
+};
+function errText(code, message, status) {
+  const f = code && ERR_CZ[code];
+  if (f) return f(String(message || ""));
+  if (message) return message;
+  return status >= 500 ? `Server vrátil chybu (${status}) – zkus to znovu za chvíli.` : `Požadavek se nepovedl (chyba ${status}).`;
+}
 function apiError(j, status) {
   // {"error": "code", "message": "…"} (older endpoints) or {"error": "Czech message", "code": "code"} (board)
-  const errText = j && typeof j.error === "string" ? j.error : "";
-  const isCode = /^[a-z0-9_]+$/.test(errText);
-  const err = new Error((j && j.message) || (errText && !isCode ? errText : "") || `HTTP ${status}`);
-  err.code = (j && typeof j.code === "string" && j.code) || (j && j.error); err.status = status;
+  const errTextRaw = j && typeof j.error === "string" ? j.error : "";
+  const isCode = /^[a-z0-9_]+$/.test(errTextRaw);
+  const code = (j && typeof j.code === "string" && j.code) || (j && j.error);
+  const err = new Error(errText(code, (j && j.message) || (errTextRaw && !isCode ? errTextRaw : ""), status));
+  err.code = code; err.status = status;
+  if (j && j.message) err.serverMessage = j.message;
   return err;
+}
+// ER-11: the web server did not answer. GET: nothing happened; a change: it may or may not have been done
+function netError(method) {
+  const e = new Error(method === "GET" ? "Web server neodpovídá – zkus to znovu za chvíli."
+    : "Web server neodpovídá – nevím, jestli se akce provedla. Zkontroluj stav a případně to zkus znovu.");
+  e.code = "network";
+  return e;
 }
 let csrfRefreshing = null;
 // New token after a web server restart. Returns true when a fresh token was obtained.
@@ -263,7 +300,8 @@ async function api(method, url, body, retry = {}) {
     r = await fetch(url, opts);
     j = await r.json();
   } catch (e) {
-    throw new Error(r ? `HTTP ${r.status}` : "Web server nedostupný");
+    if (r) throw apiError(null, r.status); // not JSON (proxy / crash page)
+    throw netError(method);
   }
   if (r.status === 403 && j && j.error === "bad_csrf" && !retry.csrf && await refreshCsrf()) {
     return api(method, url, body, Object.assign({}, retry, { csrf: true }));
@@ -308,7 +346,7 @@ function xhrUpload(url, makeFd, onProgress, retried = false) {
       if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) resolve(j);
       else reject(apiError(j, xhr.status));
     };
-    xhr.onerror = () => reject(new Error("Spojení s web serverem selhalo"));
+    xhr.onerror = () => reject(netError("POST"));
     xhr.send(makeFd());
   });
 }
