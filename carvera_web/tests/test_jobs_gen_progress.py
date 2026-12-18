@@ -180,3 +180,31 @@ def test_unique_board_name_helper():
     assert _unique_board_name(meta, "x") == "x"  # copies do not count
     assert _unique_board_name(meta, "jiná") == "jiná"
     assert len(_unique_board_name({"boards": [{"name": "a" * 80}]}, "a" * 80)) <= 80
+
+
+def test_double_sided_sd_names_have_the_side(tmp_path):
+    """V5-08: the SD files of a double-sided job are <name>_A_top_<time>.nc / <name>_B_bottom_<time>.nc and
+    every output says so before the first send (`sd_pattern`)."""
+    s = _store(tmp_path)
+    jid = _pcb_job(s)
+    meta = json.loads((s.root / jid / "meta.json").read_text())
+    out = s.root / jid / "out"
+    out.mkdir(exist_ok=True)
+    for f in ("Blikac_A_top.nc", "Blikac_B_bottom.nc"):
+        (out / f).write_bytes(b"G90\nM30\n")
+    meta.update(name="Blikač", status="ready", double_sided=True, result={"outputs": [
+        {"file": "Blikac_A_top.nc", "side": "top", "title": "A"}, {"file": "Blikac_B_bottom.nc", "side": "bottom", "title": "B"}]})
+    meta["result_selection"] = meta.get("selection")
+    (s.root / jid / "meta.json").write_text(json.dumps(meta))
+    j = s.get(jid)
+    assert [o["sd_pattern"] for o in j["outputs"]] == ["Blikac_A_top_RRRRMMDD-HHMMSS.nc", "Blikac_B_bottom_RRRRMMDD-HHMMSS.nc"]
+    for i, o in enumerate(j["outputs"]):
+        _p, name, _info = s.stage_for_sd(jid, i)
+        assert name.startswith(o["sd_pattern"].split("RRRR")[0]) and name.endswith(".nc")
+
+
+def test_single_output_sd_pattern(tmp_path):
+    from carvera_web.jobs import _sd_base
+
+    assert _sd_base({"name": "Deska"}, [{"side": None}], 0) == "Deska"
+    assert _sd_base({"name": "x", "id": "j"}, [{"side": None}, {"side": None}, {"side": None}], 2).endswith(" 3")

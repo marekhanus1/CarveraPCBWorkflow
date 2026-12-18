@@ -408,6 +408,20 @@ function jbRender(j, reset) {
     JB.layout.update(j);
   }
   jbRenderDouble(j);
+  jbSdNames(j);
+}
+// V5-08: a double-sided job sends two files – "Soubor na SD" (job header, set by app.js from sd_stem) and
+// the send hint show the real per-side names (<name>_A_top_… / <name>_B_bottom_…, `sd_pattern` of the outputs)
+function jbSdNames(j) {
+  const outs = jbOutputs(j) || [];
+  const pats = outs.map((o) => String(o.sd_pattern || "")).filter(Boolean);
+  if (pats.length < 2) return;
+  const full = pats.join(" · ");
+  // header: short ("Blink_A_top_… · Blink_B_bottom_…"), the full pattern in the tooltip
+  const short = pats.map((p) => p.replace(/_RRRRMMDD-HHMMSS\.nc$/, "_…")).join(" · ");
+  const h = $("job-sd-name"), sh = $("send-sd-name");
+  if (h) { h.textContent = short; h.title = full; }
+  if (sh) { sh.textContent = full; sh.title = full; }
 }
 
 // import messages that the checklist shows live (they would go stale after a fix)
@@ -1413,9 +1427,11 @@ function jbRenderOutputs(j) {
   if (j.double_sided && outs.length === 2) {
     // the same sequential flow as the summary: side A, flip, side B; one "Stáhnout ▾" for both programs
     const st = (n) => { const u = jbLastSend(j, n); return u ? el("span", { class: "hint", text: ` · ${jbSentText(u)}` }) : ""; };
+    // V5-08: the SD file of each side (last send, else the name pattern)
+    const sdLine = (n) => { const o = outs[n] || {}, t = String(o.sd_name || o.sd_pattern || ""); return t ? el("div", { class: "hint mono jb-sdname", title: t, text: t }) : ""; };
     kids.push(el("ol", { class: "jb-order" },
-      el("li", {}, el("b", { text: "1. Strana A – horní" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky.", st(0)),
-      el("li", {}, el("b", { text: "2. Strana B – spodní" }), ` – desku překlop ${jbFlipText(j.flip_axis)}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`, st(1))));
+      el("li", {}, el("b", { text: "1. Strana A – horní" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky.", st(0), sdLine(0)),
+      el("li", {}, el("b", { text: "2. Strana B – spodní" }), ` – desku překlop ${jbFlipText(j.flip_axis)}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`, st(1), sdLine(1))));
     kids.push(el("div", { class: "btnrow" }, jbDownloadMenu(j, outs)));
   } else kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
     // the primary "Odeslat" buttons (one per program) are in the summary under the job header / in step 5 –
@@ -1425,7 +1441,7 @@ function jbRenderOutputs(j) {
       el("span", { class: "le-num-badge", text: String(i + 1) }),
       el("div", { class: "jb-out-body" },
         el("div", {}, el("b", { text: jbOutputTitle(o, i) }), ...(side && side !== jbOutputTitle(o, i) ? [el("span", { class: "chip plain info jb-side", text: side })] : [])),
-        el("div", { class: "hint mono", text: String(o.sd_name || o.file || "") })),
+        el("div", { class: "hint mono", text: String(o.sd_name || o.sd_pattern || o.file || "") })),
       el("div", { class: "btnrow" },
         el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout")));
   })));

@@ -722,6 +722,17 @@ def _merge_stats(stats: list) -> dict | None:
 SAME_DIAMETER_MM = 0.01  # = pcbcam.job.DIAMETER_TOL_MM: inch files give 1.001 mm for a 1 mm hole
 
 
+def _sd_base(meta: dict, outs: list, output: int) -> str:
+    """Base of the SD file name of program `output`: the job name; a double-sided job adds the side as
+    the files and the page call it – <name>_A_top_<time>.nc / <name>_B_bottom_<time>.nc (V5-08)."""
+    base = meta.get("name") or ""
+    if len(outs) > 1:
+        side = str(outs[output].get("side") or "") if output < len(outs) else ""
+        part = "%s_%s" % ("AB"[output], side) if output < 2 and side else str(output + 1)
+        base = "%s %s" % (core.sd_stem(base, fallback=meta.get("id") or "job")[:32], part)
+    return base
+
+
 def _unique_board_name(meta: dict, name: str) -> str:
     """V5-10: a new board named like a design already in the job gets "test 2", "test 3" … (copies
     are "test (2)"; a rename by the user may still repeat a name)."""
@@ -1176,6 +1187,8 @@ class JobStore:
             outs = [dict(o) for o in _result_outputs(m.get("result"))] if m.get("ready") else []
         for i, o in enumerate(outs):
             o["index"] = i
+            # V5-08: what the SD file of this program will be called (the time is filled in on send)
+            o["sd_pattern"] = core.sd_stem(_sd_base(m, outs, i), fallback=m["id"]) + "_RRRRMMDD-HHMMSS.nc"
             o["sd_name"] = None
             for u in reversed(m.get("uploads") or []):
                 if int(u.get("output") or 0) == i and u.get("status") in ("uploading", "done", "unknown"):
@@ -2715,12 +2728,8 @@ class JobStore:
             self._sweep_staging()
             listing = os.listdir(staging)
             taken = self._sd_names | set(listing) | {n[:-3] for n in listing if n.endswith(".lz")}
-            base = meta["name"]
             outs = _result_outputs(meta.get("result")) if meta["type"] == "pcb" else []
-            if len(outs) > 1:  # double-sided: <name>_top_<time>.nc / <name>_bottom_<time>.nc
-                side = str(outs[output].get("side") or output + 1)
-                base = "%s %s" % (core.sd_stem(base, fallback=job_id)[:32], side)
-            name = core.sd_upload_name(base, taken=taken, fallback=job_id)
+            name = core.sd_upload_name(_sd_base(meta, outs, output), taken=taken, fallback=job_id)
             dest = staging / name
             fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # reserve on disk
             self._sd_names.add(name)
