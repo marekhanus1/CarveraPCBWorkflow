@@ -722,6 +722,51 @@ def _merge_stats(stats: list) -> dict | None:
 SAME_DIAMETER_MM = 0.01  # = pcbcam.job.DIAMETER_TOL_MM: inch files give 1.001 mm for a 1 mm hole
 
 
+def _program_rev(meta: dict):
+    """V6-01: identity of the program version that is sent now – the generation time of a PCB job, the
+    upload time of a G-code job's file. An SD upload counts as current only for the same value."""
+    if meta.get("type") == "gcode":
+        g = (meta.get("inputs") or {}).get("gcode")
+        v = g.get("ts") if isinstance(g, dict) else None
+    else:
+        v = meta.get("generate_finished")
+    return float(v) if isinstance(v, (int, float)) else None
+
+
+SENT_STATUSES = ("uploading", "done", "unknown")
+
+
+def _upload_current(u: dict, rev) -> bool:
+    """An upload record is of the current program: same program_rev (records before V6-01: sent after it)."""
+    if rev is None:
+        return True
+    r = u.get("program_rev")
+    if isinstance(r, (int, float)):
+        return abs(float(r) - rev) < 1e-6
+    return float(u.get("ts") or 0) >= rev
+
+
+def _send_state(meta: dict, n_outputs: int, outdated: bool = False) -> dict:
+    """{"outputs": [{"last_send", "sent_current"}], "upload_current", "upload_stale"} – what is on the SD
+    card compared with the job's current program(s). `last_send` = newest upload of the output that is
+    current ({file, remote, ts, status}) or None; `upload_stale` = newest finished upload of an older
+    program version ({file, ts, output}) when no current one replaced it."""
+    rev = _program_rev(meta)
+    ups = [u for u in meta.get("uploads") or [] if isinstance(u, dict) and u.get("status") in SENT_STATUSES]
+    outs, stale = [], None
+    for i in range(n_outputs):
+        mine = [u for u in ups if int(u.get("output") or 0) == i]
+        cur = [u for u in mine if not outdated and _upload_current(u, rev)]
+        last = cur[-1] if cur else None
+        outs.append({"last_send": {k: last.get(k) for k in ("file", "remote", "ts", "status")} if last else None,
+                     "sent_current": bool(last and last.get("status") == "done")})
+        old = [u for u in mine if u.get("status") == "done" and u not in cur]
+        if old and not last and (stale is None or float(old[-1].get("ts") or 0) > stale["ts"]):
+            stale = {"file": old[-1].get("file"), "ts": float(old[-1].get("ts") or 0), "output": i}
+    return {"outputs": outs, "upload_current": bool(outs) and all(o["sent_current"] for o in outs),
+            "upload_stale": stale}
+
+
 def _sd_base(meta: dict, outs: list, output: int) -> str:
     """Base of the SD file name of program `output`: the job name; a double-sided job adds the side as
     the files and the page call it – <name>_A_top_<time>.nc / <name>_B_bottom_<time>.nc (V5-08)."""
@@ -1126,7 +1171,8 @@ class JobStore:
                             "created": mtime, "updated": mtime, "uploads": 0, "last_upload": None,
                             "error": e.message, "created_by": None, "uploaded_by": None, "uploaded_at": None,
                             "cloned_from": None, "double_sided": False, "board_count": 0, "est_time_s": None,
-                            "last_upload_at": None, "last_upload_status": None, "sent": False, "input_files": []})
+                            "last_upload_at": None, "last_upload_status": None, "sent": False, "input_files": [],
+                            "sent_current": False, "upload_stale": None})
                 continue
             stats = (m.get("result") or {}).get("stats") if isinstance(m.get("result"), dict) else None
             out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated",
@@ -1141,9 +1187,21 @@ class JobStore:
                           # JQ-12 "na SD 18:29" chip: time / status of the last send
                           "last_upload_at": (m.get("uploads") or [{}])[-1].get("ts"),
                           "last_upload_status": (m.get("uploads") or [{}])[-1].get("status"),
-                          "sent": any(isinstance(u, dict) and u.get("status") == "done" for u in m.get("uploads") or [])})
+                          "sent": any(isinstance(u, dict) and u.get("status") == "done" for u in m.get("uploads") or [])}
+                       | self._list_send_state(m))
         out.sort(key=lambda j: (j.get("created") or 0, j["id"]), reverse=True)
         return out
+
+    @staticmethod
+    def _list_send_state(m: dict) -> dict:
+        """V6-01 for the job list: is the current program on the SD (`sent_current`), or only an older one
+        (`upload_stale` {file, ts, output})? Without the outdated-selection check (cheap)."""
+        if m.get("type") == "gcode":
+            n = 1 if (m.get("inputs") or {}).get("gcode") else 0
+        else:
+            n = len(_result_outputs(m.get("result"))) if m.get("status") == "ready" else 0
+        st = _send_state(m, n)
+        return {"sent_current": st["upload_current"], "upload_stale": st["upload_stale"]}
 
     def _public(self, meta: dict) -> dict:
         m = self._effective(meta)
@@ -1185,8 +1243,12 @@ class JobStore:
                 if g and m.get("ready") else []
         else:
             outs = [dict(o) for o in _result_outputs(m.get("result"))] if m.get("ready") else []
+        send = _send_state(m, len(outs), outdated=bool(m.get("outdated")))
+        m["upload_current"] = send["upload_current"]
+        m["upload_stale"] = send["upload_stale"]
         for i, o in enumerate(outs):
             o["index"] = i
+            o.update(send["outputs"][i])
             # V5-08: what the SD file of this program will be called (the time is filled in on send)
             o["sd_pattern"] = core.sd_stem(_sd_base(m, outs, i), fallback=m["id"]) + "_RRRRMMDD-HHMMSS.nc"
             o["sd_name"] = None
@@ -2730,6 +2792,7 @@ class JobStore:
             taken = self._sd_names | set(listing) | {n[:-3] for n in listing if n.endswith(".lz")}
             outs = _result_outputs(meta.get("result")) if meta["type"] == "pcb" else []
             name = core.sd_upload_name(_sd_base(meta, outs, output), taken=taken, fallback=job_id)
+            rev = _program_rev(meta)
             dest = staging / name
             fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # reserve on disk
             self._sd_names.add(name)
@@ -2747,7 +2810,7 @@ class JobStore:
         except BaseException:
             self._remove_staged(name)
             raise
-        return dest, name, {"size": size, "sha256": h.hexdigest()}
+        return dest, name, {"size": size, "sha256": h.hexdigest(), "program_rev": rev}
 
     def record_upload(self, job_id: str, entry: dict) -> None:
         with self._lock:

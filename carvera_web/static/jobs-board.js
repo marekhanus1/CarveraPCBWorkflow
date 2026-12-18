@@ -780,7 +780,7 @@ async function jbRemoveBoard(b) {
 
 // ---------------------------------------------------------------- steps: status, summary, open / closed
 const JB_STEP_KEYS = ["src", "tools", "layout", "opts", "gen", "send"];
-const JB_ST = { chg: ["! změněno", "tool"], dirty: ["! neuloženo", "tool"], wait: ["čeká na opravu", "off"], ok: ["✓ hotovo", "idle"], miss: ["! chybí", "alarm"], fix: ["! oprav", "alarm"], err: ["! chyba", "alarm"], warn: ["! zkontroluj", "tool"], lock: ["zamčené", "off"], run: ["generuje se…", "run"], opt: ["volitelné", "off"] };
+const JB_ST = { stale: ["! na SD starší verze", "tool"], chg: ["! změněno", "tool"], dirty: ["! neuloženo", "tool"], wait: ["čeká na opravu", "off"], ok: ["✓ hotovo", "idle"], miss: ["! chybí", "alarm"], fix: ["! oprav", "alarm"], err: ["! chyba", "alarm"], warn: ["! zkontroluj", "tool"], lock: ["zamčené", "off"], run: ["generuje se…", "run"], opt: ["volitelné", "off"] };
 function jbPlural(n, one, few, many) { return n === 1 ? one : n >= 2 && n <= 4 ? few : many; }
 function jbToolName(role) {
   const s = document.querySelector(`[data-tool-role="${role}"]`);
@@ -926,9 +926,27 @@ function jbSteps(j) {
   if (!j.ready) { st.send = "lock"; sum.send = "Nejdřív vygeneruj G-code (krok 5)."; }
   else if (outdated) { st.send = "warn"; sum.send = "G-code neodpovídá nastavení – nejdřív ho vygeneruj znovu (krok 5)."; }
   else {
-    st.send = sent ? "ok" : "";
-    const last = (j.uploads || []).slice(-1)[0];
-    sum.send = last ? `Naposledy ${fmtDate(last.ts)} – ${last.remote}` : "Zatím neodesláno.";
+    // V6-01: "hotovo" only when the CURRENT program (all sides) is on the SD – an upload of an older
+    // version (generated again since) is not it: the Controller still has the old program selected
+    const outs6 = jbOutputs(j) || [];
+    const cur = "upload_current" in j ? !!j.upload_current : sent;
+    const a = jbLastSend(j, 0);
+    const last = outs6.length > 1 ? null : a;
+    if (cur) {
+      st.send = "ok";
+      const l = outs6.length > 1 ? jbLastSend(j, outs6.length - 1) : a;
+      sum.send = l ? `Naposledy ${fmtDate(l.ts)} – ${l.remote || l.file}` : "Odesláno.";
+    } else if (outs6.length > 1 && a && a.status === "done") {
+      st.send = "";
+      sum.send = "Strana A odeslána, zbývá B (po otočení desky).";
+    } else if (last && last.status !== "done") {
+      st.send = "";
+      sum.send = last.status === "uploading" ? "Nahrává se…" : `Přenos ${last.remote || last.file} nepotvrzen – zkontroluj v Controlleru.`;
+    } else if (j.upload_stale) {
+      st.send = "stale";
+      sum.send = `Na SD je starší verze (${jbWhen(j.upload_stale.ts)}) – odešli znovu.`;
+    } else { st.send = ""; sum.send = "Zatím neodesláno."; }
+    jbClearStaleSendMsg(j);
   }
   // which steps are open by default: the first unfinished one + what needs attention
   const auto = {
@@ -1276,8 +1294,8 @@ function jbRenderSummary(j, outdated) {
   $("gen-top").classList.toggle("hidden", !top);
   box.classList.toggle("hidden", !show);
   if (!show) { box.replaceChildren(); JB.sumSig = ""; return; }
-  const last = (j.uploads || []).slice(-1)[0];
-  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last, j.generate_finished, j.double_sided]);
+  const last = jbLastSend(j, 0); // V6-01: only an upload of the current program counts
+  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last, j.generate_finished, j.double_sided, j.upload_stale, (j.uploads || []).slice(-1)[0]]);
   if (sig === JB.sumSig) { jbUpdateSendButtons(); return; }
   JB.sumSig = sig;
   const parts = [];
@@ -1327,13 +1345,27 @@ function jbRenderSummary(j, outdated) {
     kids.push(el("div", { class: "hint jb-gsum-last", title: `Naposledy odesláno ${fmtDate(last.ts)}: ${last.remote || ""} – ${UPT[last.status] || last.status}${who ? ` (${who})` : ""}`,
       text: ["Odesláno " + when, who, UPS[last.status] || String(last.status || "")].filter(Boolean).join(" · ") }));
   }
+  else if (!outdated && j.upload_stale) kids.push(jbStaleLine(j));
   if (outs.length > 1 && j.double_sided) kids.push(el("div", { class: "hint", text: "Pořadí stran a postup otočení desky najdeš v kroku 6." }));
   box.replaceChildren(...kids);
   jbUpdateSendButtons();
 }
 
-// last send of output n of the current G-code (uploads before the last generation belong to older programs)
+// "07:10" today, else "17. 12. 18:29"
+function jbWhen(ts) { return typeof fmtWhen === "function" ? fmtWhen(ts).replace(/^dnes /, "") : fmtDate(ts); }
+// V6-01: the "✓ <file> je v Carveře a vybraný v Controlleru" message under the send button (app.js) must not
+// outlive its program: clear it when that file is not a current upload of this job any more
+function jbClearStaleSendMsg(j) {
+  const m = $("send-msg");
+  if (!m || !/je v Carveře/.test(m.textContent || "")) return;
+  const files = (jbOutputs(j) || []).map((o, i) => { const u = jbLastSend(j, i); return u && u.file; }).filter(Boolean);
+  if (!files.some((f) => m.textContent.includes(f)) && typeof setMsg === "function") setMsg("send-msg", "");
+}
+// last send of output n of the CURRENT program: from the API (`last_send`, V6-01: same program version),
+// older hubs: uploads after the last generation
 function jbLastSend(j, n) {
+  const o = (jbOutputs(j) || [])[n];
+  if (o && "last_send" in o) return o.last_send ? Object.assign({ output: n }, o.last_send) : null;
   const since = +j.generate_finished || 0;
   const ups = (j.uploads || []).filter((u) => u && (+u.output || 0) === n && (+u.ts || 0) >= since && ["uploading", "done", "unknown"].includes(u.status));
   return ups.slice(-1)[0] || null;
@@ -1351,6 +1383,12 @@ function jbDownloadMenu(j, outs) {
     el("div", { class: "jb-dlmenu-list" },
       ...outs.map((o, i) => item(jbOutputDownload(j, i), `Strana ${"AB"[i]}` + ({ "Horní strana": " (horní)", "Spodní strana": " (spodní)" }[jbSideLabel(o, i)] || ""))),
       item(jobUrl(j.id, "/zip"), "Vše jako ZIP")));
+}
+// V6-01: an older program version is on the SD (and selected in the Controller)
+function jbStaleLine(j) {
+  const s = j.upload_stale || {};
+  return el("div", { class: "hint bad jb-gsum-stale", title: s.file ? `Na SD: ${s.file}` : "",
+    text: `! Na SD je starší verze (${jbWhen(s.ts)}) – odešli znovu.` });
 }
 // JA-01: "x" in pcbcam = left <-> right (x -> W - x), i.e. around the vertical axis; "y" = bottom <-> top
 function jbFlipText(axis) { return axis === "y" ? "odspodu nahoru (kolem vodorovné osy)" : "zleva doprava (kolem svislé osy)"; }
@@ -1377,7 +1415,8 @@ function jbDoubleSummary(j, outs, head) {
   const note = "Web jen nahraje soubor na SD – desku otáčíš a úlohu spouštíš ty v Controlleru.";
   if (sent.length) kids.push(el("div", { class: "hint jb-gsum-last jb-sentrow", title: note }, ...sent.flatMap((x, i) => (i ? [" · ", x] : [x]))));
   kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
-  if (!sent.length) kids.push(el("div", { class: "hint jb-gsum-note", text: note }));
+  if (!sent.length && j.upload_stale) kids.push(jbStaleLine(j));
+  else if (!sent.length) kids.push(el("div", { class: "hint jb-gsum-note", text: note }));
   return kids;
 }
 
@@ -1439,10 +1478,16 @@ function jbRenderOutputs(j) {
     // the same sequential flow as the summary: side A, flip, side B; one "Stáhnout ▾" for both programs
     const st = (n) => { const u = jbLastSend(j, n); return u ? el("span", { class: "hint", text: ` · ${jbSentText(u)}` }) : ""; };
     // V5-08: the SD file of each side (last send, else the name pattern)
+    // V6-01: the send buttons here too (the next side to send is primary, the other one plain)
+    const a0 = jbLastSend(j, 0), b0 = jbLastSend(j, 1);
+    const nextSide = !a0 ? 0 : !b0 ? 1 : -1;
+    const sideBtn = (n) => el("div", { class: "btnrow jb-sidesend" }, jbSendBtn(n, n === nextSide ? "btn primary sm" : "btn sm", icon("send"),
+      n === 0 ? "Odeslat stranu A" : "Odeslat stranu B"));
+    const sendA = sideBtn(0), sendB = sideBtn(1);
     const sdLine = (n) => { const o = outs[n] || {}, t = String(o.sd_name || o.sd_pattern || ""); return t ? el("div", { class: "hint mono jb-sdname", title: t, text: t }) : ""; };
     kids.push(el("ol", { class: "jb-order" },
-      el("li", {}, el("b", { text: "1. Strana A – horní" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky.", st(0), sdLine(0)),
-      el("li", {}, el("b", { text: "2. Strana B – spodní" }), ` – desku překlop ${jbFlipText(j.flip_axis)}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`, st(1), sdLine(1))));
+      el("li", {}, el("b", { text: "1. Strana A – horní" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky.", st(0), sdLine(0), sendA),
+      el("li", {}, el("b", { text: "2. Strana B – spodní" }), ` – desku překlop ${jbFlipText(j.flip_axis)}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`, st(1), sdLine(1), sendB)));
     kids.push(el("div", { class: "btnrow" }, jbDownloadMenu(j, outs)));
   } else kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
     // the primary "Odeslat" buttons (one per program) are in the summary under the job header / in step 5 –

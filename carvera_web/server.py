@@ -794,7 +794,8 @@ async def send_to_carvera(request):
     async with lock:
         dest, name, info = await _io(request, store.stage_for_sd, job_id, output)
         entry = {"ts": time.time(), "file": name, "remote": "/sd/gcodes/" + name, "status": "uploading",
-                 "size": info["size"], "sha256": info["sha256"], "output": output}
+                 "size": info["size"], "sha256": info["sha256"], "output": output,
+                 "program_rev": info.get("program_rev")}  # V6-01: which program version went to the SD
         try:
             store.record_upload(job_id, entry)
         except BaseException:

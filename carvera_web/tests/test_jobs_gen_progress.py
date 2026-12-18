@@ -208,3 +208,63 @@ def test_single_output_sd_pattern(tmp_path):
 
     assert _sd_base({"name": "Deska"}, [{"side": None}], 0) == "Deska"
     assert _sd_base({"name": "x", "id": "j"}, [{"side": None}, {"side": None}, {"side": None}], 2).endswith(" 3")
+
+
+def test_upload_current_only_for_the_current_program(tmp_path):
+    """V6-01: an SD upload of an older program version (G-code replaced / generated again) is not "sent"."""
+    async def main():
+        async with Env(tmp_path / "e", fake=True) as env:
+            job = await env.call("POST", "/api/jobs", {"name": "g", "type": "gcode"}, expect=201)
+            jid = job["id"]
+            nc = tmp_path / "x.nc"
+            nc.write_bytes(b"(T1 D=0.8 - drill)\nG90\nT1 M6\nM30\n")
+            await env.upload(jid, "gcode", nc)
+            j = await env.call("GET", "/api/jobs/" + jid)
+            assert j["upload_current"] is False and j["upload_stale"] is None and j["outputs"][0]["last_send"] is None
+            env.set_idle_connected()
+            r = await env.call("POST", "/api/jobs/%s/send" % jid, {})
+            entry = (await env.call("GET", "/api/jobs/" + jid))["uploads"][-1]
+            assert isinstance(entry["program_rev"], float)
+            j = await env.call("GET", "/api/jobs/" + jid)
+            assert j["outputs"][0]["last_send"]["status"] == "uploading" and j["upload_current"] is False
+            env.adapter.step(0)
+            j = await env.call("GET", "/api/jobs/" + jid)
+            assert j["upload_current"] is True and j["outputs"][0]["sent_current"] is True
+            assert j["outputs"][0]["last_send"]["file"] == r["file"]
+            lst = {x["id"]: x for x in await env.call("GET", "/api/jobs")}
+            assert lst[jid]["sent_current"] is True and lst[jid]["upload_stale"] is None
+            # a new version of the program: the SD has the old one
+            time.sleep(0.01)
+            nc.write_bytes(b"(T1 D=0.8 - drill)\nG90\nT1 M6\nG0 X1\nM30\n")
+            await env.upload(jid, "gcode", nc)
+            j = await env.call("GET", "/api/jobs/" + jid)
+            assert j["upload_current"] is False and j["outputs"][0]["last_send"] is None
+            assert j["upload_stale"]["file"] == r["file"] and j["upload_stale"]["output"] == 0
+            lst = {x["id"]: x for x in await env.call("GET", "/api/jobs")}
+            assert lst[jid]["sent_current"] is False and lst[jid]["upload_stale"]["file"] == r["file"]
+
+    run(main())
+
+
+def test_send_state_double_sided_and_legacy_records():
+    from carvera_web.jobs import _send_state
+
+    meta = {"type": "pcb", "generate_finished": 100.0, "uploads": [
+        {"file": "old_A.nc", "output": 0, "status": "done", "ts": 50.0, "program_rev": 40.0},
+        {"file": "a.nc", "output": 0, "status": "done", "ts": 120.0, "program_rev": 100.0},
+    ]}
+    st = _send_state(meta, 2)
+    assert [o["sent_current"] for o in st["outputs"]] == [True, False]
+    assert st["upload_current"] is False and st["upload_stale"] is None  # side B was never sent
+    meta["uploads"].append({"file": "b.nc", "output": 1, "status": "done", "ts": 130.0, "program_rev": 100.0})
+    assert _send_state(meta, 2)["upload_current"] is True
+    assert _send_state(meta, 2, outdated=True)["upload_current"] is False  # settings changed since
+    # generated again: both sides are older versions
+    meta["generate_finished"] = 200.0
+    st = _send_state(meta, 2)
+    assert st["upload_current"] is False and st["upload_stale"]["file"] == "b.nc"
+    # records before V6-01 (no program_rev): sent after the generation = current
+    legacy = {"type": "pcb", "generate_finished": 100.0, "uploads": [
+        {"file": "x.nc", "output": 0, "status": "done", "ts": 90.0}, {"file": "y.nc", "output": 0, "status": "done", "ts": 110.0}]}
+    st = _send_state(legacy, 1)
+    assert st["upload_current"] is True and st["outputs"][0]["last_send"]["file"] == "y.nc"
