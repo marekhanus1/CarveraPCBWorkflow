@@ -67,8 +67,9 @@ log = logging.getLogger("carvera_web.jobs")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_JOBS_DIR = os.path.join(HERE, "jobs")
-# FT-02: "Vyzkoušet na ukázkové desce" – fixed files of the repository (never a path from the client)
-SAMPLE_DIR = Path(HERE).parent / "tests" / "data" / "import" / "kicad"
+# FT-02: "Vyzkoušet na ukázkové desce" – fixed files of the repository (never a path from the client):
+# a real KiCad project with a GND copper pour, DRC clean, exported with the settings the Help recommends
+SAMPLE_DIR = Path(HERE) / "sample" / "blink"
 SAMPLE_FILES = ("blink-F_Cu.gbr", "blink-Edge_Cuts.gbr", "blink-PTH.drl", "blink-NPTH.drl")
 SAMPLE_JOB_NAME = "Ukázková deska"
 DEFAULT_LIBRARY_PATH = str(pcbcam.DEFAULT_LIBRARY_PATH)

@@ -402,3 +402,39 @@ def test_board_too_large_in_any_orientation(tmp_path):
     c = check_inputs(outline=_rect_outline(tmp_path / "huge-Edge_Cuts.gbr", 250, 250))
     assert codes(c, "error") == ["board_too_large"] and "board_needs_rotation" not in codes(c, "warning")
     assert "ani otočená o 90°" in c.messages.errors[0]["message"]
+
+
+SAMPLE = DATA.parent.parent / "carvera_web" / "sample" / "blink"  # the hub's sample board (KiCad project)
+
+
+def _sample_inputs(d, tmp_path):
+    from pcbcam.excellon import merge_drill_files
+    drill = tmp_path / ("%s-merged.drl" % d.parent.name)
+    merge_drill_files([d / "blink-PTH.drl", d / "blink-NPTH.drl"], drill)
+    return d / "blink-F_Cu.gbr", d / "blink-Edge_Cuts.gbr", drill
+
+
+def test_hub_sample_board_is_clean(tmp_path):
+    # carvera_web/sample/blink: GND pour, DRC clean -> no error, no warning (no_copper_pour,
+    # copper_outside_board, hole_not_on_copper ...), only infos
+    front, outline, drill = _sample_inputs(SAMPLE, tmp_path)
+    c = check_inputs(front, outline, drill)
+    assert codes(c, "error") == [] and codes(c, "warning") == [], c.messages.to_list()
+    assert "board_size" in codes(c, "info")
+    assert copper_coverage(parse_gerber(front), outline_centerline_bbox(parse_gerber(outline))) > 0.5
+
+
+@needs_pcb2gcode
+def test_hub_sample_board_isolation_is_shorter_than_without_pour(tmp_path):
+    from pcbcam.preview import gcode_stats
+
+    def vbit_cut(d):
+        front, outline, drill = _sample_inputs(d, tmp_path)
+        r = generate_job(tmp_path / d.parent.name, front=front, outline=outline, drill=drill)
+        [out] = r.outputs
+        assert out["file"] == "merged.nc"
+        [t] = [t for t in gcode_stats(out["path"])["tools"] if t["name"].startswith("V-bit")]
+        return t["cut_length_mm"]
+
+    # same pads and traces, the importer fixture has no pour: ~1950 mm vs ~680 mm of V-bit path
+    assert vbit_cut(SAMPLE) < 0.5 * vbit_cut(KICAD)
