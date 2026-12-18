@@ -61,6 +61,14 @@ function fmtShort(sec) {
   const m = Math.floor(sec / 60), s = sec % 60;
   return m >= 60 ? fmtTime(sec) : `${m}:${String(s).padStart(2, "0")}`;
 }
+// duration as in Historie (stats.js fmtDur): "4 s", "2 min 05 s", "1 h 16 min" – whole seconds, truncated (HS-09, VAL-11)
+function fmtDur(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  if (h) return `${h} h ${String(m).padStart(2, "0")} min`;
+  if (m) return `${m} min ${String(s).padStart(2, "0")} s`;
+  return `${s} s`;
+}
 function num(v, d = 3) { return (typeof v === "number") ? v.toFixed(d) : "–"; }
 function toolName(n, name) {
   // The server sends one-line names; be defensive anyway (multi-line Controller tooltip,
@@ -425,7 +433,10 @@ function notify(title, body, kind, opts = {}) {
   }
 }
 const BANNER_KIND = { alarm: ["alarm", "alert"], warn: ["tool", "alert"], done: ["ok", "check"], tool: ["tool", "swap"], info: ["", "info"] };
-let bannerState = null; // {tag, ts, sawState}: what the banner shows, so state changes can clear it
+let bannerState = null; // {tag, ts, sawState, critical, transient}: what the banner shows, so state changes can clear it
+const MACHINE_BANNER_TAGS = ["alarm", "aborted", "tool", "conn-lost", "conn", "upload"];
+const BANNER_AUTOHIDE_MS = 10000;
+let bannerTimer = null;
 function showBanner(text, kind, tag = "") {
   const b = $("banner");
   // size audit C3.7: the tool-change / alarm card on Stav already says it – no second box
@@ -437,13 +448,26 @@ function showBanner(text, kind, tag = "") {
   b.className = "banner" + (cls ? " " + cls : "");
   $("banner-ic").setAttribute("href", "#i-" + ic);
   $("banner-text").textContent = text;
-  bannerState = { tag, ts: Date.now(), sawState: false };
+  clearTimeout(bannerTimer); bannerTimer = null;
+  // VAL-10 (R7): a machine alarm / tool change / lost connection stays until resolved (or closed with ×);
+  // everything else goes away on another tab, ok/info messages also after BANNER_AUTOHIDE_MS
+  const critical = MACHINE_BANNER_TAGS.includes(tag) && ["alarm", "warn", "tool"].includes(kind);
+  bannerState = { tag, ts: Date.now(), sawState: false, critical, transient: !critical && (kind === "done" || kind === "info") };
+  armBannerTimer();
 }
+// the countdown runs only while the page is visible – a message that came in a background tab waits for the user
+function armBannerTimer() {
+  const b = bannerState;
+  if (!b || !b.transient || bannerTimer || document.hidden) return;
+  bannerTimer = setTimeout(() => { bannerTimer = null; if (bannerState === b) hideBanner(); }, BANNER_AUTOHIDE_MS);
+}
+document.addEventListener("visibilitychange", armBannerTimer);
 // Hide the banner; with tags only if it currently shows one of them.
 function hideBanner(...tags) {
   if (tags.length && !(bannerState && tags.includes(bannerState.tag))) return;
   $("banner").classList.add("hidden");
   bannerState = null;
+  clearTimeout(bannerTimer); bannerTimer = null;
 }
 $("banner-close").onclick = () => hideBanner();
 
@@ -721,12 +745,17 @@ function lastRunInfo(s, ms) {
   let pct = typeof r.progress_pct === "number" && Number.isFinite(r.progress_pct) ? Math.max(0, Math.min(100, Math.round(r.progress_pct))) : null;
   if (r.result === "completed") pct = 100;
   const when = r.ended_at ? fmtWhen(r.ended_at) : "";
+  // alarm: its first line, as Historie shows it (HS-02)
+  const alarmMsg = r.result === "alarm" ? String(r.alarm_message || "").split("\n")[0].replace(/^\s*alarm\s*:\s*/i, "").trim() : "";
+  // HS-09: link to the job only if the hub still has it (otherwise its name stays plain text)
+  const job = r.job_id && isJobId(r.job_id) ? jobsCache.find((j) => j.id === r.job_id) || null : null;
   const sub = [
-    typeof r.duration_s === "number" && r.duration_s > 0 ? `trvalo ${fmtTime(r.duration_s)}` : "",
+    alarmMsg,
+    typeof r.duration_s === "number" && r.duration_s > 0 ? `trvalo ${fmtDur(r.duration_s)}` : "",
     personLabel(r.operator),
-    r.job_name || "",
+    job ? "" : r.job_name || "",
   ].filter(Boolean).join(" · ");
-  return { view, pct, head: view.head(pct) + (when ? ` ${when}` : ""), sub, run: r };
+  return { view, pct, head: view.head(pct) + (when ? ` ${when}` : ""), sub, run: r, job };
 }
 function renderRingCenter(s, ms, pct) {
   const c = $("ring-center");
@@ -876,6 +905,7 @@ function render(s) {
   renderRingCenter(Object.assign({}, s, { lastRunInfo: lr }), ms, pct);
   const rem = $("remaining"), lab = $("remain-lab");
   rem.classList.remove("text");
+  if (!lr) delete rem.dataset.lr;
   if (offline) {
     lab.textContent = "Spojení s webem ztraceno";
     rem.textContent = "Stav neznámý"; rem.classList.add("text");
@@ -893,8 +923,17 @@ function render(s) {
     } else rem.textContent = "–";
   } else if (lr) {
     lab.textContent = "Poslední běh";
-    rem.replaceChildren(el("span", { class: "lr-head lr-" + lr.view.st, text: lr.head }),
-      ...(lr.sub ? [el("span", { class: "lr-sub", text: lr.sub })] : []));
+    const jobName = lr.job ? (lr.job.name || lr.run.job_name || lr.job.id) : "";
+    // rebuilt only when the content changes – keeps keyboard focus on the links between snapshots
+    const key = JSON.stringify([lr.head, lr.view.st, lr.sub, lr.job ? lr.job.id : "", jobName]);
+    if (rem.dataset.lr !== key) {
+      rem.replaceChildren(el("span", { class: "lr-head lr-" + lr.view.st, text: lr.head }),
+        ...(lr.sub ? [el("span", { class: "lr-sub", text: lr.sub })] : []),
+        el("span", { class: "lr-links" },
+          el("a", { href: "#historie", text: "Historie běhů ›" }),
+          ...(lr.job ? [el("a", { href: "#jobs/" + encodeURIComponent(lr.job.id), text: `Job ${jobName} ›` })] : [])));
+      rem.dataset.lr = key;
+    }
     rem.classList.add("text");
   } else if (ms.key === "idle") {
     lab.textContent = s.file ? "Vybraný soubor" : "Úloha";
@@ -1192,6 +1231,8 @@ function showView(name, opts = {}) {
   hidePages(name);
   if (PAGE_ROUTES.includes(name)) showPage(name);
   if (name !== "library") hideBanner("library-del"); // LH-02: a delete error belongs to Nástroje only
+  // VAL-10: a message of another page / an ok-info notice does not follow the user to other tabs
+  if (changed && bannerState && !bannerState.critical) hideBanner();
   if (location.hash !== "#" + name && !location.hash.startsWith("#" + name + "/")) {
     // returning to Joby / Chyby keeps the open detail in the address (Back / Forward restore it)
     const sub = name === "jobs" && isJobId(selectedJobId) ? "/" + selectedJobId
@@ -1217,6 +1258,7 @@ async function refreshJobList() {
   $("nav-jobs-count").textContent = String(jobs.length);
   $("nav-jobs-count").classList.toggle("hidden", !jobs.length);
   renderJobList();
+  if (lastRun && lastRun.job_id && snap) render(snap); // HS-09: the last-run job link needs the job list
 }
 function renderJobList() {
   const ul = $("job-list");
@@ -1338,6 +1380,11 @@ function scrollToDetail(smooth = true) {
   const top = d.getBoundingClientRect().top + window.scrollY - ((bar && bar.offsetHeight) || 0) - 8;
   window.scrollTo({ top: Math.max(0, top), behavior: smooth && !reduce && !document.hidden ? "smooth" : "auto" });
 }
+// N-02: #jobs/<id> of a deleted job (old link, bookmark) – say why the list shows instead of the detail
+function missingJobText(id) {
+  const t = String(id || "").trim();
+  return t ? `Job ${t.length > 40 ? t.slice(0, 40) + "…" : t} neexistuje (možná byl smazán).` : "Job neexistuje (možná byl smazán).";
+}
 // opts.replace: only normalise the address (no new history entry); opts.scroll: bring the detail into view
 function openJob(id, opts = {}) {
   if (!isJobId(id)) { selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true); return; }
@@ -1373,7 +1420,7 @@ async function loadJob(id) {
     }
     if (e.status === 404 || e.status === 400) {
       selectedJobId = null; currentJob = null; renderJob(); setHash("#jobs", true);
-      showBanner(e.status === 404 ? "Job neexistuje (mezitím smazán?)." : "Neplatný job.", "info", "job");
+      showBanner(missingJobText(id), "info", "job");
     }
     logLine("Job: " + e.message, true); return;
   }
@@ -2060,8 +2107,10 @@ async function loadLibrary() {
   hideBanner("library");
   renderLibrary();
 }
-function cell(v, cls = "num") {
-  return (v === null || v === undefined || v === "") ? el("td", { class: cls }, el("span", { class: "muted-dash", text: "–" })) : el("td", { class: cls, text: v });
+// unit: shown only in the card layout (≤ 960 px, N-05) – real text, so it is also in the page text / for screen readers
+function cell(v, cls = "num", unit = "") {
+  if (v === null || v === undefined || v === "") return el("td", { class: cls }, el("span", { class: "muted-dash", text: "–" }));
+  return unit ? el("td", { class: cls }, String(v), el("span", { class: "u", text: " " + unit })) : el("td", { class: cls, text: v });
 }
 function renderLibrary() {
   if (!library || !Array.isArray(library.tools)) return;
@@ -2082,8 +2131,8 @@ function renderLibrary() {
         ...(roles.length ? [el("div", { class: "rolechips", title: "výchozí pro role" },
           ...roles.map((r) => el("span", { class: "chip plain info", text: ROLE_LABELS[r] || r })))] : [])),
       el("td", { class: "c-type" }, el("span", { class: "typeic " + t.type }, el("i"), `${TYPE_LABELS[t.type] || t.type}${t.angle_deg ? ` ${t.angle_deg}°` : ""}`)),
-      cell(t.diameter_mm, "num c-meta c-dia"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm"), cell(t.feed_mm_min, "num hide-sm c-meta c-feed"),
-      cell(t.plunge_mm_min, "num hide-sm hide-md"), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm c-meta c-depth"),
+      cell(t.diameter_mm, "num c-meta c-dia", "mm"), cell(t.spindle_rpm, "num hide-sm c-meta c-rpm", "ot/min"), cell(t.feed_mm_min, "num hide-sm c-meta c-feed", "mm/min"),
+      cell(t.plunge_mm_min, "num hide-sm hide-md"), cell(t.stepdown_mm, "num hide-sm hide-md"), cell(t.depth_mm, "num hide-sm c-meta c-depth", "mm"),
       el("td", { class: "c-act" }, el("div", { class: "rowact" },
         el("button", { type: "button", class: "btn sm ghost icon-btn", title: "Upravit", "aria-label": `Upravit nástroj ${t.name}`, onclick: () => editTool(t) }, icon("edit")),
         el("button", { type: "button", class: "btn sm ghost icon-btn danger", title: "Smazat", "aria-label": `Smazat nástroj ${t.name}`, onclick: () => removeTool(t) }, icon("trash")))));
@@ -2194,6 +2243,13 @@ $("tool-form").onsubmit = async (e) => {
   }
 };
 async function removeTool(t) {
+  // N-10: a default tool cannot be deleted – say why right away instead of after the confirm dialog
+  const defRoles = Object.entries((library && library.defaults) || {}).filter(([, id]) => id === t.id).map(([r]) => r);
+  if (defRoles.length) {
+    showBanner(`Nástroj nejde smazat: ${toolLibLabel(t.id)} je výchozí pro ${rolesFor(defRoles.join(","))} – nejdřív v kartě „Výchozí nástroje rolí“ vyber jiný.`, "alarm", "library-del");
+    $("banner").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
   if (!confirm(`Smazat nástroj ${t.name} (${t.id}) z knihovny?`)) return;
   try { library = await api("DELETE", `/api/library/tools/${encodeURIComponent(t.id)}`, {}); hideBanner("library", "library-del"); renderLibrary(); }
   catch (e) {
@@ -2723,7 +2779,7 @@ function route() {
     showView("jobs");
     let id = h.slice(5);
     try { id = decodeURIComponent(id); } catch (e) { id = ""; }
-    if (!isJobId(id)) { openJob(""); return; }
+    if (!isJobId(id)) { openJob(""); showBanner(missingJobText(id), "info", "job"); return; }
     if (selectedJobId !== id) openJob(id);
   } else if (h.startsWith("chyby/")) {
     let id = h.slice(6);

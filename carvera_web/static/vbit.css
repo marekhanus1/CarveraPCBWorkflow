@@ -2,18 +2,21 @@
    class names vb-*. */
 #view-kalkulacka .vb-page { display: flex; flex-direction: column; gap: 14px; max-width: 620px; margin: 0 auto; }
 #view-kalkulacka .vb-intro { margin: 0; font-size: var(--fs-base); line-height: 1.45; color: var(--muted); }
-#view-kalkulacka .vb-intro b { display: block; color: var(--fg); font-size: var(--fs-xl); margin-bottom: 2px; }
+#view-kalkulacka .vb-intro b { display: block; color: var(--fg); font-size: var(--fs-lg); font-weight: 600; margin-bottom: 2px; }
 #view-kalkulacka .vb-card { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
-#view-kalkulacka .vb-h { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--fs-lg); font-weight: 700; }
+#view-kalkulacka .vb-h { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--fs-lg); font-weight: 600; }
 #view-kalkulacka .vb-num { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: var(--radius-round);
-  background: var(--accent-50); color: var(--accent-fg); font-size: var(--fs-sm); font-weight: 700; flex: none; }
+  background: var(--accent-50); color: var(--accent-fg); font-size: var(--fs-sm); font-weight: 600; flex: none; }
 #view-kalkulacka .vb-note { margin: 0; }
+/* compact type (≤ 6 sizes, ≤ 30 % bold): form labels and the visually hidden headings */
+#view-kalkulacka label.f { font-weight: 500; }
+#view-kalkulacka .vh { font-size: var(--fs-base); }
 #view-kalkulacka .vb-note:empty { display: none; }
 
 /* 1) fréza: angle + tip in one line */
 #view-kalkulacka .vb-toolline { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
 #view-kalkulacka .vb-pair { display: inline-flex; align-items: center; gap: 8px; }
-#view-kalkulacka .vb-lab { font-size: var(--fs-sm-up); font-weight: 600; color: var(--muted); }
+#view-kalkulacka .vb-lab { font-size: var(--fs-sm-up); font-weight: 500; color: var(--muted); }
 #view-kalkulacka .vb-unitbox { position: relative; display: inline-flex; align-items: center; }
 #view-kalkulacka .vb-u { position: absolute; right: 10px; color: var(--muted); font-size: var(--fs-md); pointer-events: none; }
 #view-kalkulacka input.vb-in-sm { width: 104px; padding-right: 40px; text-align: right; }
@@ -22,19 +25,19 @@
 #view-kalkulacka input.vb-in-bad { border-color: var(--st-alarm); box-shadow: var(--ring-bad); }
 
 /* 2) zadání */
-#view-kalkulacka .vb-modes button { padding: 8px 0; font-size: var(--fs-md-up); }
+#view-kalkulacka .vb-modes button { padding: 8px 0; font-size: var(--fs-md-up); font-weight: 500; }
 #view-kalkulacka .vb-mainfield { display: flex; flex-direction: column; gap: 6px; }
 #view-kalkulacka .vb-mainfield.hidden { display: none; }
 #view-kalkulacka .vb-stepper { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; gap: 8px; align-items: stretch; }
 #view-kalkulacka .vb-stepper .vb-unitbox { display: flex; }
-#view-kalkulacka .vb-step { height: auto; min-height: 48px; justify-content: center; padding: 0; font-size: var(--fs-h1); font-weight: 600; }
+#view-kalkulacka .vb-step { height: auto; min-height: 48px; justify-content: center; padding: 0; font-size: var(--fs-h6); font-weight: 500; }
 
 /* 3) výsledek */
 #view-kalkulacka .vb-result { gap: 6px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent-50) 55%, var(--card)); }
-#view-kalkulacka .vb-res-k { font-size: var(--fs-md); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+#view-kalkulacka .vb-res-k { font-size: var(--fs-md); font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
 #view-kalkulacka .vb-res-v { font-size: var(--fs-d4); line-height: 1.1; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; }
 #view-kalkulacka .vb-say { margin: 2px 0 0; font-size: var(--fs-base-up); line-height: 1.45; }
-#view-kalkulacka .vb-culine { margin: 4px 0 0; font-weight: 700; font-size: var(--fs-base); }
+#view-kalkulacka .vb-culine { margin: 4px 0 0; font-weight: 500; font-size: var(--fs-base); }
 #view-kalkulacka .vb-culine:empty { display: none; }
 #view-kalkulacka .vb-yes { color: var(--st-idle-fg); }
 #view-kalkulacka .vb-no { color: var(--st-alarm-fg); }
@@ -45,23 +48,23 @@
 #view-kalkulacka .vb-fixlist { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
 #view-kalkulacka .vb-fixlist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "k v" "now now"; gap: 0 12px; padding: 8px 12px; border-top: 1px solid var(--line); }
 #view-kalkulacka .vb-fixlist li:first-child { border-top: 0; }
-#view-kalkulacka .vb-fix-k { grid-area: k; color: var(--muted); font-weight: 600; font-size: var(--fs-md); align-self: center; }
-#view-kalkulacka .vb-fix-v { grid-area: v; font-size: var(--fs-xl); font-variant-numeric: tabular-nums; text-align: right; }
+#view-kalkulacka .vb-fix-k { grid-area: k; color: var(--muted); font-weight: 500; font-size: var(--fs-md); align-self: center; }
+#view-kalkulacka .vb-fix-v { grid-area: v; font-size: var(--fs-base); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
 #view-kalkulacka .vb-fix-now { grid-area: now; font-size: var(--fs-sm); color: var(--faint); }
 #view-kalkulacka .vb-fix-now:empty { display: none; }
-#view-kalkulacka .vb-fixlist li.vb-fix-ok .vb-fix-now { color: var(--st-idle-fg); font-weight: 600; }
-#view-kalkulacka .vb-fix-done { color: var(--st-idle-fg); font-weight: 700; }
+#view-kalkulacka .vb-fixlist li.vb-fix-ok .vb-fix-now { color: var(--st-idle-fg); font-weight: 500; }
+#view-kalkulacka .vb-fix-done { color: var(--st-idle-fg); font-weight: 600; }
 #view-kalkulacka .vb-fixbtn { align-self: flex-start; }
 #view-kalkulacka .vb-fixbtn.hidden { display: none; }
 
 /* 5) podrobnosti */
 #view-kalkulacka .vb-more { gap: 0; }
 #view-kalkulacka .vb-more[open] { gap: 12px; }
-#view-kalkulacka .vb-sum { cursor: pointer; font-weight: 700; font-size: var(--fs-base); }
+#view-kalkulacka .vb-sum { cursor: pointer; font-weight: 600; font-size: var(--fs-base); }
 #view-kalkulacka .vb-sum:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-xs); }
 #view-kalkulacka .vb-moregrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 #view-kalkulacka .vb-gapout { margin: 0; font-size: var(--fs-md-up); color: var(--muted); }
-#view-kalkulacka .vb-gapout.vb-yes, #view-kalkulacka .vb-gapout.vb-no { font-weight: 600; }
+#view-kalkulacka .vb-gapout.vb-yes, #view-kalkulacka .vb-gapout.vb-no { font-weight: 500; }
 #view-kalkulacka .vb-gapout.vb-yes { color: var(--st-idle-fg); }
 #view-kalkulacka .vb-gapout.vb-no { color: var(--st-alarm-fg); }
 #view-kalkulacka .vb-drawing svg { display: block; width: 100%; max-width: 420px; height: auto; margin: 0 auto; }
