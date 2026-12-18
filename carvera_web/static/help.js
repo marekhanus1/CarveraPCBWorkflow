@@ -44,7 +44,6 @@
   const reduced = () => !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const ic = (name, cls) => `<svg class="i ${cls || "sm"}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const chev = '<svg class="ps-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
-  const verify = (what) => `<span class="hp-verify" title="${what || "Název převzatý z Controlleru 2.3.0 (anglické rozhraní) – ověř na stroji"}">ověřit</span>`;
   const ui = (t) => `<span class="hp-ui">${t}</span>`;
   const later = (fn, ms) => { const t = setTimeout(fn, ms); anims.push({ stop() { clearTimeout(t); } }); return t; };
   function stopAnims() { for (const a of anims) { try { a.stop(); } catch (e) { /* ignore */ } } anims = []; }
@@ -151,81 +150,14 @@
   }
   const CTRL_NOTE = note("ctrl", "<p><b>Dělá se v Controlleru u stroje.</b> Web stroj neovládá – jen ukazuje stav, hlídá výměny nástrojů a nahrává programy na SD kartu.</p>");
 
-  // ---------------------------------------------------------------- drawings: helpers
-  function cb(x, y, label, on, cls) {
-    return `<g class="${cls || ""}"><rect class="s-cb" x="${x}" y="${y - 9}" width="10" height="10" rx="1.5"/>`
-      + (on ? `<path class="s-tick${on === "double" ? " hp-only-double" : ""}" d="M${x + 2} ${y - 4} l2.5 2.6 l4 -5"/>` : "")
-      + `<text class="s-t" x="${x + 16}" y="${y}">${label}</text></g>`;
-  }
-  function radio(x, y, label, on) {
-    return `<g><circle class="s-cb" cx="${x + 5}" cy="${y - 4}" r="5"/>${on ? `<circle class="s-mark" cx="${x + 5}" cy="${y - 4}" r="2.4"/>` : ""}<text class="s-t" x="${x + 16}" y="${y}">${label}</text></g>`;
-  }
-  function frame(x, y, w, h, title) {
-    return `<text class="s-tb" x="${x}" y="${y - 6}">${title}</text><rect class="s-line" x="${x}" y="${y}" width="${w}" height="${h}" rx="3"/>`;
-  }
-  function field(x, y, w, text, drop) {
-    return `<rect class="s-field" x="${x}" y="${y}" width="${w}" height="18" rx="2"/><text class="s-t" x="${x + 6}" y="${y + 13}">${text}</text>`
-      + (drop ? `<path class="s-muted" d="M${x + w - 13} ${y + 7} l4 4 l4 -4"/>` : "");
-  }
-  function button(x, y, w, text, primary) {
-    return primary ? `<rect class="s-btnp" x="${x}" y="${y}" width="${w}" height="24" rx="3"/><text class="s-btnp-t" x="${x + w / 2}" y="${y + 16}" text-anchor="middle">${text}</text>`
-      : `<rect class="s-btn" x="${x}" y="${y}" width="${w}" height="24" rx="3"/><text class="s-t" x="${x + w / 2}" y="${y + 16}" text-anchor="middle">${text}</text>`;
-  }
-  function hl(n, x, y, w, h, cx, cy, dash) {
-    return `<g class="s-hlg" data-n="${n}"><rect class="s-hl${dash ? " dash" : ""}" x="${x}" y="${y}" width="${w}" height="${h}"/>`
-      + `<g class="s-co" data-n="${n}" role="button" tabindex="0" aria-label="Volba ${n}"><circle cx="${cx}" cy="${cy}" r="9"/><text x="${cx}" y="${cy + 3.5}" text-anchor="middle">${n}</text></g></g>`;
-  }
-
-  // KiCad 8 "Plot" dialog with the right options highlighted (numbers = rows of the table)
-  function plotSvg() {
-    // KiCad's default selection also ticks paste / silkscreen / mask (context, dimmed – the hub ignores them)
-    const layers = [["F.Cu", true], ["B.Cu", "double"], ["F.Paste", 1], ["B.Paste", 1], ["F.Silkscreen", 1], ["B.Silkscreen", 1], ["F.Mask", 1], ["B.Mask", 1],
-      ["User.Drawings"], ["User.Comments"], ["Edge.Cuts", true], ["Margin"], ["F.Courtyard"]];
-    let s = `<svg viewBox="0 0 640 412" role="img" aria-labelledby="hp-plot-t"><title id="hp-plot-t">Ilustrace okna Plot v KiCadu. Zvýrazněné jsou jen volby, které je potřeba zkontrolovat nebo změnit: 1 vrstvy F.Cu a Edge.Cuts (a B.Cu u oboustranné desky), 2 Use extended X2 format vypnuto, 3 Drill marks None. Ostatní volby výchozí.</title>`
-      + `<rect class="s-win" x="2" y="2" width="636" height="408" rx="4"/><rect class="s-bar" x="2" y="2" width="636" height="24" rx="4"/><text class="s-tb" x="14" y="19">Plot</text>`
-      + `<text class="s-t" x="16" y="52">Plot format:</text>` + field(88, 39, 110, "Gerber", true)
-      + `<text class="s-t" x="228" y="52">Output directory:</text>` + field(322, 39, 260, "gerber/") + button(588, 36, 36, "…")
-      + frame(16, 92, 150, 262, "Include Layers");
-    layers.forEach(([name, on], i) => { s += cb(26, 112 + i * 19, name, on, on === true || on === "double" ? "" : "s-dim"); });
-    s += frame(176, 92, 218, 182, "General Options")
-      + cb(184, 112, "Plot drawing sheet", false, "s-dim") + cb(184, 132, "Plot footprint values", false, "s-dim")
-      + cb(184, 152, "Plot reference designators", true, "s-dim") + cb(184, 172, "Check zone fills before plotting", true)
-      + cb(184, 192, "Use drill/place file origin", false) + cb(184, 212, "Mirrored plot", false) + cb(184, 232, "Negative plot", false, "s-dim")
-      + `<text class="s-t" x="184" y="258">Drill marks:</text>` + field(256, 245, 100, "None", true)
-      + frame(404, 92, 222, 182, "Gerber Options")
-      + cb(412, 112, "Use Protel filename extensions", false) + cb(412, 132, "Generate Gerber job file", true, "s-dim")
-      + `<text class="s-t" x="412" y="156">Coordinate format:</text>` + field(412, 162, 140, "4.6, unit mm", true)
-      + cb(412, 202, "Use extended X2 format", false) + cb(412, 222, "Include netlist attributes", false, "s-dim") + cb(412, 242, "Disable aperture macros", false, "s-dim")
-      + `<rect class="s-line" x="176" y="286" width="450" height="68" rx="3"/><text class="s-ts" x="184" y="302">Output Messages</text>`
-      + `<path class="s-line" d="M184 314h300M184 326h240M184 338h270"/>`
-      + button(16, 374, 82, "Run DRC…") + button(106, 374, 150, "Generate Drill Files…") + button(462, 374, 76, "Close") + button(546, 374, 78, "Plot", true)
-      // only what has to be checked / changed from KiCad's defaults is numbered (the rest is context)
-      + hl(1, 20, 100, 142, 42, 170, 100) + `<g class="s-hlg" data-n="1"><rect class="s-hl" x="20" y="290" width="142" height="22"/></g>`
-      + hl(2, 408, 191, 180, 18, 598, 200)
-      + hl(3, 180, 242, 182, 24, 372, 254)
-      + "</svg>";
-    return s;
-  }
-  // KiCad 8 "Generate Drill Files" dialog
-  function drillSvg() {
-    return `<svg viewBox="0 0 640 404" role="img" aria-labelledby="hp-drill-t"><title id="hp-drill-t">Ilustrace okna Generate Drill Files v KiCadu s výchozími volbami: Excellon, bez zrcadlení, počátek Absolute, jednotky milimetry, desítkový formát. Nic se nemění.</title>`
-      + `<rect class="s-win" x="2" y="2" width="636" height="400" rx="4"/><rect class="s-bar" x="2" y="2" width="636" height="24" rx="4"/><text class="s-tb" x="14" y="19">Generate Drill Files</text>`
-      + `<text class="s-t" x="16" y="52">Output folder:</text>` + field(96, 39, 486, "gerber/") + button(588, 36, 36, "…")
-      + frame(16, 86, 290, 116, "Drill File Format")
-      + radio(26, 108, "Excellon", true) + cb(46, 128, "Mirror Y axis", false) + cb(46, 148, "Minimal header", false, "s-dim")
-      + cb(46, 168, "PTH and NPTH in single file", false) + radio(26, 192, "Gerber X2", false)
-      + frame(16, 226, 290, 58, "Oval Holes Drill Mode")
-      + radio(26, 248, "Use route command (recommended)", true) + radio(26, 270, "Use alternate drill mode", false)
-      + frame(16, 308, 290, 44, "Map File Format")
-      + `<g class="s-dim">${radio(26, 334, "PostScript", true)}${radio(110, 334, "Gerber", false)}${radio(180, 334, "DXF", false)}${radio(236, 334, "SVG", false)}</g>`
-      + frame(326, 86, 298, 58, "Drill Origin")
-      + radio(336, 108, "Absolute", true) + radio(336, 130, "Drill/place file origin", false)
-      + frame(326, 168, 298, 58, "Drill Units")
-      + radio(336, 190, "Millimeters", true) + radio(336, 212, "Inches", false)
-      + frame(326, 250, 298, 102, "Zeros Format")
-      + radio(336, 272, "Decimal format (recommended)", true) + `<g class="s-dim">${radio(336, 292, "Suppress leading zeros", false)}${radio(336, 312, "Suppress trailing zeros", false)}${radio(336, 332, "Keep zeros", false)}</g>`
-      + button(16, 368, 126, "Generate Map File") + button(150, 368, 140, "Generate Report File") + button(424, 368, 70, "Close") + button(502, 368, 122, "Generate Drill File", true)
-      + "</svg>";
+  // real dialog screenshot (photo slot) with numbered markers; marker positions are CSS classes in help.css
+  // (percent of the screenshot, CSP: no style attributes). marks: [{ n, box: [classes…], dot: class (optional), only }]
+  function shot(name, what, dialog, marks, cap) {
+    const mk = (marks || []).map((m) => m.box.map((c) => `<span class="hp-mkbox ${c}${m.only ? " hp-only-" + m.only : ""}" data-n="${m.n}"></span>`).join("")
+      + (m.dot ? `<button type="button" class="hp-mk ${m.dot}" data-n="${m.n}" aria-label="Volba ${m.n}">${m.n}</button>` : "")).join("");
+    return `<figure class="hp-fig hp-photoslot hp-shot" data-photo="${name}" data-alt="${what}" data-wide="1" data-dialog="${dialog}">`
+      + `<div class="hp-shotbox"><div class="hp-ph wide">${ic("file", "")}<b>Sem patří snímek obrazovky</b><span>${what}</span><code>help/img/${name}.png</code></div>${mk}</div>`
+      + (cap ? `<figcaption>${cap}</figcaption>` : "") + "</figure>";
   }
 
   // machining order: one small board, parts appear in the order of the program(s)
@@ -330,14 +262,14 @@
 
   // laser on: a finger taps twice on the bottom of the probe in the spindle, the laser dot on the copper
   function probeTapSvg() {
-    return `<svg viewBox="0 0 260 170" role="img" aria-labelledby="hp-tap-t"><title id="hp-tap-t">Probe ve vřetenu: dvakrát jemně klepnout prstem na spodek probe, laser pak ukáže bod na mědi.</title>`
+    return `<svg viewBox="0 0 260 170" role="img" aria-labelledby="hp-tap-t"><title id="hp-tap-t">Probe ve vřetenu: dvakrát jemně klepnout prstem na spodek probe, laser ze středu probe pak ukáže bod na mědi přímo pod ní.</title>`
       + `<rect class="s-line" x="96" y="8" width="48" height="44" rx="4"/><text class="s-ts" x="120" y="34" text-anchor="middle">vřeteno</text>`
       + `<rect class="s-line" x="108" y="52" width="24" height="58" rx="3"/><text class="s-ts" x="140" y="84">probe</text>`
       + `<path class="s-line" d="M112 110h16l-3 8h-10z"/>`
-      + `<rect class="s-line" x="62" y="118" width="58" height="14" rx="7" transform="rotate(-24 120 125)"/>`
+      + `<rect class="s-line" x="50" y="118" width="56" height="14" rx="7" transform="rotate(-24 106 125)"/>`
       + `<path class="s-arrow" d="M108 110l-6 -6M116 107l-1 -8M100 117l-8 -2"/><text class="s-tb" x="18" y="92">2× klepnout</text><text class="s-ts" x="18" y="106">na spodek probe</text>`
       + `<rect class="s-stock" x="20" y="150" width="220" height="10" rx="1"/>`
-      + `<path class="s-laser-glow" d="M133 92L168 152h-6z"/><circle class="s-laser-glow pulse" cx="165" cy="152" r="7"/><circle class="s-laser" cx="165" cy="152" r="2.6"/>`
+      + `<path class="s-laser-glow" d="M118 118h4l2 32h-8z"/><circle class="s-laser-glow pulse" cx="120" cy="152" r="7"/><circle class="s-laser" cx="120" cy="152" r="2.6"/>`
       + "</svg>";
   }
 
@@ -414,7 +346,7 @@
         </div>
         <p class="hp-small">Mezi kroky s jiným nástrojem stroj zastaví ve stavu Tool a hub ukáže kartu „Je potřeba vyměnit tool…“. Výměnu potvrdíš v Controlleru.</p>
       </section>
-      ${photo("prehled-hotova-deska", "Hotová vyfrézovaná deska vedle stejné desky v KiCadu (izolace, díry, obrys) – ukázka výsledku.", { cap: "Výsledek: izolační drážky V-bitem, vyvrtané díry, vyříznutý obrys." })}`;
+      ${photo("prehled-hotova-deska", "Hotová vyfrézovaná jednostranná deska, osazená a zapájená, s připojeným konektorem JST.", { cap: "Výsledek: izolační drážky V-bitem kolem spojů a plošek, vyvrtané a vyfrézované díry, vyříznutý obrys – deska je rovnou osazená." })}`;
   };
 
   PAGES.kicad = () => steps([
@@ -428,24 +360,24 @@
         <li><b>Šířky spojů a mezery</b> přizpůsob V-bitu – šířku drážky spočítá <a href="#kalkulacka">Kalkulačka V-bitu</a>.</li>
         <li><b>Rozlitá měď</b>: přes celou desku dej zónu GND (<i>Přidat vyplněnou zónu</i>, vrstva <span class="hp-only-single">F.Cu</span><span class="hp-only-double">F.Cu i B.Cu</span>). Bez ní V-bit odebírá všechnu měď až 5 mm kolem spojů: na desce 20 × 15 mm 1,9 m dráhy místo 0,7 m, na desce 61 × 36 mm 17 min izolace místo 6 min (měřeno na exportech z KiCadu). Odstup zóny (<i>Clearance</i>) aspoň šířka drážky V-bitu, prakticky 0,4–0,5 mm; od obrysu ≥ 0,5 mm (<i>Board Setup → Constraints → Copper to edge clearance</i>). Před <b>Plot</b> vyplň zóny (klávesa <b>B</b>), nebo nech v okně Plot zapnuté <i>Check zone fills before plotting</i> – jinak export vezme staré vyplnění.</li>
       </ul>` },
-    { t: "Okno Plot (Gerbery)", s: "Soubor → Výrobní výstupy → Gerbery… (File → Fabrication Outputs → Gerbers)", b: `
-      <div class="hp-svgbox hp-dialog" data-dialog="plot">${plotSvg()}</div>
+    { t: "Okno Plot (Gerbery)", s: "File → Fabrication Outputs → Gerbers (.gbr)…", b: `
+      ${shot("kicad-plot", "Okno Plot v KiCadu 10 s formátem Gerber: zaškrtnuté vrstvy F.Cu a Edge.Cuts, Use extended X2 format (recommended) vypnuto.", "plot", [
+        { n: 1, box: ["mk-plot-fcu", "mk-plot-edge"], dot: "mk-plot-1" },
+        { n: 1, box: ["mk-plot-bcu"], only: "double" },
+        { n: 2, box: ["mk-plot-x2"], dot: "mk-plot-2" },
+      ], "Okno Plot v KiCadu 10. Čísla odpovídají řádkům tabulky.")}
       <div class="hp-tblwrap"><table class="hp-tbl" data-for="plot"><thead><tr><th></th><th>Volba</th><th>Nastavení</th><th>Proč</th></tr></thead><tbody>
-        <tr data-hl="1"><td><span class="hp-cn">1</span></td><td>Include Layers</td><td class="hp-val">F.Cu, Edge.Cuts<span class="hp-only-double">, B.Cu</span></td><td>Výchozí výběr KiCadu je obvykle obsahuje (spolu s maskou, potiskem a pastou – ty hub pozná a nepoužije). Chybějící F.Cu / Edge.Cuts = job bez mědi / obrysu.</td></tr>
-        <tr data-hl="2"><td><span class="hp-cn">2</span></td><td>Use extended X2 format</td><td class="hp-val">vypnuto</td><td>Ve starších verzích KiCadu export s X2 selhává; hub pozná vrstvy podle přípon (<code>-F_Cu</code>, <code>-Edge_Cuts</code>, <code>-PTH.drl</code>) – soubory nepřejmenovávej.</td></tr>
-        <tr data-hl="3"><td><span class="hp-cn">3</span></td><td>Drill marks</td><td class="hp-val">None</td><td>Značka vrtání by v každé plošce nechala kroužek, který V-bit obfrézuje. ${verify("Výchozí hodnota se mezi verzemi KiCadu liší – zkontroluj.")}</td></tr>
-        <tr><td></td><td colspan="3">Ostatní volby nech výchozí (mimo jiné <i>Use drill/place file origin</i> a <i>Mirrored plot</i> vypnuto – vrtání musí mít stejný počátek, spodní stranu zrcadlí hub). Pak <b>Plot</b> a <b>Generate Drill Files…</b> se stejnou výstupní složkou.</td></tr>
-      </tbody></table></div>
-      <p class="hp-small">Názvy voleb jsou z anglického KiCadu 8; v jiné verzi nebo v češtině se mohou mírně lišit. ${verify("Ověř podle své verze KiCadu")}</p>
-      ${photo("kicad-plot", "Snímek obrazovky okna Plot v KiCadu nastaveného podle tabulky (celé okno).", { wide: true, cap: "Skutečné okno Plot." })}` },
+        <tr data-hl="1"><td><span class="hp-cn">1</span></td><td>Include Layers</td><td class="hp-val">F.Cu, Edge.Cuts<span class="hp-only-double">, B.Cu</span></td><td>Chybějící F.Cu / Edge.Cuts = job bez mědi / obrysu.<span class="hp-only-double"> Bez B.Cu chybí program B.</span> Další zaškrtnuté vrstvy (maska, potisk, pasta) hub pozná a nepoužije.</td></tr>
+        <tr data-hl="2"><td><span class="hp-cn">2</span></td><td>Use extended X2 format (recommended)</td><td class="hp-val">vypnuto</td><td>KiCad ho označuje jako doporučený, hub ho ale nepotřebuje: vrstvy pozná podle přípon (<code>-F_Cu</code>, <code>-Edge_Cuts</code>, <code>-PTH.drl</code>) – soubory nepřejmenovávej.</td></tr>
+        <tr><td></td><td colspan="3">Ostatní volby nech výchozí (mimo jiné <i>Use drill/place file origin</i> vypnuto – vrtání musí mít stejný počátek; <i>Mirrored plot</i> vypnuto – spodní stranu zrcadlí hub; <i>Drill marks</i> je u Gerberu None). Vyplň <i>Output directory</i> (např. <code>gerber/</code>) a klikni na <b>Plot</b>.</td></tr>
+      </tbody></table></div>` },
     { t: "Okno Generate Drill Files (vrtání)", s: "tlačítko Generate Drill Files… v okně Plot", b: `
-      <div class="hp-svgbox hp-dialog" data-dialog="drill">${drillSvg()}</div>
+      <p>V okně Plot klikni na tlačítko <b>Generate Drill Files…</b> (vpravo dole vedle <i>Close</i>). Otevře se okno vrtání; do <i>Output folder</i> dej stejnou složku jako u Gerberů a klikni na <b>Generate</b>.</p>
+      ${shot("kicad-drill", "Okno Generate Drill Files v KiCadu 10 otevřené nad oknem Plot, výchozí volby: Excellon, Origin Absolute, Units Millimeters, Zeros Decimal format (recommended).", "drill", [], "Okno Generate Drill Files v KiCadu 10 – nic se nemění.")}
       <div class="hp-tblwrap"><table class="hp-tbl"><thead><tr><th>Volba</th><th>Nastavení</th><th>Pozn.</th></tr></thead><tbody>
-        <tr><td>Všechny volby</td><td class="hp-val">výchozí</td><td>Excellon, <i>Drill Origin</i> Absolute, <i>Drill Units</i> Millimeters, <i>Zeros Format</i> Decimal. Okno si pamatuje poslední nastavení – když se liší, vrať tyto hodnoty (palce / jiný počátek = „Vrtání nesedí na desku“).</td></tr>
-        <tr><td>PTH / NPTH</td><td class="hp-val">oba soubory</td><td>Hub je sloučí; bez <code>-NPTH.drl</code> se montážní díry nevyvrtají.</td></tr>
-      </tbody></table></div>
-      <p class="hp-small">Popisky se mezi verzemi KiCadu liší (např. „Generate“ místo „Generate Drill File“). ${verify("Ověř podle své verze KiCadu")}</p>
-      ${photo("kicad-drill", "Snímek obrazovky okna Generate Drill Files nastaveného podle tabulky (celé okno).", { wide: true, cap: "Skutečné okno vrtání." })}` },
+        <tr><td>Všechny volby</td><td class="hp-val">výchozí</td><td><i>Format</i> Excellon, <i>Origin</i> Absolute, <i>Units</i> Millimeters, <i>Zeros</i> Decimal format (recommended). Okno si pamatuje poslední nastavení – když se liší, vrať tyto hodnoty (palce / jiný počátek = „Vrtání nesedí na desku“).</td></tr>
+        <tr><td>PTH and NPTH in single file</td><td class="hp-val">vypnuto (výchozí)</td><td>Vzniknou dva soubory, hub je sloučí; bez <code>-NPTH.drl</code> se montážní díry nevyvrtají.</td></tr>
+      </tbody></table></div>` },
     { t: "Zabalit do ZIPu a nahrát do hubu", s: "Joby → Nový PCB job → krok 1", b: `
       <ol>
         <li>Výstupní složku (např. <code>gerber/</code>) zabal do <b>ZIPu</b>, nebo v hubu zvol „Vybrat složku“.</li>
@@ -461,16 +393,15 @@
         <tr><td><code>blink-job.gbrjob</code>, <code>blink-all-pos.csv</code></td><td>pomocné soubory – nepoužije se</td></tr>
       </tbody></table></div>
       <p class="hp-small">Bez X2 hub vrstvu pozná podle přípony KiCadu (<code>-F_Cu</code>, <code>-Edge_Cuts</code>, <code>-PTH.drl</code> …), vrtání podle obsahu; přejmenovanému souboru přiřadíš roli ručně. Projektové soubory KiCadu (<code>.kicad_pcb</code> …) v ZIPu nevadí. Chceš to nejdřív zkusit? V kroku 1 je tlačítko „Vyzkoušet na ukázkové desce“.</p>` },
-  ], { open: [1], sec: "Postup exportu" }) + errors([
-    { t: "„Vrtání nesedí na desku“ – díry mimo obrys", b: "<p>Gerbery a vrtání mají jiný počátek: v okně Plot je zapnuté „Use drill/place file origin“ a ve vrtání „Absolute“ (nebo naopak). Nastav obojí stejně a exportuj Gerbery i vrtání znovu, najednou.</p>" },
-    { t: "Nesmyslné průměry děr nebo obří souřadnice", b: "<p>Vrtání je v palcích nebo bez desetinné tečky. Ve vrtání zvol <b>Millimeters</b> a <b>Decimal format</b>.</p>" },
+  ], { open: [1, 2], sec: "Postup exportu" }) + errors([
+    { t: "„Vrtání nesedí na desku“ – díry mimo obrys", b: "<p>Gerbery a vrtání mají jiný počátek: v okně Plot je zapnuté „Use drill/place file origin“ a ve vrtání <i>Origin</i> „Absolute“ (nebo naopak). Nastav obojí stejně a exportuj Gerbery i vrtání znovu, najednou.</p>" },
+    { t: "Nesmyslné průměry děr nebo obří souřadnice", b: "<p>Vrtání je v palcích nebo bez desetinné tečky. V okně Generate Drill Files nastav <i>Units</i> <b>Millimeters</b> a <i>Zeros</i> <b>Decimal format (recommended)</b>.</p>" },
     { t: "„Obrys desky není uzavřený“", b: "<p>Na Edge.Cuts se čáry nepotkávají. Hub vypíše místa volných konců – v KiCadu je spoj (přichytávání na konce čar) a exportuj znovu.</p>" },
     { t: "Prázdná vrstva / chybí soubor", b: "<p>Vrstva nebyla v okně Plot zaškrtnutá. Zaškrtni F.Cu, Edge.Cuts (a B.Cu) a exportuj znovu.</p>" },
-    { t: "Export Gerberů ve starším KiCadu selže", b: "<p>Vypni <b>Use extended X2 format</b> a exportuj znovu – hub vrstvy pozná podle přípon názvů.</p>" },
+    { t: "Export Gerberů selže", b: "<p>Vypni <b>Use extended X2 format (recommended)</b> a exportuj znovu – hub vrstvy pozná podle přípon názvů.</p>" },
     { t: "Hub nepoznal vrstvu", b: "<p>Soubor bez X2 byl přejmenovaný (chybí <code>-F_Cu</code> / <code>-Edge_Cuts</code>). V kroku 1 mu přiřaď roli, nebo exportuj znovu s původními názvy.</p>" },
     { t: "Spodní strana vyšla zrcadlově", only: "double", b: "<p>V okně Plot bylo zapnuté „Mirrored plot“. Vypni ho – zrcadlení pro program B dělá hub.</p>" },
     { t: "„Měď pokrývá jen … % plochy desky“ – chybí rozlitá měď", b: "<p>Deska nemá zónu GND, izolace pak trvá zhruba třikrát déle a V-bit se rychleji opotřebí. Přidej zónu přes celou desku (odstup 0,4–0,5 mm, od obrysu ≥ 0,5 mm), vyplň zóny (klávesa <b>B</b>) a exportuj znovu. Hlásí-li hub potom „Měď přesahuje obrys“, zóna nebo spoj leží u okraje – zvětši <i>Copper to edge clearance</i> a spusť DRC.</p>" },
-    { t: "Kroužky vyfrézované v ploškách", b: "<p>„Drill marks“ nebyly „None“. Nastav None a exportuj Gerbery znovu.</p>" },
     { t: "Spoje na B.Cu u jednostranné desky", only: "single", b: "<p>Hub zadní měď u jednostranné desky nepoužije. Přesuň spoje na F.Cu, nebo v jobu zapni „Oboustranná deska“.</p>" },
   ]);
 
@@ -521,30 +452,29 @@
     { t: "Home", s: "v Controlleru", b: `<p>Po zapnutí stroje se v Controlleru připoj a spusť ${ui("Home")}. Bez toho skončí spuštění programu alarmem „Machine has not been homed“.</p>` },
     { t: "Zapnout zaměřovací laser", s: "probe jako nástroj, dvakrát klepnout na spodek probe", b: `
       <ol>
-        <li>V Controlleru měj jako aktuální nástroj vybranou <b>probe</b> – probe je ve vřetenu. ${verify("Přesné pojmenování a místo volby nástroje v Controlleru ověř na stroji.")}</li>
+        <li>V Controlleru vyber jako aktuální nástroj <b>probe</b>: klikni na políčko s názvem aktuálního nástroje v horní liště (na snímku ${ui("Probe")}), zvol ${ui("Change...")} a vyber probe. Probe je pak ve vřetenu. <i>Laser Mode</i> v téže nabídce patří laserovému modulu, ne zaměřovacímu laseru – nech ho OFF.</li>
         <li>Laser zapneš tak, že <b>dvakrát jemně klepneš prstem na spodek probe</b>. Laser u probe svítí slabě a ukazuje bod, kam míří.</li>
       </ol>
       <div class="hp-svgbox narrow">${probeTapSvg()}</div>
-      <div class="hp-figrow">${photo("probe-laser", "Probe ve vřetenu zblízka a laserový bod na mědi. Laser se zapíná dvojím klepnutím na spodek probe (probe vybraná jako nástroj).")}${photo("controller-probe", "Snímek obrazovky Controlleru s probe vybranou jako aktuální nástroj.", { wide: true })}</div>` },
+      <div class="hp-figrow">${photo("probe-laser", "Probe ve vřetenu nad cuprextitem nalepeným na dřevěné podložce, červený laserový bod na mědi.", { cap: "Probe ve vřetenu, laserový bod na mědi přímo pod jejím středem." })}${photo("controller-probe", "Snímek obrazovky Controlleru: nabídka po kliknutí na políčko aktuálního nástroje (Probe) s volbou Change...", { wide: true, cap: "Klik na políčko nástroje → Change... → probe." })}</div>` },
     { t: "Najet laserem na levý dolní roh", s: "posuv os v Controlleru", b: `
       <p>Posuvem os v Controlleru najeď laserovým bodem přesně na:</p>
       <ul><li class="hp-only-single"><b>Job jen s deskou</b> (bez rozměru cuprextitu): budoucí levý dolní roh desky – bod na cuprextitu s okrajem pár mm od levé a spodní hrany, aby se celá deska vešla.</li>
         <li><b>Job s rozměrem cuprextitu</b> (panel${mode === "double" ? ", oboustranná deska" : " nebo oboustranná deska"}): levý dolní roh cuprextitu – v náhledu jobu značka 0,0.</li></ul>
       ${photo("pocatek-laser-roh", "Makro: červený laserový bod přesně na levém dolním rohu cuprextitu.")}` },
     { t: "Nastavit počátek X a Y", s: "Set Origin → Current Pos", b: `
-      <p>V Controlleru ${ui("Set Origin")} → záložka ${ui("Auto-Set By Offset")} → ${ui("Current Pos")}, X a Y Offset 0 → ${ui("Ok")}. Počátek se nastaví hned. ${verify()}</p>
-      <p>Laserový bod je od osy vřetena posunutý – počátek má být tam, kam svítil laser. ${verify("Ověř na stroji, že Controller posun laseru započítá: po nastavení počátku najeď nástrojem na X0 Y0 a zkontroluj, že stojí nad rohem.")}</p>
+      <p>V Controlleru ${ui("Set Origin")} → záložka ${ui("Auto-Set By Offset")} → ${ui("Current Pos")}, X a Y Offset 0 → ${ui("Ok")}. Počátek se nastaví hned.</p>
+      <p>Laser vychází přímo ze středu probe, takže počátek je přesně tam, kam svítí laserový bod – žádný posun se nepřičítá.</p>
       ${photo("controller-origin", "Snímek obrazovky Controlleru: okno Set Origin, záložka Auto-Set By Offset, zvolené Current Pos.", { wide: true })}` },
     { t: "Výška Z a autolevel", s: "povrch mědi = Z0", b: `
-      <p>Nulová výška je povrch mědi. Změř ji podle zvyklosti – ${ui("ZProbe…")} na cuprextitu – a při spuštění programu zapni ${ui("Auto Leveling")} pro oblast desky. Izolace V-bitem je na výšku citlivá. ${verify()}</p>
+      <p>Nulová výška je povrch mědi. Změř ji podle zvyklosti – ${ui("ZProbe…")} na cuprextitu – a při spuštění programu zapni ${ui("Auto Leveling")} pro oblast desky. Izolace V-bitem je na výšku citlivá.</p>
       <p class="hp-only-double">U strany B počátek X a Y neměň; Z můžeš změřit znovu.</p>` },
     { t: "Spustit program", s: "v Controlleru", b: `<p>Vyber na SD kartě program, který hub nahrál, a spusť ho v Controlleru. Hub pak ukazuje průběh a kartu „Je potřeba vyměnit tool…“ při každé výměně nástroje – potvrzuješ ji v Controlleru.</p>` },
   ], { open: [1, 3], sec: "Postup v Controlleru" }) + errors([
     { t: "Alarm „Machine has not been homed“", b: "<p>Stroj po zapnutí neudělal Home. V Controlleru Home a spusť znovu.</p>" },
     { t: "Alarm „Soft Endstop … was exceeded“", b: "<p>Počátek není nastavený nebo leží tak, že program vyjede mimo pracovní prostor. Nastav počátek X Y znovu (levý dolní roh).</p>" },
     { t: "Deska vyšla posunutá o okraj", b: "<p>Počátek byl v rohu cuprextitu, ale job neměl rozměr cuprextitu (nebo naopak). Řiď se větou u kroku 6 jobu: „Work origin = levý dolní roh desky / cuprextitu“.</p>" },
-    { t: "Nástroj nestojí tam, kde svítil laser", b: "<p>Posun mezi laserovým bodem a osou vřetena se nezapočítal, nebo je špatně zkalibrovaný. Najeď nástrojem na X0 Y0, porovnej s rohem a nastav počátek znovu; kalibraci posunu laseru zkontroluj v Controlleru.</p>" },
-    { t: "Laser se nezapne", b: "<p>Jako aktuální nástroj v Controlleru není vybraná probe, nebo klepnutí nebyla dvě rychle po sobě. Vyber probe a dvakrát jemně klepni na její spodek.</p>" },
+    { t: "Laser se nezapne", b: "<p>Jako aktuální nástroj v Controlleru není vybraná probe (políčko nástroje → Change...), nebo klepnutí nebyla dvě rychle po sobě. Vyber probe a dvakrát jemně klepni na její spodek.</p>" },
   ]);
 
   PAGES.oboustranna = () => (mode === "single" ? note("", "<p>Tahle kapitola je pro <b>oboustrannou desku</b> – přepínač vlevo (na telefonu nahoře) přepne i ostatní návody.</p>") : "")
@@ -623,14 +553,13 @@
     applyPhotos(box);
   }
 
-  // table row <-> highlighted option in the dialog drawing
+  // table row <-> numbered marker on the dialog screenshot
   function wireDialogs(box) {
     for (const tbl of qa(box, "table[data-for]")) {
-      const dlg = q1(box, `.hp-dialog[data-dialog="${tbl.getAttribute("data-for")}"]`);
+      const dlg = q1(box, `.hp-shot[data-dialog="${tbl.getAttribute("data-for")}"]`);
       if (!dlg) continue;
       const set = (n, scrollRow) => {
-        qa(dlg, ".s-hl").forEach((r) => r.classList.toggle("on", r.parentNode.getAttribute("data-n") === n));
-        qa(dlg, ".s-co").forEach((c) => c.classList.toggle("on", c.getAttribute("data-n") === n));
+        qa(dlg, "[data-n]").forEach((m) => m.classList.toggle("on", m.getAttribute("data-n") === n));
         qa(tbl, "tr[data-hl]").forEach((r) => r.classList.toggle("on", r.getAttribute("data-hl") === n));
         if (scrollRow) { const r = q1(tbl, `tr[data-hl="${n}"]`); if (r) r.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" }); }
       };
@@ -639,11 +568,7 @@
         r.addEventListener("click", () => { set(r.getAttribute("data-hl")); dlg.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" }); });
       }
       tbl.addEventListener("mouseleave", () => set(""));
-      for (const c of qa(dlg, ".s-co")) {
-        const go = () => set(c.getAttribute("data-n"), true);
-        c.addEventListener("click", go);
-        c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
-      }
+      for (const c of qa(dlg, "button.hp-mk")) c.addEventListener("click", () => set(c.getAttribute("data-n"), true));
     }
   }
 

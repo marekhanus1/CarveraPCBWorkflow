@@ -52,7 +52,6 @@
 #view-napoveda .hp-small { font-size: var(--fs-sm-up) !important; color: var(--muted); }
 #view-napoveda code, #view-napoveda .hp-k { font-family: var(--mono); font-size: .92em; background: var(--hover); border: 1px solid var(--line); border-radius: var(--radius-2xs); padding: 0 4px; white-space: nowrap; }
 #view-napoveda .hp-ui { font-weight: 600; }
-#view-napoveda .hp-verify { display: inline-block; margin-left: 4px; padding: 0 5px; border: 1px dashed var(--st-tool); border-radius: var(--radius-2xs); color: var(--st-tool-fg); font-size: var(--fs-xs); font-weight: 500; vertical-align: 1px; white-space: nowrap; }
 
 /* note strips (no fills with shadows: a left rule + tinted background) */
 #view-napoveda .hp-note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--hp-r); border: 1px solid var(--line); border-left: 3px solid var(--info); background: var(--info-bg); font-size: var(--fs-base); line-height: 1.5; }
@@ -107,7 +106,7 @@
 #view-napoveda details.hp-err > div p { margin: 0; }
 #view-napoveda .hp-errs-h { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: var(--fs-h4); font-weight: 600; }
 
-/* settings table linked to the dialog drawing */
+/* settings table linked to the markers on the dialog screenshot */
 #view-napoveda .hp-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md-up); }
 #view-napoveda .hp-tbl th { text-align: left; font-weight: 500; color: var(--muted); font-size: var(--fs-sm); padding: 6px 8px; border-bottom: 1px solid var(--line-strong); }
 #view-napoveda .hp-tbl td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.45; }
@@ -129,8 +128,23 @@
 #view-napoveda .hp-ph code { font-size: var(--fs-xs); }
 #view-napoveda .hp-svgbox { border: 1px solid var(--line); border-radius: var(--hp-r); background: var(--bg); padding: 10px; display: flex; justify-content: center; min-width: 0; }
 #view-napoveda .hp-svgbox svg { width: 100%; height: auto; max-height: 360px; display: block; }
-#view-napoveda .hp-svgbox.hp-dialog svg { max-height: none; }
 #view-napoveda .hp-main > .hp-photoslot, #view-napoveda .hp-sb > .hp-photoslot { max-width: 480px; }
+
+/* dialog screenshot with numbered markers (positions in % of the screenshot, set per class – CSP: no style attributes) */
+#view-napoveda .hp-sb > .hp-shot { max-width: 1061px; }
+#view-napoveda .hp-shotbox { position: relative; }
+#view-napoveda .hp-shot:not([data-loaded]) .hp-mk, #view-napoveda .hp-shot:not([data-loaded]) .hp-mkbox { display: none; }
+#view-napoveda .hp-mkbox { position: absolute; border: 2px solid var(--hp-hl); border-radius: 3px; pointer-events: none; }
+#view-napoveda .hp-mkbox.on { border-width: 3px; box-shadow: 0 0 0 3px var(--info-bg); }
+#view-napoveda .hp-mk { position: absolute; transform: translate(-50%, -50%); width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-round); background: var(--hp-hl); color: var(--on-solid); font: 700 var(--fs-xs) var(--font); line-height: 22px; text-align: center; cursor: pointer; }
+#view-napoveda .hp-mk.on, #view-napoveda .hp-mk:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+/* KiCad 10 Plot dialog (help/img/kicad-plot.png, 1061 × 814 px) */
+#view-napoveda .mk-plot-fcu { left: 1.1%; top: 20.9%; width: 17.3%; height: 2.9%; }
+#view-napoveda .mk-plot-bcu { left: 1.1%; top: 23.8%; width: 17.3%; height: 3%; }
+#view-napoveda .mk-plot-edge { left: 1.1%; top: 63.9%; width: 17.3%; height: 2.9%; }
+#view-napoveda .mk-plot-1 { left: 16.2%; top: 19.1%; }
+#view-napoveda .mk-plot-x2 { left: 68.5%; top: 61.2%; width: 27.4%; height: 3.1%; }
+#view-napoveda .mk-plot-2 { left: 66.2%; top: 62.7%; }
 #view-napoveda .hp-ctrls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 #view-napoveda .hp-ctrls .hp-cap { color: var(--muted); font-size: var(--fs-sm-up); flex: 1; min-width: 180px; }
 #view-napoveda .hp-ctrls .hp-cap b { color: var(--fg); font-weight: 600; }
@@ -143,22 +157,6 @@
 #view-napoveda .s-tm { font-family: var(--mono) !important; font-size: 10px; }
 #view-napoveda .s-line { stroke: var(--line-strong); fill: none; }
 #view-napoveda .s-muted { stroke: var(--muted); fill: none; }
-#view-napoveda .s-win { fill: var(--card); stroke: var(--line-strong); }
-#view-napoveda .s-bar { fill: var(--hover); stroke: var(--line-strong); }
-#view-napoveda .s-field { fill: var(--input); stroke: var(--line-strong); }
-#view-napoveda .s-cb { fill: var(--input); stroke: var(--muted); }
-#view-napoveda .s-tick { stroke: var(--fg); stroke-width: 1.6; fill: none; }
-#view-napoveda .s-btn { fill: var(--card); stroke: var(--line-strong); }
-#view-napoveda .s-btnp { fill: var(--btn-primary); }
-#view-napoveda .s-btnp-t { fill: var(--on-solid) !important; font-size: 11px; font-weight: 600; }
-#view-napoveda .s-dim { opacity: .55; }
-#view-napoveda .s-hl { fill: none; stroke: var(--hp-hl); stroke-width: 2; rx: 3; }
-#view-napoveda .s-hl.on { stroke-width: 3.5; }
-#view-napoveda .s-hl.dash { stroke-dasharray: 5 3; }
-#view-napoveda .s-co circle { fill: var(--hp-hl); }
-#view-napoveda .s-co text { fill: var(--on-solid); font-size: 10px; font-weight: 700; }
-#view-napoveda .s-co { cursor: pointer; }
-#view-napoveda .s-co.on circle { stroke: var(--fg); stroke-width: 2; }
 #view-napoveda .s-wood { fill: var(--hp-wood); stroke: var(--hp-wood-line); }
 #view-napoveda .s-bed { fill: var(--hp-bed); }
 #view-napoveda .s-fr4 { fill: var(--hp-fr4); stroke: var(--hp-fr4-edge); }
@@ -171,7 +169,6 @@
 #view-napoveda .s-hole { fill: var(--bg); stroke: var(--fg); stroke-width: .8; }
 #view-napoveda .s-pin { fill: var(--muted); stroke: var(--fg); stroke-width: 1; }
 #view-napoveda .s-axis { stroke: var(--hp-hl); stroke-width: 1.5; stroke-dasharray: 6 4; fill: none; }
-#view-napoveda .s-mark { fill: var(--fg); }
 #view-napoveda .s-tape { fill: var(--hp-tape); stroke: var(--hp-tape-line); stroke-width: .8; }
 #view-napoveda .s-origin { stroke: var(--st-alarm); stroke-width: 1.6; fill: none; }
 #view-napoveda .s-origin-t { fill: var(--st-alarm-fg) !important; font-weight: 600; font-size: 11px; }
