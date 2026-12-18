@@ -426,6 +426,7 @@
         <li class="hp-only-double"><b>Spoje na F.Cu i B.Cu</b>; průchody (vias) nebudou prokovené – viz <a href="#napoveda/oboustranna">Oboustranná deska</a>.</li>
         <li><b>Díry</b> navrhuj na průměry vrtáků, které máš v <a href="#library">Nástrojích</a>. Díra se přichytí na vrták v toleranci ±0,15 mm; větší díry se frézují.</li>
         <li><b>Šířky spojů a mezery</b> přizpůsob V-bitu – šířku drážky spočítá <a href="#kalkulacka">Kalkulačka V-bitu</a>.</li>
+        <li><b>Rozlitá měď</b>: přes celou desku dej zónu GND (<i>Přidat vyplněnou zónu</i>, vrstva <span class="hp-only-single">F.Cu</span><span class="hp-only-double">F.Cu i B.Cu</span>). Bez ní V-bit odebírá všechnu měď až 5 mm kolem spojů: na desce 20 × 15 mm 1,9 m dráhy místo 0,7 m, na desce 61 × 36 mm 17 min izolace místo 6 min (měřeno na exportech z KiCadu). Odstup zóny (<i>Clearance</i>) aspoň šířka drážky V-bitu, prakticky 0,4–0,5 mm; od obrysu ≥ 0,5 mm (<i>Board Setup → Constraints → Copper to edge clearance</i>). Před <b>Plot</b> vyplň zóny (klávesa <b>B</b>), nebo nech v okně Plot zapnuté <i>Check zone fills before plotting</i> – jinak export vezme staré vyplnění.</li>
       </ul>` },
     { t: "Okno Plot (Gerbery)", s: "Soubor → Výrobní výstupy → Gerbery… (File → Fabrication Outputs → Gerbers)", b: `
       <div class="hp-svgbox hp-dialog" data-dialog="plot">${plotSvg()}</div>
@@ -468,6 +469,7 @@
     { t: "Export Gerberů ve starším KiCadu selže", b: "<p>Vypni <b>Use extended X2 format</b> a exportuj znovu – hub vrstvy pozná podle přípon názvů.</p>" },
     { t: "Hub nepoznal vrstvu", b: "<p>Soubor bez X2 byl přejmenovaný (chybí <code>-F_Cu</code> / <code>-Edge_Cuts</code>). V kroku 1 mu přiřaď roli, nebo exportuj znovu s původními názvy.</p>" },
     { t: "Spodní strana vyšla zrcadlově", only: "double", b: "<p>V okně Plot bylo zapnuté „Mirrored plot“. Vypni ho – zrcadlení pro program B dělá hub.</p>" },
+    { t: "„Měď pokrývá jen … % plochy desky“ – chybí rozlitá měď", b: "<p>Deska nemá zónu GND, izolace pak trvá zhruba třikrát déle a V-bit se rychleji opotřebí. Přidej zónu přes celou desku (odstup 0,4–0,5 mm, od obrysu ≥ 0,5 mm), vyplň zóny (klávesa <b>B</b>) a exportuj znovu. Hlásí-li hub potom „Měď přesahuje obrys“, zóna nebo spoj leží u okraje – zvětši <i>Copper to edge clearance</i> a spusť DRC.</p>" },
     { t: "Kroužky vyfrézované v ploškách", b: "<p>„Drill marks“ nebyly „None“. Nastav None a exportuj Gerbery znovu.</p>" },
     { t: "Spoje na B.Cu u jednostranné desky", only: "single", b: "<p>Hub zadní měď u jednostranné desky nepoužije. Přesuň spoje na F.Cu, nebo v jobu zapni „Oboustranná deska“.</p>" },
   ]);

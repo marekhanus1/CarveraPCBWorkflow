@@ -356,3 +356,100 @@ def looks_like_gerber(path) -> bool:
     except OSError:
         return False
     return "%FS" in head or "%MO" in head or bool(re.search(r"^G04[^\n]*\*\s*$", head, re.M))
+
+
+def copper_coverage(g: GerberData, bbox, max_cells: int = 40000) -> float | None:
+    """Approximate share (0..1) of the box `bbox` (xmin, ymin, xmax, ymax) covered by the copper
+    of `g` - rasterised on a grid of at most ~`max_cells` cells (cell centre inside an object).
+    Flashes use their aperture box (circles / obrounds exactly, rectangles and macros as the box),
+    strokes are capsules (arcs split into short chords), regions are filled even-odd per row.
+    Clear polarity (%LPC) is not tracked - KiCad does not use it for copper. None if the box is empty."""
+    if bbox is None:
+        return None
+    x0, y0, x1, y1 = bbox
+    w, h = x1 - x0, y1 - y0
+    if w <= 0 or h <= 0:
+        return None
+    step = max(0.05, math.sqrt(w * h / max_cells))
+    nx, ny = max(1, int(math.ceil(w / step))), max(1, int(math.ceil(h / step)))
+    grid = bytearray(nx * ny)
+
+    def cells(xmin, ymin, xmax, ymax):
+        i0 = max(0, int(math.floor((xmin - x0) / step - 0.5)))
+        i1 = min(nx - 1, int(math.ceil((xmax - x0) / step - 0.5)))
+        j0 = max(0, int(math.floor((ymin - y0) / step - 0.5)))
+        j1 = min(ny - 1, int(math.ceil((ymax - y0) / step - 0.5)))
+        return i0, i1, j0, j1
+
+    def capsule(ax, ay, bx, by, r):
+        if r <= 0:
+            return
+        i0, i1, j0, j1 = cells(min(ax, bx) - r, min(ay, by) - r, max(ax, bx) + r, max(ay, by) + r)
+        dx, dy = bx - ax, by - ay
+        ll = dx * dx + dy * dy
+        r2 = r * r
+        for j in range(j0, j1 + 1):
+            py = y0 + (j + 0.5) * step
+            row = j * nx
+            for i in range(i0, i1 + 1):
+                px = x0 + (i + 0.5) * step
+                t = 0.0 if ll == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / ll))
+                qx, qy = px - (ax + t * dx), py - (ay + t * dy)
+                if qx * qx + qy * qy <= r2:
+                    grid[row + i] = 1
+
+    def box(xmin, ymin, xmax, ymax):
+        i0, i1, j0, j1 = cells(xmin, ymin, xmax, ymax)
+        for j in range(j0, j1 + 1):
+            py = y0 + (j + 0.5) * step
+            if ymin <= py <= ymax:
+                row = j * nx
+                for i in range(i0, i1 + 1):
+                    if xmin <= x0 + (i + 0.5) * step <= xmax:
+                        grid[row + i] = 1
+
+    for fx, fy, ap in g.flashes:
+        aw, ah = ap.width, ap.height
+        if ap.shape == "C":
+            capsule(fx, fy, fx, fy, aw / 2)
+        elif ap.shape == "O":
+            if aw >= ah:
+                capsule(fx - (aw - ah) / 2, fy, fx + (aw - ah) / 2, fy, ah / 2)
+            else:
+                capsule(fx, fy - (ah - aw) / 2, fx, fy + (ah - aw) / 2, aw / 2)
+        else:
+            box(fx - aw / 2, fy - ah / 2, fx + aw / 2, fy + ah / 2)
+    for s in g.strokes:
+        r = s.width / 2
+        if s.arc:
+            cx, cy, cw = s.arc
+            rad = math.hypot(s.x1 - cx, s.y1 - cy)
+            a1 = math.atan2(s.y1 - cy, s.x1 - cx)
+            a2 = math.atan2(s.y2 - cy, s.x2 - cx)
+            if math.hypot(s.x2 - s.x1, s.y2 - s.y1) < 1e-9:
+                sweep = 2 * math.pi
+            else:
+                sweep = ((a1 - a2) if cw else (a2 - a1)) % (2 * math.pi)
+            n = max(2, int(sweep / (math.pi / 36)) + 1)
+            sign = -1 if cw else 1
+            pts = [(cx + rad * math.cos(a1 + sign * sweep * k / n), cy + rad * math.sin(a1 + sign * sweep * k / n))
+                   for k in range(n + 1)]
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                capsule(ax, ay, bx, by, r)
+        else:
+            capsule(s.x1, s.y1, s.x2, s.y2, r)
+    for poly in g.regions:
+        ys = [p[1] for p in poly]
+        _, _, j0, j1 = cells(x0, min(ys), x0, max(ys))
+        edges = list(zip(poly, poly[1:] + poly[:1]))
+        for j in range(j0, j1 + 1):
+            py = y0 + (j + 0.5) * step
+            xs = sorted((ax + (py - ay) * (bx - ax) / (by - ay))
+                        for (ax, ay), (bx, by) in edges if (ay > py) != (by > py))
+            row = j * nx
+            for k in range(0, len(xs) - 1, 2):
+                i0 = max(0, int(math.ceil((xs[k] - x0) / step - 0.5)))
+                i1 = min(nx - 1, int(math.floor((xs[k + 1] - x0) / step - 0.5)))
+                for i in range(i0, i1 + 1):
+                    grid[row + i] = 1
+    return sum(grid) / (nx * ny)

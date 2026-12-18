@@ -90,6 +90,17 @@ def test_check_back_layer():
     assert [m["code"] for m in msgs.errors] == ["back_outside_board"]
 
 
+def test_check_back_without_copper_pour(tmp_path):
+    # test board B.Cu: pads and traces only -> warning naming B.Cu; a poured layer -> no warning
+    msgs, _ = check_back(BACK, (0, 0, 20, 15))
+    [m] = [m for m in msgs.to_list() if m["code"] == "back_no_copper_pour" and m["level"] == "warning"]
+    assert m["message"].startswith("Zadní měď pokrývá jen") and "na B.Cu zónu GND" in m["message"]
+    pour = tmp_path / "pour-B_Cu.gbr"
+    pour.write_text((DATA / "validate" / "pour-F_Cu.gbr").read_text().replace("Copper,L1,Top", "Copper,L2,Bot"))
+    msgs, _ = check_back(pour, (0, -15, 20, 0))
+    assert msgs.to_list() == []
+
+
 def test_flip_messages_are_m118_safe():
     from pcbcam.double import flip_messages
 

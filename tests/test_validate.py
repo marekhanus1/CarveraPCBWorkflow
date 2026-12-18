@@ -9,7 +9,7 @@ from conftest import DATA
 
 from pcbcam import ValidationError, generate_job
 from pcbcam.excellon import parse_drill_file
-from pcbcam.gerber import arc_extents, parse_gerber
+from pcbcam.gerber import arc_extents, copper_coverage, parse_gerber
 from pcbcam.validate import (
     CARVERA_AIR_TRAVEL_MM,
     Messages,
@@ -21,10 +21,12 @@ from pcbcam.validate import (
     gcode_extents,
     layer_from_name,
     legacy_messages,
+    outline_centerline_bbox,
     translate_pcb2gcode_stderr,
 )
 
 V = DATA / "validate"
+KICAD = DATA / "import" / "kicad"
 FRONT = DATA / "test-F_Cu.gbr"
 OUTLINE = DATA / "test-Edge_Cuts.gbr"
 DRILL = DATA / "test-PTH.drl"
@@ -178,6 +180,29 @@ def test_npth_hint_for_pth_only_file():
 def test_copper_outside_outline_is_a_warning():
     c = check_inputs(V / "overhang-F_Cu.gbr", OUTLINE)
     assert codes(c, "error") == [] and "copper_outside_board" in codes(c, "warning")
+
+
+def test_copper_coverage_raster():
+    # whole board covered by one region / by nothing; a 2 mm wide stroke across a 20 x 10 box = 10 %
+    g = parse_gerber(V / "pour-F_Cu.gbr")
+    out = parse_gerber(V / "pour-Edge_Cuts.gbr")
+    assert copper_coverage(g, outline_centerline_bbox(out)) == pytest.approx(0.71, abs=0.03)
+    assert copper_coverage(parse_gerber(KICAD / "blink-F_Cu.gbr"), (0, 0, 20, 15)) == pytest.approx(0.082, abs=0.01)
+    assert copper_coverage(g, None) is None and copper_coverage(g, (0, 0, 0, 5)) is None
+
+
+def test_missing_copper_pour_is_a_warning():
+    # blink fixture: traces and pads only (8 % of the board) -> warning, not an error
+    c = check_inputs(KICAD / "blink-F_Cu.gbr", KICAD / "blink-Edge_Cuts.gbr")
+    assert "no_copper_pour" in codes(c, "warning") and "no_copper_pour" not in codes(c, "error")
+    [m] = [m for m in c.messages.to_list() if m["code"] == "no_copper_pour"]
+    assert m["message"].startswith("Měď pokrývá jen 8 % plochy desky") and "zónu GND" in m["message"]
+    assert "(B)" in m["message"] and len(m["message"]) < 320
+    # the same layout exported from KiCad 10 with a GND zone over the board (71 % copper): no warning
+    c = check_inputs(V / "pour-F_Cu.gbr", V / "pour-Edge_Cuts.gbr")
+    assert codes(c, "error") == [] and codes(c, "warning") == []
+    # without an outline there is no board area to compare with -> no pour check
+    assert "no_copper_pour" not in codes(check_inputs(KICAD / "blink-F_Cu.gbr"))
 
 
 def test_board_size_limits():

@@ -36,7 +36,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .excellon import DrillData, parse_drill_file
-from .gerber import GerberData, GerberError, arc_extents, looks_like_excellon, looks_like_gerber, parse_gerber
+from .gerber import (GerberData, GerberError, arc_extents, copper_coverage, looks_like_excellon, looks_like_gerber,
+                     parse_gerber)
 
 LEVELS = ("error", "warning", "info")
 _RANK = {lvl: i for i, lvl in enumerate(LEVELS)}
@@ -47,6 +48,12 @@ MAX_COORD_MM = 2000.0  # larger coordinates = wrong number format / units
 TINY_BOARD_MM = 3.0
 OUTSIDE_TOL_MM = 0.05
 GCODE_MARGIN_MM = 0.1
+# Copper share of the board area below which the layer has no copper pour (GND zone). Measured on
+# KiCad exports (kicad-cli, rasterised by gerber.copper_coverage): boards without a pour 4-17 %
+# (blink fixture 8 %), with a GND pour 59-87 % (blink reproduction with pour 71 %). Without a pour
+# pcb2gcode clears the whole isolation-width around every trace: ~3x longer V-bit path (blink
+# reproduction 1880 -> 715 mm, a 61 x 36 mm board 9.9 -> 3.3 m).
+COPPER_POUR_MIN_SHARE = 0.30
 
 
 # ---- messages ------------------------------------------------------------------------------
@@ -624,6 +631,10 @@ def check_inputs(front=None, outline=None, drill=None, names: dict | None = None
             msgs.warning("copper_outside_board",
                          f"Měď přesahuje obrys desky až o {_fmt(over)} mm – část spojů se odřízne s obrysem. "
                          f"Zkontroluj v KiCadu DRC (Board edge clearance).")
+        if over <= 5:
+            share = copper_coverage(g_front, board)
+            if share is not None and share < COPPER_POUR_MIN_SHARE:
+                msgs.warning("no_copper_pour", no_pour_message(share))
 
     # ---- holes on copper ----
     if g_front is not None and holes and res.drill is not None and _drill_kind(res.drill, names.get("drill")) is not False \
@@ -650,6 +661,14 @@ def check_inputs(front=None, outline=None, drill=None, names: dict | None = None
             msgs.info("board_size", f"Deska {_fmt(w)} × {_fmt(h)} mm; počátek X0 Y0 = {corner} "
                                     f"(nastav ho v Controlleru na roh materiálu).")
     return res
+
+
+def no_pour_message(share: float, back: bool = False) -> str:
+    """Warning text of a copper layer without a copper pour (share = copper / board area)."""
+    layer, zone = ("Zadní měď", "B.Cu") if back else ("Měď", "F.Cu")
+    return (f"{layer} pokrývá jen {round(share * 100)} % plochy desky – chybí rozlitá měď. V-bit pak odebírá skoro "
+            f"celou plochu mezi spoji (zhruba 3× delší frézování, rychlejší opotřebení). V KiCadu přidej na {zone} "
+            f"zónu GND přes celou desku (Přidat vyplněnou zónu) a před exportem znovu vyplň zóny (B).")
 
 
 def check_back(back, board_bbox=None, name: str | None = None) -> tuple[Messages, GerberData | None]:
@@ -692,6 +711,10 @@ def check_back(back, board_bbox=None, name: str | None = None) -> tuple[Messages
                        f"(B.Cu exportuj NEzrcadlenou – zrcadlení dělá pcbcam).")
         elif over > OUTSIDE_TOL_MM:
             msgs.warning("back_outside_board", f"Zadní měď přesahuje obrys desky až o {_fmt(over)} mm.")
+        if over <= 5:
+            share = copper_coverage(g, board)
+            if share is not None and share < COPPER_POUR_MIN_SHARE:
+                msgs.warning("back_no_copper_pour", no_pour_message(share, back=True))
     return msgs, g
 
 
