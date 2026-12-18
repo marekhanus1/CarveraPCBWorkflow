@@ -610,6 +610,7 @@ function jbRenderBoards(j) {
       c.problems.replaceChildren(...noteItems(probs.concat(jbChecks(b))));
     }
     c.del.disabled = boards.length <= 1;
+    c.repl.classList.toggle("hidden", j.status === "generating");
     c.del.title = boards.length <= 1 ? "Poslední desku nejde odebrat – smaž celý job."
       : jbPieces(b) > 1 ? "Odebrat desku i všechny její kopie z jobu" : "Odebrat desku z jobu";
     host.append(c.card);
@@ -623,6 +624,7 @@ function jbBuildCard(j, b) {
   const ren = el("button", { type: "button", class: "btn ghost icon-btn sm", title: "Přejmenovat desku", "aria-label": "Přejmenovat desku" }, icon("edit"));
   c.del = el("button", { type: "button", class: "btn ghost sm danger" }, icon("trash"), el("span", { class: "jb-del-t", text: "Odebrat" }));
   ren.onclick = () => jbRename(c);
+  c.repl = jbReplaceMenu(c);
   c.del.onclick = () => jbRemoveBoard(c.board);
   // number of pieces of this design: [−] N [+]
   const minus = el("button", { type: "button", class: "btn sm jb-cnt-b", "aria-label": "O kus méně", title: "O kus méně" }, "−");
@@ -667,12 +669,50 @@ function jbBuildCard(j, b) {
   c.list = el("ul", { class: "jb-check", "aria-label": "Soubory desky" });
   c.problems = el("ul", { class: "warnings jb-missing" });
   c.card = el("div", { class: "jb-card" },
-    el("div", { class: "jb-head" }, c.num, c.name, c.size, el("span", { class: "spacer" }), c.count, ren, c.del),
+    el("div", { class: "jb-head" }, c.num, c.name, c.size, el("span", { class: "spacer" }), c.count, c.repl, ren, c.del),
     c.cntMsg,
     el("div", { class: "jb-body" },
       el("div", { class: "jb-roles" }, c.list, c.problems),
       el("div", { class: "jb-prev" }, c.prev.el)));
   return c;
+}
+// JQ-06: "Nahradit novým exportem…" – a new KiCad export (ZIP / folder / files) replaces the files of this
+// board (POST /boards mode=replace, JQ-05); count of pieces, placement and settings stay
+function jbReplaceMenu(c) {
+  const pick = (text, attrs) => {
+    const inp = el("input", Object.assign({ type: "file", class: "vh" }, attrs));
+    inp.addEventListener("change", () => {
+      const skipped = attrs.webkitdirectory !== undefined ? [] : null;
+      const files = jbCleanFiles(jbFilesFromInput(inp), skipped);
+      inp.value = "";
+      menu.open = false;
+      if (!files.length && !(skipped && skipped.length)) return;
+      JB.open.src = true;
+      jbAddFiles(files, skipped || [], { mode: "replace", target: c.board.id });
+    });
+    return el("label", { class: "btn ghost sm" }, text, inp);
+  };
+  const menu = el("details", { class: "jb-dlmenu jb-replmenu" },
+    // the full label in the tooltip / aria-label: the card header has little room (count, rename, remove)
+    el("summary", { class: "btn ghost sm", "aria-label": "Nahradit novým exportem…",
+      title: "Nahradit novým exportem… – soubory desky z nového exportu KiCadu; počet kusů, umístění a nastavení zůstanou" },
+      icon("upload"), el("span", { class: "jb-del-t", text: "Nahradit…" })),
+    el("div", { class: "jb-dlmenu-list" },
+      pick("ZIP", { accept: ".zip,application/zip" }),
+      pick("Složka", { multiple: "", webkitdirectory: "", directory: "" }),
+      pick("Soubory", { multiple: "", accept: "" + $("src-files").accept })));
+  return menu;
+}
+// JQ-06 (app.js renderJobError: "Nahrát opravený export"): open step 1 and the replace menu of the board
+// (boardId, else the first board with a problem / the first one)
+function jbReplaceExport(boardId) {
+  const j = currentJob;
+  if (!j || j.type !== "pcb") return;
+  const boards = jbDesigns(j);
+  const b = boards.find((x) => x.id === boardId) || boards.find((x) => ["miss", "fix"].includes(jbBoardState(j, x))) || boards[0];
+  const c = b && JB.cards.get(b.id);
+  jbGoStep("src");
+  if (c && c.repl) { c.repl.open = true; c.card.scrollIntoView({ block: "nearest" }); c.repl.querySelector("summary").focus({ preventScroll: true }); }
 }
 const JB_CK_ICON = { ok: "✓", miss: "!", fix: "!", warn: "!", opt: "–", info: "i" };
 const JB_UPLOAD_ACCEPT = { front: ".gbr,.ger,.gtl,.gbl,.pho,.art", back: ".gbr,.ger,.gbl,.gtl,.pho,.art", outline: ".gbr,.ger,.gko,.gm1,.gml,.gm",

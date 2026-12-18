@@ -70,6 +70,7 @@ vm.runInContext(`
   if (!ed.el || ed.isDirty()) throw new Error("layout editor: no element / dirty after load");
   if (typeof cwPreview === "function") cwPreview({ url: () => "/p.svg", layers: [], toggles: [], size: "20 × 15 mm", alt: "x" });
   if (typeof jbSizeText === "function" && jbSizeText(job.boards[0]) === "") throw new Error("jbSizeText empty");
+  if (typeof jbReplaceExport !== "function") throw new Error("jbReplaceExport (JQ-06 hook for app.js)");
   // JA-09: one work-origin sentence per state (step 3 lead + step 6)
   if (!/roh cuprextitu/.test(cwOriginText(true)) || !/roh desky/.test(cwOriginText(false))) throw new Error("cwOriginText");
   if (jbOriginText({ stock: { w: 100, h: 70 } }) !== cwOriginText(true) || jbOriginText({ stock: null }) !== cwOriginText(false)) throw new Error("jbOriginText");
