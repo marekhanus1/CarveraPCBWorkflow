@@ -901,7 +901,7 @@ function jbSteps(j) {
   } else {
     st.layout = stock && layoutErr ? "warn" : "ok";
     const sz = jbSizeText(boards[0]);
-    sum.layout = `1 deska${sz ? ", " + sz : ""}, počátek v levém dolním rohu` + (stock ? ` · cuprextit ${jbStockText(j.stock)}` : "");
+    sum.layout = `1 deska${sz ? ", " + sz : ""}` + (stock ? ` · cuprextit ${jbStockText(j.stock)} · work origin v rohu cuprextitu` : " · work origin v levém dolním rohu desky");
   }
   if (layoutDirty && st.layout !== "lock") {
     const le = typeof JB.layout.lastError === "function" ? JB.layout.lastError() : "";
@@ -1011,11 +1011,11 @@ function jbSteps(j) {
   gbx.classList.toggle("hidden", !showBlock);
   jbRenderSummary(j, outdated);
   jbLocalizeResult();
-  $("layout-lead").textContent = (multi
-    ? "Rozmísti desky na cuprextit: táhni je myší, nebo zvol „Rozmístit automaticky“."
-    : j.double_sided ? "Jedna deska: G-code má počátek v levém dolním rohu desky."
-    : "Jedna deska: G-code má počátek v levém dolním rohu desky. Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde.")
-    + (j.double_sided ? " Oboustranná deska: rozměr cuprextitu je nutný – podle něj se umístí zarovnávací kolíky." : "");
+  // JA-09: the work-origin sentence follows the state (board / stock), the same one as in step 6
+  $("layout-lead").textContent = [multi ? "Rozmísti desky na cuprextit: táhni je myší, nebo zvol „Rozmístit automaticky“." : "",
+    jbOriginText(j),
+    j.double_sided ? (stock ? "" : "Oboustranná deska: rozměr cuprextitu je nutný – podle něj se umístí zarovnávací kolíky.")
+      : !multi && !stock ? "Rozměr cuprextitu je nepovinný – pomůže zkontrolovat, že se deska vejde." : ""].filter(Boolean).join(" ");
   jbGenProgress(j);
   // the "Kopie jobu … vytvořena – G-code se generuje" banner is done once the copy has its G-code
   if (j.cloned_from && j.ready && !gen && j.id === selectedJobId && typeof hideBanner === "function") hideBanner("clone");
@@ -1315,7 +1315,7 @@ function jbRenderSummary(j, outdated) {
   box.classList.toggle("hidden", !show);
   if (!show) { box.replaceChildren(); JB.sumSig = ""; return; }
   const last = jbLastSend(j, 0); // V6-01: only an upload of the current program counts
-  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last, j.generate_finished, j.double_sided, j.upload_stale, (j.uploads || []).slice(-1)[0]]);
+  const sig = JSON.stringify([j.id, outs, j.stats, outdated, last, j.generate_finished, j.double_sided, j.upload_stale, j.stock, (j.uploads || []).slice(-1)[0]]);
   if (sig === JB.sumSig) { jbUpdateSendButtons(); return; }
   JB.sumSig = sig;
   const parts = [];
@@ -1356,6 +1356,7 @@ function jbRenderSummary(j, outdated) {
     outs.length > 1 ? `Stáhnout ${i + 1}.` : "Stáhnout"));
   kids.push(el("div", { class: "jb-gsum-row" }, head, el("div", { class: "jb-gsum-act" + (outs.length === 1 ? " one" : "") }, ...btns, ...dls)));
   kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
+  if (!outdated) kids.push(jbOriginLine(j)); // JA-09: right under the send button
   if (last && !outdated) {
     // V3-01: one short line "Odesláno 18:59 · Eva · nahráno ✓", the full record in the tooltip
     const UPT = { uploading: "nahrává se…", done: "nahráno ✓ – spusť úlohu v Controlleru", unknown: "nepotvrzeno – zkontroluj v Controlleru" };
@@ -1371,6 +1372,12 @@ function jbRenderSummary(j, outdated) {
   jbUpdateSendButtons();
 }
 
+// JA-09: "Work origin = levý dolní roh desky / cuprextitu (značka 0,0 v náhledu) …" (cwOriginText, layout-editor.js)
+function jbOriginText(j) {
+  const stock = !!(j && j.stock && j.stock.w > 0 && j.stock.h > 0);
+  return typeof cwOriginText === "function" ? cwOriginText(stock) : "";
+}
+function jbOriginLine(j) { return el("div", { class: "hint jb-origin", text: jbOriginText(j) }); }
 // "07:10" today, else "17. 12. 18:29"
 function jbWhen(ts) { return typeof fmtWhen === "function" ? fmtWhen(ts).replace(/^dnes /, "") : fmtDate(ts); }
 // V6-01: the "✓ <file> je v Carveře a vybraný v Controlleru" message under the send button (app.js) must not
@@ -1435,6 +1442,7 @@ function jbDoubleSummary(j, outs, head) {
   const note = "Web jen nahraje soubor na SD – desku otáčíš a úlohu spouštíš ty v Controlleru.";
   if (sent.length) kids.push(el("div", { class: "hint jb-gsum-last jb-sentrow", title: note }, ...sent.flatMap((x, i) => (i ? [" · ", x] : [x]))));
   kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
+  if (!sent.length) kids.push(jbOriginLine(j)); // JA-09 (side B: "Work origin neměň" in step 6)
   if (!sent.length && j.upload_stale) kids.push(jbStaleLine(j));
   else if (!sent.length) kids.push(el("div", { class: "hint jb-gsum-note", text: note }));
   return kids;
@@ -1488,12 +1496,12 @@ function jbRenderOutputs(j) {
   box.classList.toggle("hidden", !use);
   pbox.classList.toggle("hidden", !use);
   if (!use) { box.replaceChildren(); pbox.replaceChildren(); $("outstats-box").replaceChildren(); JB.outSig = ""; JB.outPrev = null; return false; }
-  const sig = JSON.stringify([j.id, outs, j.stats, j.double_sided, j.flip_axis, j.result && j.result.finished, j.generate_finished,
+  const sig = JSON.stringify([j.id, outs, j.stats, j.double_sided, j.flip_axis, j.stock, j.result && j.result.finished, j.generate_finished,
     (j.uploads || []).slice(-2)]);
   if (sig === JB.outSig) { jbUpdateSendButtons(); return true; }
   JB.outSig = sig;
   if (JB.outSel >= outs.length) JB.outSel = 0;
-  const kids = [];
+  const kids = [jbOriginLine(j)]; // JA-09: the same sentence as in step 3, above the send buttons
   if (j.double_sided && outs.length === 2) {
     // the same sequential flow as the summary: side A, flip, side B; one "Stáhnout ▾" for both programs
     const st = (n) => { const u = jbLastSend(j, n); return u ? el("span", { class: "hint", text: ` · ${jbSentText(u)}` }) : ""; };

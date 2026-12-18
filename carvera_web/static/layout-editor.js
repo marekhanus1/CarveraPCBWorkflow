@@ -18,6 +18,13 @@ const LE_STOCK_MIN = 1, LE_STOCK_MAX = 1000; // = server limit for stock w / h [
 const LE_AREA = { w: 302, h: 212 };          // Carvera Air work area [mm]
 const LE_SNAP = 0.5;
 const LE_SAVE_MS = 600;
+// JA-09: the one work-origin sentence of step 3 (lead) and step 6 (above the send buttons) – jobs-board.js
+// uses it too, so the two places never contradict. With a stock size the boards are placed on the stock
+// and X0 Y0 of the G-code is its lower-left corner (the "0,0" mark of the canvas), else the board's.
+function cwOriginText(hasStock) {
+  return hasStock ? "Work origin = levý dolní roh cuprextitu (značka 0,0 v náhledu) – nastav ho v Controlleru."
+    : "Work origin = levý dolní roh desky – nastav ho v Controlleru.";
+}
 
 function cwLayoutEditor(opts) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
@@ -119,8 +126,7 @@ function cwLayoutEditor(opts) {
   const help = mk("p", "hint le-help",
     "Desku přesuneš tažením (přichytává se po 0,5 mm); tažení se Shiftem (nebo s tlačítkem „Přichytávat k deskám“) "
     + "zarovná její hrany k okrajům ostatních desek a cuprextitu, případně na mezeru od nich. "
-    + "Šipky posunou o 1 mm, Shift+šipky o 0,1 mm, R otočí o 90°. "
-    + "Počátek (0, 0) je levý dolní roh cuprextitu – tam nastav v Controlleru work origin.");
+    + "Šipky posunou o 1 mm, Shift+šipky o 0,1 mm, R otočí o 90°."); // work origin: the step 3 lead (JA-09)
   root.append(tools, spErr, actions, wrap, msgBox, help);
 
   function setFieldErr(inp, box, text, invalid = !!text) {

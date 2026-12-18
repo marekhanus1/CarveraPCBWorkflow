@@ -64,6 +64,9 @@ vm.runInContext(`
   if (!ed.el || ed.isDirty()) throw new Error("layout editor: no element / dirty after load");
   if (typeof cwPreview === "function") cwPreview({ url: () => "/p.svg", layers: [], toggles: [], size: "20 × 15 mm", alt: "x" });
   if (typeof jbSizeText === "function" && jbSizeText(job.boards[0]) === "") throw new Error("jbSizeText empty");
+  // JA-09: one work-origin sentence per state (step 3 lead + step 6)
+  if (!/roh cuprextitu/.test(cwOriginText(true)) || !/roh desky/.test(cwOriginText(false))) throw new Error("cwOriginText");
+  if (jbOriginText({ stock: { w: 100, h: 70 } }) !== cwOriginText(true) || jbOriginText({ stock: null }) !== cwOriginText(false)) throw new Error("jbOriginText");
 `, ctx);
 console.log("OK");
 """
@@ -76,3 +79,12 @@ def test_frontend_modules_load_and_layout_editor_builds(tmp_path):
     files = [str(STATIC / n) for n in ("preview.js", "layout-editor.js", "jobs-board.js")]
     r = subprocess.run([NODE, str(shim), json.dumps(files)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "OK" in r.stdout, r.stderr[-3000:]
+
+
+def test_work_origin_text_is_not_contradicted():
+    """JA-09: the origin is described only by cwOriginText (layout-editor.js) – no fixed sentence that says
+    "cuprextit" for a job without a stock (or "deska" with one)."""
+    for n in ("index.html", "jobs-board.js", "layout-editor.js"):
+        t = (STATIC / n).read_text(encoding="utf-8")
+        assert "Počátek (0, 0) je levý dolní roh cuprextitu" not in t
+        assert "G-code má počátek v levém dolním rohu desky" not in t
