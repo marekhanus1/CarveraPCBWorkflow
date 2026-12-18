@@ -508,6 +508,21 @@ def test_double_sided_two_outputs_sent_separately(tmp_path):
             assert [o["sd_name"] for o in job["outputs"]] == [r0["file"], r1["file"]]
             r = await env.get("/api/jobs/%s/outputs/1/gcode" % jid)
             assert "bottom" in r.headers["Content-Disposition"]
+            # V7-01: back to single-sided and generated again – the one program is NOT the old side A file
+            await env.call("POST", "/api/jobs/%s/options" % jid, {"double_sided": False})
+            await env.call("POST", "/api/jobs/%s/generate" % jid, {}, expect=202)
+            done = await env.wait_generated(jid, timeout=120)
+            assert done["status"] == "ready", done["error"]
+            [o] = done["outputs"]
+            assert o["sd_name"] is None and o["sd_name_old"] == r0["file"]
+            assert "_top_" not in o["sd_pattern"] and o["last_send"] is None
+            # and sending it gives the new name to this program only
+            r2 = await env.call("POST", "/api/jobs/%s/send" % jid, {"output": 0})
+            job = await env.call("GET", "/api/jobs/" + jid)
+            assert job["outputs"][0]["sd_name"] == r2["file"] and "_top_" not in r2["file"]
+            assert job["outputs"][0]["sd_name_old"] is None
+            # V7-09: the history marks the sends of the older (double-sided) program
+            assert [u["current"] for u in job["uploads"]] == [False, False, True]
 
     run(main())
 

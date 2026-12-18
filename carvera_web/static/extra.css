@@ -253,3 +253,5 @@
 #job-detail .le-inerr { margin-top: 4px; }
 /* V3-05: a red line is told by its colour (and its "!" / ✗); medium weight instead of bold */
 #double-hint.bad, .jb-cnt-msg.bad, #drill-none.bad { font-weight: 500; }
+/* V7-01 / V7-09: a file of an older program version – greyed */
+.jb-sdold, .up-old { color: var(--faint); }

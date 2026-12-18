@@ -1271,7 +1271,8 @@ class JobStore:
 
     def _public_outputs(self, m: dict) -> list[dict]:
         """[{"index", "file", "side", "title", "sd_name", "size", "stats", "tools"}] – the programs to
-        download / send (a double-sided job has one per side). `sd_name` = SD file of the last send."""
+        download / send (a double-sided job has one per side). `sd_name` = SD file of the last send of the
+        current program (V7-01), `sd_name_old` = SD file of an older program version (only when not sent since)."""
         if m["type"] == "gcode":
             g = m["inputs"].get("gcode")
             outs = [{"file": g["file"], "side": None, "title": g.get("original") or g["file"],
@@ -1282,16 +1283,26 @@ class JobStore:
         send = _send_state(m, len(outs), outdated=bool(m.get("outdated")))
         m["upload_current"] = send["upload_current"]
         m["upload_stale"] = send["upload_stale"]
+        # V7-09: each send record says whether it is of the current program (history greys the older ones)
+        rev = _program_rev(m)
+        m["uploads"] = [dict(u, current=bool(outs) and not m.get("outdated") and int(u.get("output") or 0) < len(outs)
+                             and _upload_current(u, rev)) if isinstance(u, dict) else u for u in m.get("uploads") or []]
         for i, o in enumerate(outs):
             o["index"] = i
             o.update(send["outputs"][i])
             # V5-08: what the SD file of this program will be called (the time is filled in on send)
             o["sd_pattern"] = core.sd_stem(_sd_base(m, outs, i), fallback=m["id"]) + "_RRRRMMDD-HHMMSS.nc"
-            o["sd_name"] = None
-            for u in reversed(m.get("uploads") or []):
-                if int(u.get("output") or 0) == i and u.get("status") in ("uploading", "done", "unknown"):
-                    o["sd_name"] = u.get("file")
-                    break
+            # V7-01: the SD file of THIS program only (an upload of the current revision of this output);
+            # an upload of an older program (other side split, regenerated …) is `sd_name_old`, never `sd_name`
+            last = send["outputs"][i]["last_send"]
+            o["sd_name"] = last.get("file") if last else None
+            o["sd_name_old"] = None
+            if not last:
+                for u in reversed(m.get("uploads") or []):
+                    if (isinstance(u, dict) and int(u.get("output") or 0) == i
+                            and u.get("status") in ("uploading", "done", "unknown")):
+                        o["sd_name_old"] = u.get("file")
+                        break
         return outs
 
     def find_job_by_sd_name(self, fname: str) -> str | None:

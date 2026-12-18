@@ -1347,7 +1347,7 @@ function jbRenderSummary(j, outdated) {
   if (j.double_sided && outs.length === 2 && !outdated) {
     // double-sided: sequential flow – one primary at a time (side A, then side B), A becomes a quiet line
     box.replaceChildren(...jbDoubleSummary(j, outs, el("div", { class: "jb-gsum-h" },
-      el("b", { text: "✓ Strany A a B hotové" }), ...tparts.flatMap((t) => [" · ", t]))));
+      el("b", { text: "✓ G-code pro strany A a B vygenerován" }), ...tparts.flatMap((t) => [" · ", t]))));
     jbUpdateSendButtons();
     return;
   }
@@ -1383,6 +1383,15 @@ function jbOriginText(j) {
   return typeof cwOriginText === "function" ? cwOriginText(stock) : "";
 }
 function jbOriginLine(j) { return el("div", { class: "hint jb-origin", text: jbOriginText(j) }); }
+// V7-01: SD file of THIS program (sd_name = sent current revision, else the name pattern); a file of an
+// older program version (sd_name_old) only greyed "(starší verze)" – never as the name of the current side
+function jbSdLine(o, cls, fallback) {
+  const t = String(o.sd_name || o.sd_pattern || fallback || "");
+  if (!t) return "";
+  const old = !o.sd_name && o.sd_name_old ? String(o.sd_name_old) : "";
+  return el("div", { class: "hint mono" + (cls ? " " + cls : ""), title: old ? `${t}\nNa SD je starší verze: ${old}` : t }, t,
+    ...(old ? [el("span", { class: "jb-sdold", text: ` · na SD starší verze: ${old}` })] : []));
+}
 // "07:10" today, else "17. 12. 18:29"
 function jbWhen(ts) { return typeof fmtWhen === "function" ? fmtWhen(ts).replace(/^dnes /, "") : fmtDate(ts); }
 // V6-01: the "✓ <file> je v Carveře a vybraný v Controlleru" message under the send button (app.js) must not
@@ -1517,7 +1526,7 @@ function jbRenderOutputs(j) {
     const sideBtn = (n) => el("div", { class: "btnrow jb-sidesend" }, jbSendBtn(n, n === nextSide ? "btn primary sm" : "btn sm", icon("send"),
       n === 0 ? "Odeslat stranu A" : "Odeslat stranu B"));
     const sendA = sideBtn(0), sendB = sideBtn(1);
-    const sdLine = (n) => { const o = outs[n] || {}, t = String(o.sd_name || o.sd_pattern || ""); return t ? el("div", { class: "hint mono jb-sdname", title: t, text: t }) : ""; };
+    const sdLine = (n) => jbSdLine(outs[n] || {}, "jb-sdname");
     kids.push(el("ol", { class: "jb-order" },
       el("li", {}, el("b", { text: "1. Strana A – horní" }), " – vyvrtají se díry, vyfrézuje se horní měď a nakonec frézou díry pro zarovnávací kolíky.", st(0), sdLine(0), sendA),
       el("li", {}, el("b", { text: "2. Strana B – spodní" }), ` – desku překlop ${jbFlipText(j.flip_axis)}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`, st(1), sdLine(1), sendB)));
@@ -1530,7 +1539,7 @@ function jbRenderOutputs(j) {
       el("span", { class: "le-num-badge", text: String(i + 1) }),
       el("div", { class: "jb-out-body" },
         el("div", {}, el("b", { text: jbOutputTitle(o, i) }), ...(side && side !== jbOutputTitle(o, i) ? [el("span", { class: "chip plain info jb-side", text: side })] : [])),
-        el("div", { class: "hint mono", text: String(o.sd_name || o.sd_pattern || o.file || "") })),
+        jbSdLine(o, "", o.file)),
       el("div", { class: "btnrow" },
         el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout")));
   })));
