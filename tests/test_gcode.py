@@ -156,6 +156,10 @@ def test_m118_text_safety():
     # a word that the 2.1.0 controller preview would read as an axis falls back to the generic text
     assert m118_text(info("End mill 3 x 12 mm")) == "Change tool T1, dia 0.8 mm"
     assert m118_text(info("Error mill")) == "Change tool T1, dia 0.8 mm"
+    # a name starting with an active letter (auto-generated "Fréza 0,6 mm") is kept after "name"
+    assert m118_text(info("Fréza 0,6 mm", 2, 0.6)) == "Change tool T2, name Freza 0,6 mm, dia 0.6 mm"
+    assert m118_text(info("Xtra mill")) == "Change tool T1, name Xtra mill, dia 0.8 mm"
+    assert m118_text(info("Fréza " + "a" * 60 + " 0,6 mm", 2, 0.6)) == "Change tool T2, dia 0.6 mm"
 
 
 def _changes(text):

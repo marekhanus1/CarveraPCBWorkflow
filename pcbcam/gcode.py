@@ -328,7 +328,14 @@ def m118_text(tool: ToolInfo) -> str:
     dia = format_diameter(tool.diameter)
     name = _M118_ALLOWED.sub(" ", _ascii(tool.name))
     name = re.sub(r"\s+", " ", name).strip()
+    # The 2.1.0 preview starts a new G-code word at a letter that follows a non-letter, so a
+    # name starting with an active letter after "T2: " ("Freza 0,6 mm" -> F word) is unsafe.
+    # "name" glued in front (spaces are removed) keeps the first letter inside a harmless word.
+    # A decimal comma ("0,6") stays: "," is in _M118_ALLOWED, means nothing to the firmware's
+    # M118 (it prints the rest of the line) and is not a letter for the preview.
     candidates = [f"Change tool T{tool.number}: {name}, dia {dia} mm",
+                  f"Change tool T{tool.number}, name {name}, dia {dia} mm",
+                  f"Change tool T{tool.number}, name {name}",
                   f"Change tool T{tool.number}, dia {dia} mm"]
     for text in candidates:
         if m118_text_is_safe(text):
