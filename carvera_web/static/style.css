@@ -1118,3 +1118,9 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 /* LH-10: empty Historie – one explanatory card */
 .hs-empty { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .hs-empty p { margin: 0; }
+/* ST-11: running job name in the tile, the SD file below it smaller; tool order */
+.file #file .file-job { display: block; font-family: var(--font); font-weight: 600; word-break: normal; }
+.file #file .file-sd { display: block; font-size: var(--fs-sm); color: var(--muted); }
+.tool-seq { margin: -8px 0 14px; font-size: var(--fs-sm-up); color: var(--muted); }
+.tool-seq b { color: var(--fg); }
+@media (max-width: 720px) { .tool-seq { text-align: center; } }

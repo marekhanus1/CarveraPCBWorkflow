@@ -1119,6 +1119,54 @@ function updateStateChip() {
   if (c.textContent !== text) c.textContent = text;
   c.setAttribute("aria-label", `${text} – otevřít Stav`);
 }
+// ---- ST-11: the tile names the running job (SD file smaller, without /sd/gcodes/) and its tool order
+// "Nástroje: T1 ✓ → T2 → T3" from the job's outputs[].tool_order (when the hub knows the run's job)
+const runJobCache = new Map(); // job id -> {at, job | null, pending}
+function runJob(id) {
+  if (!isJobId(id)) return null;
+  if (currentJob && currentJob.id === id) return currentJob;
+  const c = runJobCache.get(id);
+  if (c && (c.pending || Date.now() - c.at < 60000)) return c.job;
+  runJobCache.set(id, { at: Date.now(), job: c ? c.job : null, pending: true });
+  api("GET", jobUrl(id)).then((j) => { runJobCache.set(id, { at: Date.now(), job: j, pending: false }); render(snap); },
+    () => runJobCache.set(id, { at: Date.now(), job: null, pending: false }));
+  return c ? c.job : null;
+}
+function runOutput(job, file) {
+  const outs = (job && Array.isArray(job.outputs)) ? job.outputs : [];
+  if (!outs.length) return null;
+  const b = baseName(file);
+  return outs.find((o) => o.sd_name && baseName(o.sd_name) === b)
+    || (/_B_bottom_/i.test(b) ? outs.find((o) => o.side === "bottom") : /_A_top_/i.test(b) ? outs.find((o) => o.side === "top") : null)
+    || outs[0];
+}
+function renderTileFile(s, file, running) {
+  const box = $("file");
+  const op = pickField(s, "operator");
+  const sameFile = op && (!op.file || !file || baseName(op.file) === baseName(file));
+  const jobName = running && op && sameFile ? String(op.job_name || "").trim() : "";
+  const sd = String(file || "").replace(/^\/sd\/gcodes\//, "");
+  let seq = null;
+  if (running && op && sameFile && op.job_id) {
+    const out = runOutput(runJob(op.job_id), file);
+    const order = out && Array.isArray(out.tool_order) ? out.tool_order.filter((t) => t && Number.isInteger(t.number)) : [];
+    if (order.length > 1) {
+      const now = s.state === "Tool" && s.target_tool >= 0 ? s.target_tool : s.tool;
+      const ci = order.findIndex((t) => t.number === now);
+      seq = el("div", { class: "tool-seq", title: order.map((t) => `T${t.number} ${t.name || ""}`.trim()).join(" → ") }, "Nástroje: ",
+        ...order.flatMap((t, i) => [i ? " → " : "", i === ci ? el("b", { text: `T${t.number}` }) : `T${t.number}${ci > i ? " ✓" : ""}`]));
+    }
+  }
+  const key = JSON.stringify([jobName, sd, seq ? seq.textContent : ""]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.title = file || "";
+  if (jobName) box.replaceChildren(el("span", { class: "file-job", text: jobName }), el("span", { class: "file-sd", text: sd || "–" }));
+  else box.replaceChildren(sd || "–");
+  let ts = $("tool-seq");
+  if (seq) { seq.id = "tool-seq"; if (ts) ts.replaceWith(seq); else box.closest(".file").after(seq); }
+  else if (ts) ts.remove();
+}
 function stopBeeps() {
   if (toolBeepTimer) { clearInterval(toolBeepTimer); toolBeepTimer = null; }
   if (alarmBeepTimer) { clearInterval(alarmBeepTimer); alarmBeepTimer = null; }
@@ -1272,7 +1320,7 @@ function render(s) {
     lab.textContent = "Stav";
     rem.textContent = ms.label; rem.classList.add("text");
   }
-  $("file").textContent = s.file || (usbView && usbView.job.file) || (lr && lr.run.file) || "–";
+  renderTileFile(s, s.file || (usbView && usbView.job.file) || (lr && lr.run.file) || "", connected && !offline && (s.playing || !!usbView));
   $("elapsed").textContent = fmtTime(p.seconds);
   $("lines").textContent = (p.lines === null || p.lines === undefined || p.lines < 0) ? "–" : p.lines;
   $("rpm").textContent = cwNum.format(Math.round(s.spindle_rpm || 0));
