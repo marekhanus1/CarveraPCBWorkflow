@@ -163,6 +163,20 @@ def test_gcode_svg_handwritten(tmp_path):
     assert root.find(".//s:path[@class='rapid']", NS) is None
 
 
+def test_gcode_svg_alignment_pins(tmp_path):
+    """JA-01: side B preview draws the alignment pins (rings + legend line); without pins nothing."""
+    nc = tmp_path / "t.nc"
+    nc.write_text(GCODE)
+    pins = [{"x": 20, "y": 3, "diameter": 3.0, "depth": -3.6}, {"x": 20, "y": 67, "diameter": 3.0}]
+    root = parse(gcode_svg(nc, stock={"w": 40, "h": 70}, pins=pins))
+    rings = root.findall(".//s:g[@class='pins']/s:g[@class='pin']/s:circle", NS)
+    assert [(c.get("cx"), c.get("cy"), c.get("r")) for c in rings] == [("20", "3", "1.5"), ("20", "67", "1.5")]
+    labels = [t.text for t in root.iter(f"{{{NS['s']}}}text")]
+    assert "zarovnávací kolíky ⌀3 mm" in labels
+    plain = parse(gcode_svg(nc, stock={"w": 40, "h": 70}, pins=[{"x": "bad"}]))
+    assert plain.find(".//s:g[@class='pins']", NS) is None
+
+
 def test_gcode_svg_truncates_large_program(tmp_path):
     nc = tmp_path / "big.nc"
     lines = ["G21 G90 M6 T1", "G0 X0 Y0", "G1 Z-0.1 F500"]

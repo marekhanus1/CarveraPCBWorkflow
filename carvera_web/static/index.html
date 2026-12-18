@@ -386,13 +386,27 @@
                   <div class="ps-body" id="ps-opts-body">
                     <div class="jb-double" id="double-section">
                       <label class="check"><input type="checkbox" id="opt-double"><span>Oboustranná deska<small>Dva G-code soubory: horní a spodní strana.</small></span></label>
-                      <label class="f jb-flip">Jak desku otočíš
-                        <select id="opt-flip"><option value="x">Otočit podle osy X</option><option value="y">Otočit podle osy Y</option></select></label>
+                      <label class="f jb-flip">Jak desku překlopíš
+                        <select id="opt-flip"><option value="x">Zleva doprava (kolem svislé osy)</option><option value="y">Odspodu nahoru (kolem vodorovné osy)</option></select></label>
+                      <!-- JA-01: which way the board is turned over – corner ● of side A and where it lies on side B -->
+                      <svg class="jb-flipfig" id="flip-fig" viewBox="0 0 124 44" role="img" aria-labelledby="flip-fig-t">
+                        <title id="flip-fig-t">Strana A: roh ● vlevo dole. Po překlopení zleva doprava je roh ● vpravo dole.</title>
+                        <rect class="ff-board" x="4" y="6" width="44" height="30" rx="2"/>
+                        <circle class="ff-mark" cx="10" cy="30" r="2.6"/>
+                        <text class="ff-t" x="26" y="25">A</text>
+                        <path class="ff-arrow" d="M53 21h14m-4-3l4 3l-4 3"/>
+                        <line class="ff-axis ff-x" x1="98" y1="2" x2="98" y2="40"/>
+                        <line class="ff-axis ff-y" x1="72" y1="21" x2="124" y2="21"/>
+                        <rect class="ff-board" x="76" y="6" width="44" height="30" rx="2"/>
+                        <circle class="ff-mark ff-x" cx="114" cy="30" r="2.6"/>
+                        <circle class="ff-mark ff-y" cx="82" cy="12" r="2.6"/>
+                        <text class="ff-t" x="88" y="25">B</text>
+                      </svg>
                     </div>
                     <div class="hint" id="double-hint"></div>
                     <ol class="hint jb-how hidden" id="double-how">
                       <li>Nejdřív se vyvrtají díry a vyfrézuje horní strana (izolace, frézované díry). Nakonec stopková fréza vyfrézuje díry pro zarovnávací kolíky ⌀3 mm skrz desku do podložky – desku zatím neodepínej.</li>
-                      <li>Po první straně desku otoč podle zvolené osy a nasaď ji na kolíky. Work origin v Controlleru neměň.</li>
+                      <li>Po první straně desku překlop podle obrázku (roh ● musí skončit tam, kde ho obrázek ukazuje u strany B) a nasaď ji na kolíky. Work origin v Controlleru neměň.</li>
                       <li>Spusť druhý soubor – vyfrézuje spodní stranu a obrys.</li>
                     </ol>
                     <label class="check mt"><input type="checkbox" id="opt-m118" checked><span>M118 zprávy s názvem nástroje při výměně<small>konzole Controlleru</small></span></label>

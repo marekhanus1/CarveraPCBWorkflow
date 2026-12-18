@@ -489,6 +489,12 @@ def test_double_sided_two_outputs_sent_separately(tmp_path):
             done = await env.wait_generated(jid, timeout=120)
             assert done["status"] == "ready", done["error"]
             assert [o["side"] for o in done["outputs"]] == ["top", "bottom"]
+            # JA-01: the side B toolpath preview shows the alignment pins, side A does not mark them
+            assert len(done["result"]["alignment_pins"]) == 2
+            b_svg = await (await env.get("/api/jobs/%s/outputs/1/preview.svg" % jid)).text()
+            a_svg = await (await env.get("/api/jobs/%s/outputs/0/preview.svg" % jid)).text()
+            assert b_svg.count('class="pin"') == 2 and "zarovnávací kolíky" in b_svg
+            assert 'class="pins"' not in a_svg
             env.set_idle_connected()
             r0 = await env.call("POST", "/api/jobs/%s/send" % jid, {"output": 0})
             r1 = await env.call("POST", "/api/jobs/%s/send" % jid, {"output": 1})

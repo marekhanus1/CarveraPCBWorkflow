@@ -2271,9 +2271,15 @@ class JobStore:
             if path is None:
                 raise core.ActionError("no_gcode", "Výstup č. %d neexistuje (job není vygenerovaný)." % (output + 1), 404)
             st = path.stat()
-            key = [path.name, st.st_size, st.st_mtime_ns, meta.get("stock"), meta.get("generate_finished")]
             stock = meta.get("stock")
-        return self._cached_svg(job_id, "output-%d-" % output, key, lambda: preview.gcode_svg(str(path), stock=stock))
+            # JA-01: side B (bottom) shows the alignment pins the flipped board sits on
+            res = meta.get("result") if isinstance(meta.get("result"), dict) else {}
+            outs = _result_outputs(res) if meta["type"] == "pcb" else []
+            side = str(outs[output].get("side") or "") if output < len(outs) else ""
+            pins = [p for p in res.get("alignment_pins") or [] if isinstance(p, dict)] if side == "bottom" else []
+            key = [path.name, st.st_size, st.st_mtime_ns, stock, meta.get("generate_finished"), pins]
+        kw = {"pins": pins} if pins and "pins" in _params_of(preview.gcode_svg) else {}
+        return self._cached_svg(job_id, "output-%d-" % output, key, lambda: preview.gcode_svg(str(path), stock=stock, **kw))
 
     # ---- repeat (clone) ---------------------------------------------------------------------
     def _copy_name(self, name: str) -> str:
@@ -2511,6 +2517,8 @@ class JobStore:
             "svgs": _svg_names(d.get("svg_paths") or [], out_dir),
             "options": d.get("options") or {},
             "outputs": outputs,
+            # double-sided: [{"x", "y", "diameter", "depth"}] – drawn in the side B toolpath preview (JA-01)
+            "alignment_pins": d.get("alignment_pins") or [],
             "stats": _merge_stats([o["stats"] for o in outputs]),
             "gcode": "out/" + outputs[0]["file"],
             "gcode_size": outputs[0]["size"],

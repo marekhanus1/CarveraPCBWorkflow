@@ -973,15 +973,20 @@ def _path_d(subpaths) -> str:
 
 
 def gcode_svg(nc_path, *, stock: dict | None = None, show_rapids: bool = True,
-              max_segments: int = MAX_SEGMENTS) -> str:
+              max_segments: int = MAX_SEGMENTS, pins: list | None = None) -> str:
     """SVG of a G-code program: cutting moves per tool (stroke width = tool diameter when known
     from the (@FC|TOOL...) header), rapids dashed and faint (class `rapid`), drill points as
     circles (class `drill`), stock rectangle (class `stock`; stock = {"x","y","w","h"} or
     {"min_x","min_y","max_x","max_y"}, x/y default 0), origin marker with X/Y arrows (class
     `origin`) and a legend (class `legend`, one `legend-item tool-N` per tool). Groups per tool
     have classes `tool tool-N` and `data-tool`. Collinear segments are merged; geometry stops
-    after `max_segments` segments (svg gets `data-truncated="1"`)."""
+    after `max_segments` segments (svg gets `data-truncated="1"`).
+    `pins` = [{"x", "y", "diameter"}] alignment pins of a double-sided board (JobResult.alignment_pins),
+    drawn as white rings with a cross (class `pins`, one `pin` per pin) and a legend line – side B
+    shows where the board sits on the pins after the flip."""
     m = _GcodeModel(nc_path, max_segments=max_segments)
+    pins = [p for p in (pins or []) if isinstance(p, dict) and isinstance(p.get("x"), (int, float))
+            and isinstance(p.get("y"), (int, float))]
     bb = None
     if m.bounds:
         b = m.bounds
@@ -997,13 +1002,16 @@ def gcode_svg(nc_path, *, stock: dict | None = None, show_rapids: bool = True,
                      float(stock["max_y"]))
         if srect:
             bb = _union(bb, srect)
+    for p in pins:
+        r = float(p.get("diameter") or 3.0) / 2
+        bb = _union(bb, (p["x"] - r, p["y"] - r, p["x"] + r, p["y"] + r))
     bb = _union(bb, (0.0, 0.0, 0.0, 0.0))
     size = max(bb[2] - bb[0], bb[3] - bb[1], 5.0)
     arrow = max(3.0, 0.08 * size)
     bb = _union(bb, (0.0, 0.0, arrow * 1.2, arrow * 1.2))
     margin = 0.04 * size + 1.0
     tools = [t for t in _tool_list(m)]
-    legend_h = (len(tools) + 1) * size * 0.04
+    legend_h = (len(tools) + 1 + (1 if pins else 0)) * size * 0.04
     x0, y0, x1, y1 = bb[0] - margin, bb[1] - margin, bb[2] + margin, bb[3] + margin + legend_h
     w, h = x1 - x0, y1 - y0
     colors = {t["number"]: TOOL_PALETTE[i % len(TOOL_PALETTE)] for i, t in enumerate(tools)}
@@ -1036,6 +1044,16 @@ def gcode_svg(nc_path, *, stock: dict | None = None, show_rapids: bool = True,
             g.append(f'<circle class="drill" cx="{_n(x)}" cy="{_n(y)}" r="{_n(r)}" stroke="none"/>')
         g.append("</g>")
         parts.append("".join(g))
+    if pins:
+        pw = size / 250
+        g = [f'<g class="pins" fill="none" stroke="#ffffff" stroke-width="{_n(pw)}">']
+        for p in pins:
+            r = float(p.get("diameter") or 3.0) / 2
+            x, y = p["x"], p["y"]
+            g.append(f'<g class="pin"><circle cx="{_n(x)}" cy="{_n(y)}" r="{_n(r)}"/>'
+                     f'<path d="M{_n(x - r * 1.6)} {_n(y)}H{_n(x + r * 1.6)}M{_n(x)} {_n(y - r * 1.6)}V{_n(y + r * 1.6)}"/></g>')
+        g.append("</g>")
+        parts.append("".join(g))
     aw = arrow / 12
     parts.append(f'<g class="origin" fill="none" stroke-width="{_n(aw)}">'
                  f'<path class="axis-x" stroke="#ff5252" d="M0 0H{_n(arrow)}M{_n(arrow * 0.8)} {_n(arrow * 0.1)}'
@@ -1054,6 +1072,12 @@ def gcode_svg(nc_path, *, stock: dict | None = None, show_rapids: bool = True,
                    f'<rect x="{_n(lx)}" y="{_n(yy - fs * 0.8)}" width="{_n(fs * 1.6)}" height="{_n(fs * 0.8)}" '
                    f'fill="{colors[t["number"]]}"/>'
                    f'<text x="{_n(lx + fs * 2)}" y="{_n(yy)}">{escape(label)}</text></g>')
+    if pins:
+        yy = ly + len(tools) * fs * 1.35
+        pd = float(pins[0].get("diameter") or 3.0)
+        leg.append(f'<g class="legend-item legend-pins"><circle cx="{_n(lx + fs * 0.8)}" cy="{_n(yy - fs * 0.4)}" '
+                   f'r="{_n(fs * 0.4)}" fill="none" stroke="#ffffff" stroke-width="{_n(fs / 10)}"/>'
+                   f'<text x="{_n(lx + fs * 2)}" y="{_n(yy)}">{escape("zarovnávací kolíky ⌀%g mm" % pd)}</text></g>')
     leg.append("</g>")
     trunc = ' data-truncated="1"' if m.truncated else ""
     return (f'<svg xmlns="http://www.w3.org/2000/svg" class="pcb-preview gcode-preview" '
