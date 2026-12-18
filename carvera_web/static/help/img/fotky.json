@@ -1,4 +1,13 @@
 {
   "_info": "Seznam fotek v této složce, které nápověda zobrazí (název souboru s příponou .jpg / .png / .webp). Po přidání fotky sem dopiš její název.",
-  "fotky": []
+  "fotky": [
+    "controller-origin.png",
+    "controller-probe.png",
+    "kicad-drill.png",
+    "kicad-plot.png",
+    "pocatek-laser-roh.jpg",
+    "priprava-paska.jpg",
+    "priprava-podlozka.jpg",
+    "priprava-pritlaceni.jpg"
+  ]
 }
