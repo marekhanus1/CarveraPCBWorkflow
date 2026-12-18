@@ -622,7 +622,13 @@ function cwLayoutEditor(opts) {
   addDirIn.addEventListener("change", () => onAdd(addDirIn));
   if (window.ResizeObserver) {
     let lastW = 0;
-    new ResizeObserver(() => { const w = stageBox.clientWidth; if (Math.abs(w - lastW) > 2) { lastW = w; renderStage(); } }).observe(stageBox);
+    // re-render in the next frame: resizing the stage inside the callback made the browser report
+    // "ResizeObserver loop completed with undelivered notifications" (a JS error in bug reports)
+    let raf = 0;
+    new ResizeObserver(() => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; const w = stageBox.clientWidth; if (Math.abs(w - lastW) > 2) { lastW = w; renderStage(); } });
+    }).observe(stageBox);
   }
 
   // ---------------------------------------------------------------- sync from server
