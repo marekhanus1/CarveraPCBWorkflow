@@ -375,7 +375,7 @@ def test_legacy_string_warnings_are_served_as_messages(tmp_path):
             env.store._write(meta)
             j = await env.call("GET", "/api/jobs/" + jid)
             assert [(m["level"], m["message"]) for m in j["result"]["messages"]] == [
-                ("info", "Díry 0.9 mm se vrtají vrtákem 1 mm"),
+                ("info", "Díry 0,9 mm se vrtají vrtákem 1 mm"),
                 ("warning", "T99 (Drill 1.3 mm) is not in the tool library")]
             assert len(j["result"]["warnings"]) == 3  # stored data untouched
 
