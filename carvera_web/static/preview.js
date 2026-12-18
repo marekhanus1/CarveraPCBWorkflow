@@ -41,7 +41,7 @@ function cwPreview(opts) {
   const zoomBox = mk("div", "pv-zoom");
   const bMinus = mk("button", "btn sm ghost icon-btn", "−"); bMinus.type = "button"; bMinus.title = "Oddálit"; bMinus.setAttribute("aria-label", "Oddálit");
   const bPlus = mk("button", "btn sm ghost icon-btn", "+"); bPlus.type = "button"; bPlus.title = "Přiblížit"; bPlus.setAttribute("aria-label", "Přiblížit");
-  const bFit = mk("button", "btn sm ghost", "Celá"); bFit.type = "button"; bFit.title = "Zobrazit celou desku";
+  const bFit = mk("button", "btn sm ghost pv-fit", "Celá"); bFit.type = "button"; bFit.title = "Zobrazit celou desku";
   zoomBox.append(bMinus, bPlus, bFit);
   bar.append(lay, mk("span", "spacer"), size, zoomBox);
 

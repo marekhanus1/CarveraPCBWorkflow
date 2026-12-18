@@ -14,9 +14,9 @@
 #view-historie .hs-state { padding: 10px 14px; border-radius: var(--radius-sm); font-weight: 600; background: var(--info-bg); color: var(--info-fg); border: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 #view-historie .hs-state.err { background: var(--st-alarm-bg); color: var(--st-alarm-fg); }
 #view-historie .hs-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-#view-historie .hs-tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 18px; min-width: 0; }
+#view-historie .hs-tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 10px 14px; min-width: 0; }
 #view-historie .hs-tile .k { font-size: var(--fs-sm); color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
-#view-historie .hs-tile .v { font-size: var(--fs-d1); font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#view-historie .hs-tile .v { font-size: var(--fs-d1); font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #view-historie .hs-tile .s { font-size: var(--fs-sm-up); color: var(--muted); }
 #view-historie .hs-tile.t-ok .v { color: var(--st-idle-fg); }
 #view-historie .hs-tile.t-bad .v { color: var(--st-alarm-fg); }
@@ -84,22 +84,24 @@
 .ck-both { white-space: nowrap; }
 
 /* krok 5: proč nejde generovat */
-.jb-gblock { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-top: 4px;
-  border-radius: var(--radius-sm); background: var(--st-off-bg); color: var(--fg); font-size: var(--fs-md); font-weight: 600;
+.jb-gblock { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; margin-top: 4px;
+  border-radius: var(--radius-xs); background: var(--st-off-bg); color: var(--fg); font-size: var(--fs-md); font-weight: 500; line-height: 1.35;
   border: 1px solid var(--line); overflow-wrap: anywhere; }
 .jb-gblock > span { flex: 1 1 240px; min-width: 0; }
+.jb-gblock > .btn { margin-left: auto; }
 
-/* krok 5: souhrn hotového G-code + Odeslat */
-.jb-gsum { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; margin-top: 4px; border-radius: var(--radius-sm);
-  background: var(--st-idle-bg); border: 1px solid color-mix(in srgb, var(--st-idle) 35%, transparent); }
-.jb-gsum-h { font-size: var(--fs-base); overflow-wrap: anywhere; }
-.jb-gsum-h b { color: var(--st-idle-fg); }
-.jb-gsum-h.bad { color: var(--st-tool-fg); font-weight: 700; }
-.jb-gsum:has(.jb-gsum-h.bad) { background: var(--st-tool-bg); border-color: color-mix(in srgb, var(--st-tool) 45%, transparent); }
-.jb-gsum-tools { overflow-wrap: anywhere; }
+/* krok 5: souhrn hotového G-code + Odeslat – inline stav, žádný box (size audit C2.1) */
+.jb-gsum { display: flex; flex-direction: column; gap: 4px; padding: 0; margin-top: 4px; background: none; border: 0; }
+.jb-gsum-row { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.jb-gsum-h { flex: 1 1 220px; min-width: 0; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.jb-gsum-h b { color: var(--st-idle-fg); font-weight: 600; }
+.jb-gsum-h b.old { color: var(--st-tool-fg); }
+.jb-gsum > .warn { margin: 0; }
+.jb-gsum-h .jb-gsum-tools { color: var(--muted); text-decoration: underline dotted; cursor: help; }
 .jb-gsum-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .jb-gsum-why:empty, .jb-gsum-last:empty { display: none; }
-.jb-gsum-why { color: var(--st-tool-fg); font-weight: 600; }
+.jb-gsum-why { color: var(--st-tool-fg); font-weight: 500; font-size: var(--fs-sm); }
+.jb-gsum-last { font-size: var(--fs-sm); }
 #ps-gen .genrow { margin-top: 10px; }
 
 /* výsledek: tabulky pro pokročilé sbalené */
@@ -118,6 +120,6 @@
 @media (max-width: 720px) {
   /* hotové sbalené kroky na jeden řádek: Odeslat (krok 5) zůstane blízko začátku detailu */
   .pstep[data-state="ok"]:not(.open) .ps-sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .jb-gsum { padding: 12px; }
-  .jb-gsum-act .btn.primary { flex: 1 1 100%; justify-content: center; }
+  .jb-gsum-act { flex: 1 1 100%; }
+  .jb-gsum-act .btn.primary { flex: 1 1 auto; justify-content: center; }
 }

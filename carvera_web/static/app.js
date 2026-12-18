@@ -428,6 +428,11 @@ const BANNER_KIND = { alarm: ["alarm", "alert"], warn: ["tool", "alert"], done: 
 let bannerState = null; // {tag, ts, sawState}: what the banner shows, so state changes can clear it
 function showBanner(text, kind, tag = "") {
   const b = $("banner");
+  // size audit C3.7: the tool-change / alarm card on Stav already says it – no second box
+  if ((tag === "tool" && !$("tool-card").classList.contains("hidden")) || (tag === "alarm" && !$("alarm-card").classList.contains("hidden"))) {
+    if (bannerState && bannerState.tag === tag) hideBanner(tag);
+    return;
+  }
   const [cls, ic] = BANNER_KIND[kind] || ["", "info"];
   b.className = "banner" + (cls ? " " + cls : "");
   $("banner-ic").setAttribute("href", "#i-" + ic);
@@ -769,7 +774,7 @@ function toolCardParts() {
     card.dataset.init = "1";
     const h3 = card.querySelector("h3");
     if (h3 && h3.firstChild && h3.firstChild.nodeType === Node.TEXT_NODE) h3.firstChild.textContent = "Vyměň nástroj ";
-    if (h3) h3.after(el("div", { class: "tc-desc hidden", id: "tool-card-desc" }));
+    if (h3) h3.append(el("span", { class: "tc-desc hidden", id: "tool-card-desc" }));
     const meta = card.querySelector(".meta");
     const spans = meta ? meta.querySelectorAll(":scope > span") : [];
     if (spans.length) spans[spans.length - 1].id = "tool-card-beep";
@@ -792,15 +797,14 @@ function renderToolCard(s) {
   if (key !== toolCardKey) {
     toolCardKey = key;
     const desc = toolCzDesc(tgt);
-    parts.desc.textContent = desc;
+    parts.desc.textContent = desc ? ` · ${desc}` : "";
     parts.desc.classList.toggle("hidden", !desc);
     const tn = s.target_tool >= 0 ? `T${s.target_tool}` : "nový nástroj";
     const steps = s.has_atc
-      ? [`Připrav ${tn} podle pokynů v Controlleru.`, "V Controlleru potvrď výměnu nástroje.", "Stroj nástroj změří a pokračuje."]
-      : [cur ? `Vyjmi ${cur} a do kleštiny vlož ${tn}.` : `Do kleštiny vlož ${tn}.`,
-        "V Controlleru u stroje potvrď výměnu nástroje.", "Stroj změří délku nástroje a pokračuje sám."];
-    parts.steps.replaceChildren(el("ol", { class: "tc-steps" }, ...steps.map((t) => el("li", { text: t }))),
-      el("span", { class: "tc-note", text: "Web stroj neovládá – vše potvrzuješ v Controlleru." }));
+      ? [`připrav ${tn} podle Controlleru`, "potvrď výměnu v Controlleru", "stroj nástroj změří a pokračuje"]
+      : [cur ? `Vyjmi ${cur}` : "", `vlož ${tn}`, "potvrď v Controlleru u stroje", "stroj změří délku a pokračuje"].filter(Boolean);
+    steps[0] = steps[0][0].toUpperCase() + steps[0].slice(1);
+    parts.steps.replaceChildren(el("ol", { class: "tc-steps" }, ...steps.map((t) => el("li", { text: t }))));
   }
   updateToolCardBeep();
 }
@@ -934,6 +938,7 @@ function render(s) {
 
   // attention cards (stay visible but greyed out while offline; timers and beeps suspended)
   $("tool-card").classList.toggle("hidden", !inTool);
+  if (inTool) hideBanner("tool");
   if (inTool) {
     if (typeof s.tool_wait_since === "number") toolSince = serverToClientMs(s.tool_wait_since);
     else if (toolSince === null) toolSince = Date.now();
@@ -946,6 +951,7 @@ function render(s) {
 
   const inAlarm = connected && s.state === "Alarm";
   $("alarm-card").classList.toggle("hidden", !inAlarm);
+  if (inAlarm) hideBanner("alarm");
   if (inAlarm) {
     if (typeof s.alarm_since === "number") alarmSince = serverToClientMs(s.alarm_since);
     else if (alarmSince === null) alarmSince = Date.now();
@@ -1229,10 +1235,12 @@ function renderJobList() {
       el("div", { class: "job-item-body" },
         el("div", { class: "job-item-name", text: j.name }),
         el("div", { class: "job-item-meta", text: j.status === "corrupt" ? `poškozený job · ${fmtDate(j.created)}`
-          : `${pcb ? "PCB" : "G-code"} · ${fmtDate(j.created)}${jobListExtra(j)}${j.uploads ? ` · odesláno ${j.uploads}×` : ""}` }),
+          : `${pcb ? "PCB" : "G-code"} · ${fmtDate(j.created)}${jobListExtra(j)}` }),
         ...jobWhoLine(j),
         el("div", { class: "job-item-chips" },
-          el("span", { class: "chip " + (STATUS_CHIP[j.status] || "off"), text: STATUS_LABELS[j.status] || j.status }))));
+          el("span", { class: "chip " + (STATUS_CHIP[j.status] || "off"), text: STATUS_LABELS[j.status] || j.status }),
+          ...(j.sent && j.last_upload_at ? [el("span", { class: "chip info", title: j.uploads ? `odesláno ${j.uploads}×` : "",
+            text: `na SD ${new Date(j.last_upload_at * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })}` })] : []))));
     ul.append(li);
   }
 }
@@ -1420,6 +1428,56 @@ function messageItems(items) {
   return jobMessages(items).map((m) => el("li", { class: "warn lvl-" + m.level, "data-level": m.level },
     icon(m.level === "info" ? "info" : "alert"), el("span", {}, el("span", { class: "vh", text: MSG_LABELS[m.level] }), m.message)));
 }
+// "1 chyba · 2 varování · 1 informace" for a list of findings
+function messageCounts(list) {
+  const n = { error: 0, warning: 0, info: 0 };
+  for (const m of list) n[m.level]++;
+  return [n.error ? czCount(n.error, "chyba", "chyby", "chyb") : "", n.warning ? `${n.warning} varování` : "",
+    n.info ? `${n.info} informace` : ""].filter(Boolean).join(" · ");
+}
+// size audit C1: findings for a <ul class="warnings">. One finding = one compact row; more of them =
+// one collapsible <details class="notes lvl-<worst>"> ("1 varování · 2 informace ▸"), open when there
+// is an error (or opts.open). opts.seen: messages already shown elsewhere (step 1) -> left out and
+// replaced by one "N nálezů je v kroku 1" row with a button (opts.seenStep, opts.seenLabel).
+function noteItems(items, opts = {}) {
+  const all = jobMessages(items);
+  const seen = opts.seen instanceof Set ? opts.seen : null;
+  const list = seen ? all.filter((m) => !seen.has(m.message)) : all;
+  const hidden = all.length - list.length;
+  const where = opts.seenLabel || "v kroku 1";
+  const seeRow = () => {
+    const row = el("li", { class: "warn see-step" }, icon("info"),
+      el("span", { text: `${czCount(hidden, "nález je", "nálezy jsou", "nálezů je")} ${where}` }));
+    if (opts.seenStep && typeof jbGoStep === "function") {
+      row.append(el("button", { type: "button", class: "btn ghost sm w-act", onclick: () => jbGoStep(opts.seenStep) }, "Zobrazit"));
+    }
+    return row;
+  };
+  if (!list.length) return hidden ? [seeRow()] : [];
+  if (list.length === 1 && !hidden) return messageItems(list);
+  // one line: "1 varování · 2 informace (+ 1 v kroku 1) ▸"
+  const worst = list[0].level;
+  const d = el("details", { class: "notes lvl-" + worst },
+    el("summary", {}, icon(worst === "info" ? "info" : "alert"),
+      el("span", { text: messageCounts(list) + (hidden ? ` (+ ${hidden} ${where})` : "") }),
+      el("span", { class: "n-more", text: "podrobnosti" })),
+    el("ul", { class: "warnings" }, ...messageItems(list), ...(hidden ? [seeRow()] : [])));
+  d.open = worst === "error" || !!opts.open;
+  return [el("li", { class: "notes-li" }, d)];
+}
+// messages step 1 of a PCB job already shows (import report, board problems and input checks)
+function step1Messages(j) {
+  const texts = new Set();
+  const add = (arr) => { for (const m of jobMessages(arr)) texts.add(m.message); };
+  const rep = (j && j.import_report) || {};
+  const live = typeof JB_LIVE_CODES !== "undefined" ? JB_LIVE_CODES : new Set();
+  add((Array.isArray(rep.messages) ? rep.messages : []).filter((m) => !(m && live.has(m.code))));
+  for (const b of (j && j.boards) || []) {
+    add(b.problems);
+    add(typeof jbChecks === "function" ? jbChecks(b) : b.checks);
+  }
+  return texts;
+}
 
 // ER-06: where a generation finding is fixed: JB step key + text. Unknown codes = the KiCad export.
 const FIX_LAYOUT_CODES = new Set(["board_outside_stock", "boards_overlap", "board_overlap", "boards_too_close", "board_too_large",
@@ -1451,8 +1509,8 @@ function fixPlaceOfText(msg) {
 function czCount(n, one, few, many) { return `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`; }
 function fixStepRow(place, text) {
   const p = FIX_PLACES[place];
-  const row = el("div", { class: "fix-step" }, el("b", { text: (text || p.text) + " " }));
-  if (typeof jbGoStep === "function") row.append(el("button", { type: "button", class: "btn sm", onclick: () => jbGoStep(place) }, p.btn));
+  const row = el("div", { class: "fix-step" }, el("b", { text: text || p.text }));
+  if (typeof jbGoStep === "function") row.append(el("button", { type: "button", class: "btn sm w-act", onclick: () => jbGoStep(place) }, p.btn));
   return row;
 }
 
@@ -1466,10 +1524,14 @@ function renderJobError(j) {
   box.classList.toggle("stale", stale);
   if (j.status === "corrupt") {
     box.classList.remove("stale");
+    box.dataset.sig = "";
     box.replaceChildren(el("div", {}, el("b", { text: "Job je poškozený. " }), String(err.message || "")),
       el("div", { class: "hint", text: "Job nejde otevřít ani vygenerovat – můžeš ho jen smazat (tlačítko Smazat nahoře)." }));
     return;
   }
+  const sig = JSON.stringify([j.id, err, stale]);
+  if (box.dataset.sig === sig) return; // keeps an opened "N varování" block open
+  box.dataset.sig = sig;
   if (err.code === "validation" && Array.isArray(err.messages)) {
     // group the findings by the place where they are fixed (step 1 = KiCad export, 2, 3, 4)
     const groups = new Map();
@@ -1487,14 +1549,29 @@ function renderJobError(j) {
       if (!groups.has(place)) groups.set(place, []);
       groups.get(place).push(it);
     }
-    const head = nErr ? `G-code nevznikl – ${czCount(nErr, "chyba", "chyby", "chyb")} k opravě` : "G-code nevznikl – vstupy neprošly kontrolou";
-    box.replaceChildren(el("div", {}, el("b", { text: stale ? `Chyba z předchozího běhu: ${head.replace(/^G-code nevznikl – /, "")}` : head })));
-    if (stale) box.append(el("div", { class: "hint", text: "Vstupy se od té doby změnily – vygeneruj znovu." }));
+    const counts = messageCounts(jobMessages(err.messages));
+    const head = nErr ? `G-code nevznikl – ${counts}` : "G-code nevznikl – vstupy neprošly kontrolou";
     const places = [...groups.keys()].sort((a, b) => FIX_PLACES[a].order - FIX_PLACES[b].order);
-    for (const place of places) {
-      box.append(fixStepRow(place), el("ul", { class: "warnings" }, ...messageItems(groups.get(place))));
+    const top = el("div", { class: "err-head" }, icon("alert"), el("b", { text: stale ? `Chyba z předchozího běhu: ${head.replace(/^G-code nevznikl – /, "")}` : head }));
+    // one place to fix: its button goes into the heading line (size audit C1.2), else one row per place
+    const one = places.length === 1 && typeof jbGoStep === "function";
+    if (one) {
+      const p = FIX_PLACES[places[0]];
+      top.append(el("button", { type: "button", class: "btn sm w-act", title: p.text, onclick: () => jbGoStep(places[0]) }, p.btn));
     }
-    if (rest.length) box.append(el("ul", { class: "warnings" }, ...messageItems(rest)));
+    box.replaceChildren(top);
+    if (stale) box.append(el("div", { class: "hint", text: "Vstupy se od té doby změnily – vygeneruj znovu." }));
+    for (const place of places) {
+      if (!one) box.append(fixStepRow(place));
+      box.append(el("ul", { class: "warnings" }, ...messageItems(groups.get(place))));
+    }
+    // warnings / info next to the errors: folded, the errors are what blocks the G-code
+    if (rest.length) {
+      const list = jobMessages(rest);
+      box.append(list.length > 1 || nErr
+        ? el("details", { class: "notes-plain" }, el("summary", { text: messageCounts(list) }), el("ul", { class: "warnings" }, ...messageItems(list)))
+        : el("ul", { class: "warnings" }, ...messageItems(list)));
+    }
     return;
   }
   const ERR_TITLES = { pcbcam: "Chyba přípravy G-code: ", pcb2gcode: "Chyba pcb2gcode: ",
@@ -1573,7 +1650,7 @@ function renderJob(resetForm = false) {
     jbRender(j, resetForm);
     const gen = j.status === "generating";
     $("btn-generate").disabled = gen || !jbHasInputs(j);
-    const GS = { generating: ["run", "pcb2gcode běží…"], ready: ["idle", "G-code vygenerován"], error: ["alarm", "Chyba generování"] };
+    const GS = { generating: ["run", "pcb2gcode běží…"], ready: ["idle", "G-code vygenerován"] }; // error: #job-error says it
     const gs = GS[j.status];
     $("gen-state").replaceChildren(...(gs ? [el("span", { class: "chip " + gs[0], text: gs[1] })] : []));
   }
@@ -1585,7 +1662,16 @@ function renderJob(resetForm = false) {
   const tools = pcb ? (res ? res.tools : null) : j.gcode_tools;
   $("job-result").classList.toggle("hidden", !j.ready && !(tools && tools.length));
   $("result-h").classList.toggle("hidden", pcb);
-  $("warnings").replaceChildren(...messageItems(res ? (Array.isArray(res.messages) ? res.messages : res.warnings) : []));
+  {
+    // rebuilt only when the findings change: an opened "N varování ▸" block stays open across SSE refreshes
+    const msgs = res ? (Array.isArray(res.messages) ? res.messages : res.warnings) : [];
+    const seen = pcb ? step1Messages(j) : null;
+    const sig = JSON.stringify([j.id, msgs, seen ? [...seen] : null]);
+    if ($("warnings").dataset.sig !== sig) {
+      $("warnings").dataset.sig = sig;
+      $("warnings").replaceChildren(...noteItems(msgs, seen ? { seen, seenStep: "src" } : {}));
+    }
+  }
   $("tools-table").replaceChildren(...(tools || []).map((t) => el("tr", {},
     el("td", {}, el("span", { class: "tno", text: `T${t.number}` })), el("td", {}, el("b", { text: t.name || "–" })),
     el("td", { text: typeLabel(t.type || t.category) }),

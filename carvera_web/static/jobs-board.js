@@ -217,7 +217,7 @@ function jbSrcSkipped(skipped) {
   if (!list.length) { box.replaceChildren(); return; }
   const shown = list.slice(0, 300);
   box.replaceChildren(el("details", { class: "jb-ignored" },
-    el("summary", { text: `Vynechané soubory (${list.length}) – nenahrály se` }),
+    el("summary", { text: `Přeskočeno ${list.length} ${jbPlural(list.length, "soubor", "soubory", "souborů")} – nenahrály se` }),
     el("p", { class: "hint", text: "Podle přípony to nejsou Gerbery ani vrtání (3D modely, projekt, dokumenty, zálohy). Kdyby byl některý potřeba, nahraj ho přes „Vybrat soubory“." }),
     el("ul", { class: "jb-unused-list" }, ...shown.map((x) => el("li", { class: "jb-unused" },
       el("div", { class: "jb-unused-t" }, el("span", { class: "mono", title: x.path, text: x.path }), el("span", { class: "hint", text: x.group })))),
@@ -331,7 +331,7 @@ function jbRenderImport(j) {
   box.dataset.sig = sig;
   const kids = [];
   if (stale && (msgs.length || ignored.length || dropped.length)) kids.push(el("p", { class: "hint", text: "Z předchozího nahrání:" }));
-  if (msgs.length) kids.push(el("ul", { class: "warnings" }, ...messageItems(msgs)));
+  if (msgs.length) kids.push(el("ul", { class: "warnings" }, ...noteItems(msgs)));
   if (ignored.length) {
     const boards = j.boards || [];
     const rows = ignored.map((x) => {
@@ -469,7 +469,7 @@ function jbRenderBoards(j) {
       c.prev.setUrlBuilder((layers, o) => jbPreviewUrl(j.id, b, layers, !!o.mirror_back));
       jbFillChecklist(c, j, b);
       const probs = (b.problems || []).map((p) => (typeof p === "string" ? { level: "warning", message: p } : p));
-      c.problems.replaceChildren(...messageItems(probs.concat(jbChecks(b))));
+      c.problems.replaceChildren(...noteItems(probs.concat(jbChecks(b))));
     }
     c.del.disabled = boards.length <= 1;
     c.del.title = boards.length <= 1 ? "Poslední desku nejde odebrat – smaž celý job."
@@ -791,6 +791,7 @@ function jbSteps(j) {
     head.setAttribute("aria-expanded", open ? "true" : "false");
     head.setAttribute("aria-disabled", locked ? "true" : "false");
     $(`ps-${k}-sum`).textContent = sum[k] || "";
+    $(`ps-${k}-sum`).title = sum[k] || ""; // the summary is clamped to 1–2 lines (size audit C5)
     const badge = JB_ST[s];
     $(`ps-${k}-st`).replaceChildren(...(badge ? [el("span", { class: "chip " + badge[1], text: badge[0] })] : []));
   }
@@ -981,28 +982,30 @@ function jbRenderSummary(j, outdated) {
   const tools = jbToolsInOrder(j, outs.length === 1 ? outs[0] : null);
   if (tools.length) parts.push(`${tools.length} ${jbPlural(tools.length, "nástroj", "nástroje", "nástrojů")}`);
   if ((jbBoards(j) || []).length > 1) parts.push(jbCountText(j));
-  const head = outdated
-    ? el("div", { class: "jb-gsum-h bad" }, "! Nastavení se změnilo – G-code neodpovídá nástrojům, vrtákům nebo volbám. Vygeneruj ho znovu.")
-    : el("div", { class: "jb-gsum-h" }, el("b", { text: outs.length > 1 ? `✓ ${outs.length} programy G-code hotové` : "✓ G-code hotový" }),
-      parts.length ? ` · ${parts.join(" · ")}` : "");
-  const kids = [head];
-  if (tools.length && !outdated) {
+  // size audit C2: one inline line "✓ G-code hotový · odhad 5 min · 4 nástroje   [Odeslat] [Stáhnout]", no box;
+  // the tool-change order is in the tooltip of "N nástrojů" (and in Podrobnosti)
+  let toolsTip = "";
+  if (tools.length) {
     // real order of the tool changes (M6 order of the program, one line per side); older results: a plain list
     const ordered = outs.map((o, i) => [o, i, jbToolOrderText(o)]).filter((x) => x[2]);
-    if (!ordered.length) kids.push(el("div", { class: "hint jb-gsum-tools", text: "Nástroje: " + tools.join(", ") }));
-    else for (const [o, i, txt] of ordered) {
-      kids.push(el("div", { class: "hint jb-gsum-tools", text: (outs.length > 1 ? `Pořadí výměn – ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}: ` : "Pořadí výměn: ") + txt }));
-    }
+    toolsTip = !ordered.length ? "Nástroje: " + tools.join(", ")
+      : ordered.map(([o, i, txt]) => (outs.length > 1 ? `Pořadí výměn – ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}: ` : "Pořadí výměn: ") + txt).join("\n");
   }
+  const tparts = parts.map((t) => (toolsTip && /nástroj/.test(t) ? el("span", { class: "jb-gsum-tools", title: toolsTip, tabindex: "0", text: t }) : t));
+  const kids = [];
+  if (outdated) kids.push(el("div", { class: "warn lvl-warning", "data-level": "warning" }, icon("alert"),
+    el("span", { text: "Nastavení se změnilo – G-code neodpovídá nástrojům, vrtákům nebo volbám. Vygeneruj ho znovu." })));
+  const head = el("div", { class: "jb-gsum-h" }, el("b", { class: outdated ? "old" : "", text: outdated ? "G-code (zastaralý)" : (outs.length > 1 ? `✓ ${outs.length} programy G-code hotové` : "✓ G-code hotový") }),
+    ...tparts.flatMap((t) => [" · ", t]));
   const btns = outs.map((o, i) => {
-    const b = el("button", { type: "button", class: "btn primary js-send-output" + (outs.length === 1 ? " lg" : ""), "data-n": String(i) },
+    const b = el("button", { type: "button", class: "btn primary js-send-output", "data-n": String(i) },
       icon("send"), outs.length > 1 ? `Odeslat ${i + 1}. ${jbSideLabel(o, i) || jbOutputTitle(o, i)}` : "Odeslat do Carvery");
     b.onclick = () => sendJob(i);
     return b;
   });
   const dls = outs.map((o, i) => el("a", { class: "btn ghost sm", href: jbOutputDownload(j, i), download: "" }, icon("download"),
     outs.length > 1 ? `Stáhnout ${i + 1}.` : "Stáhnout"));
-  kids.push(el("div", { class: "jb-gsum-act" }, ...btns, ...dls));
+  kids.push(el("div", { class: "jb-gsum-row" }, head, el("div", { class: "jb-gsum-act" }, ...btns, ...dls)));
   kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
   if (last && !outdated) {
     const UPT = { uploading: "nahrává se…", done: "nahráno ✓ – spusť úlohu v Controlleru", unknown: "nepotvrzeno – zkontroluj v Controlleru" };
@@ -1074,8 +1077,9 @@ function jbRenderOutputs(j) {
       el("li", {}, el("b", { text: "2. Spodní strana" }), ` – desku otoč podle osy ${axis}, nasaď na kolíky a spusť druhý soubor. Work origin neměň.`)));
   }
   kids.push(el("ul", { class: "jb-outputs" }, ...outs.map((o, i) => {
-    const send = el("button", { type: "button", class: "btn primary sm js-send-output", "data-n": String(i) }, icon("send"), "Odeslat do Carvery");
-    send.onclick = () => sendJob(i);
+    // one program: the primary "Odeslat" is in the step 5 summary – here only the file + download (size audit C2.2)
+    const send = outs.length > 1 ? el("button", { type: "button", class: "btn primary sm js-send-output", "data-n": String(i) }, icon("send"), "Odeslat do Carvery") : null;
+    if (send) send.onclick = () => sendJob(i);
     const side = jbSideLabel(o, i);
     return el("li", { class: "jb-out" },
       el("span", { class: "le-num-badge", text: String(i + 1) }),
@@ -1083,7 +1087,7 @@ function jbRenderOutputs(j) {
         el("div", {}, el("b", { text: jbOutputTitle(o, i) }), ...(side && side !== jbOutputTitle(o, i) ? [el("span", { class: "chip plain info jb-side", text: side })] : [])),
         el("div", { class: "hint mono", text: String(o.sd_name || o.file || "") })),
       el("div", { class: "btnrow" },
-        el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout"), send));
+        el("a", { class: "btn sm", href: jbOutputDownload(j, i), download: "" }, icon("download"), "Stáhnout"), ...(send ? [send] : [])));
   })));
   box.replaceChildren(...kids);
   // toolpath preview with one tab per output

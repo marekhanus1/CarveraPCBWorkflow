@@ -17,7 +17,7 @@
 #view-kalkulacka .vb-unitbox { position: relative; display: inline-flex; align-items: center; }
 #view-kalkulacka .vb-u { position: absolute; right: 10px; color: var(--muted); font-size: var(--fs-md); pointer-events: none; }
 #view-kalkulacka input.vb-in-sm { width: 104px; padding-right: 40px; text-align: right; }
-#view-kalkulacka input.vb-in-big { width: 100%; min-height: 48px; font-size: var(--fs-h1); font-weight: 700; text-align: center; padding-right: 40px; padding-left: 40px; font-variant-numeric: tabular-nums; }
+#view-kalkulacka input.vb-in-big { width: 100%; min-height: 40px; font-size: var(--fs-h6); font-weight: 600; text-align: center; padding-right: 40px; padding-left: 40px; font-variant-numeric: tabular-nums; }
 #view-kalkulacka input.vb-in-big + .vb-u { font-size: var(--fs-lg); right: 14px; }
 #view-kalkulacka input.vb-in-bad { border-color: var(--st-alarm); box-shadow: var(--ring-bad); }
 
@@ -32,7 +32,7 @@
 /* 3) výsledek */
 #view-kalkulacka .vb-result { gap: 6px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent-50) 55%, var(--card)); }
 #view-kalkulacka .vb-res-k { font-size: var(--fs-md); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
-#view-kalkulacka .vb-res-v { font-size: var(--fs-d4); line-height: 1.1; font-weight: 800; color: var(--fg); font-variant-numeric: tabular-nums; }
+#view-kalkulacka .vb-res-v { font-size: var(--fs-d4); line-height: 1.1; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; }
 #view-kalkulacka .vb-say { margin: 2px 0 0; font-size: var(--fs-base-up); line-height: 1.45; }
 #view-kalkulacka .vb-culine { margin: 4px 0 0; font-weight: 700; font-size: var(--fs-base); }
 #view-kalkulacka .vb-culine:empty { display: none; }
