@@ -506,6 +506,14 @@ def test_double_sided_two_outputs_sent_separately(tmp_path):
             assert "_top_" in r0["file"] and "_bottom_" in r1["file"]
             job = await env.call("GET", "/api/jobs/" + jid)
             assert [o["sd_name"] for o in job["outputs"]] == [r0["file"], r1["file"]]
+            # V7-02: the job list says per side what is on the SD
+            [item] = [x for x in await env.call("GET", "/api/jobs") if x["id"] == jid]
+            assert item["outputs_sent"] == [o["sent_current"] for o in job["outputs"]] and len(item["outputs_sent"]) == 2
+            meta = env.store._read(jid)  # side A finished uploading (the hub event in real life)
+            next(u for u in meta["uploads"] if u["file"] == r0["file"])["status"] = "done"
+            env.store._write(meta)
+            [item] = [x for x in await env.call("GET", "/api/jobs") if x["id"] == jid]
+            assert item["outputs_sent"] == [True, False] and item["sent_current"] is False
             r = await env.get("/api/jobs/%s/outputs/1/gcode" % jid)
             assert "bottom" in r.headers["Content-Disposition"]
             # V7-01: back to single-sided and generated again – the one program is NOT the old side A file
@@ -516,6 +524,8 @@ def test_double_sided_two_outputs_sent_separately(tmp_path):
             [o] = done["outputs"]
             assert o["sd_name"] is None and o["sd_name_old"] == r0["file"]
             assert "_top_" not in o["sd_pattern"] and o["last_send"] is None
+            [item] = [x for x in await env.call("GET", "/api/jobs") if x["id"] == jid]
+            assert item["outputs_sent"] == [False] and item["sent_current"] is False
             # and sending it gives the new name to this program only
             r2 = await env.call("POST", "/api/jobs/%s/send" % jid, {"output": 0})
             job = await env.call("GET", "/api/jobs/" + jid)

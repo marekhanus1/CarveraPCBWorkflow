@@ -1245,7 +1245,7 @@ class JobStore:
                             "error": e.message, "created_by": None, "uploaded_by": None, "uploaded_at": None,
                             "cloned_from": None, "double_sided": False, "board_count": 0, "est_time_s": None,
                             "last_upload_at": None, "last_upload_status": None, "sent": False, "input_files": [],
-                            "sent_current": False, "upload_stale": None})
+                            "sent_current": False, "upload_stale": None, "outputs_sent": []})
                 continue
             stats = (m.get("result") or {}).get("stats") if isinstance(m.get("result"), dict) else None
             out.append({k: m.get(k) for k in ("id", "name", "type", "status", "created", "updated",
@@ -1274,7 +1274,9 @@ class JobStore:
         else:
             n = len(_result_outputs(m.get("result"))) if m.get("status") == "ready" else 0
         st = _send_state(m, n)
-        return {"sent_current": st["upload_current"], "upload_stale": st["upload_stale"]}
+        # V7-02: per program (side A / B) whether its current version is on the SD
+        return {"sent_current": st["upload_current"], "upload_stale": st["upload_stale"],
+                "outputs_sent": [o["sent_current"] for o in st["outputs"]]}
 
     def _public(self, meta: dict) -> dict:
         m = self._effective(meta)
