@@ -1320,6 +1320,8 @@ function jbInit() {
   $("opt-double").addEventListener("change", () => jbSetOptions({ double_sided: $("opt-double").checked, flip_axis: $("opt-flip").value }));
   $("opt-flip").addEventListener("change", () => { jbFlipFigure($("opt-flip").value); jbSetOptions({ flip_axis: $("opt-flip").value }); });
   jbDStockInit();
+  // VAL-07: follow the send message of app.js (setMsg("send-msg", …))
+  if (window.MutationObserver && $("send-msg")) new MutationObserver(() => jbSendMsgMirror(true)).observe($("send-msg"), { childList: true, characterData: true, subtree: true });
 }
 
 // ---------------------------------------------------------------- generation parameters saved on change
@@ -1661,9 +1663,38 @@ function jbUpdateSendButtons() {
   const reason = stale ? "G-code neodpovídá aktuálnímu nastavení – vygeneruj ho znovu (krok 5)." : sendBlockReason();
   const ok = !!(j && j.ready && j.id === selectedJobId);
   document.querySelectorAll(".js-send-output").forEach((b) => { b.disabled = !!reason || !ok; b.title = reason || b.dataset.tip || ""; });
+  // JQ-17: an upload in progress is not an error – neutral, with the "running" dot, not red / orange
+  const up = typeof snap !== "undefined" && snap && snap.upload && snap.upload.state === "uploading" && !stale;
   const why = $("gen-send-why");
-  if (why) why.textContent = ok && reason ? reason : "";
+  if (why) {
+    const t = ok && reason ? reason : "";
+    if (t && up) why.replaceChildren(el("span", { class: "chip run", text: "nahrává se" }), " ", t);
+    else why.textContent = t;
+    why.classList.toggle("up", !!(t && up));
+  }
+  const sr = $("send-reason");
+  if (sr) sr.classList.toggle("up", !!up);
+  jbSendMsgMirror(false);
   jbSyncResultLayout(j);
+}
+// VAL-07: the send confirmation (app.js #send-msg in step 6) is also shown right under the clicked
+// "Odeslat" of the summary under the job header and scrolled into view (nearest) – no jump to step 6
+function jbSendMsgMirror(scroll) {
+  const src = $("send-msg"), box = $("gen-summary");
+  if (!src || !box) return;
+  let m = $("gen-send-msg");
+  const t = (src.textContent || "").trim();
+  const inSum = !box.classList.contains("hidden") && box.parentElement === $("gen-top");
+  if (!inSum || !t) { if (m) m.remove(); if (scroll && t && src.offsetParent) src.scrollIntoView({ block: "nearest" }); return; }
+  if (!m || m.parentElement !== box) {
+    if (m) m.remove();
+    m = el("div", { id: "gen-send-msg", class: "msg", role: "status" });
+    const why = $("gen-send-why");
+    if (why && why.parentElement === box) why.after(m); else box.append(m);
+  }
+  if (m.textContent !== t) m.textContent = t;
+  m.className = "msg" + (src.classList.contains("ok") ? " ok" : "") + (src.classList.contains("err") ? " err" : "");
+  if (scroll) m.scrollIntoView({ block: "nearest" });
 }
 // the result tables are folded under "Podrobnosti" for a PCB job; a G-code job has only them -> open
 function jbSyncResultLayout(j) {

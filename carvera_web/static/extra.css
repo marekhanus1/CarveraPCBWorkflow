@@ -100,7 +100,7 @@
 .jb-gsum-h .jb-gsum-tools { color: var(--muted); text-decoration: underline dotted; cursor: help; }
 .jb-gsum-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .jb-gsum-why:empty, .jb-gsum-last:empty { display: none; }
-.jb-gsum-why { color: var(--st-tool-fg); font-weight: 500; font-size: var(--fs-sm); }
+.jb-gsum-why { color: var(--muted); font-weight: 400; font-size: var(--fs-sm); }
 .jb-gsum-last { font-size: var(--fs-sm); }
 #ps-gen .genrow { margin-top: 10px; }
 
@@ -260,3 +260,7 @@
 .jb-cnt-msg { text-align: right; }
 .le-actions .le-inerr { margin-top: 0; }
 @media (max-width: 600px) { .jb-cnt-msg { text-align: left; } }
+/* JQ-17: the reason under "Odeslat" is a helper (grey), an upload in progress is neutral (not red) */
+.jb-gsum-why.up .chip { margin-right: 4px; }
+.sendbox .send-reason.up { color: var(--muted); font-weight: 500; }
+#gen-send-msg { margin-top: 2px; font-size: var(--fs-sm); }
