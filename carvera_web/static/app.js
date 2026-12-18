@@ -1491,12 +1491,20 @@ function jobListExtra(j) {
   const n = Array.isArray(j.boards) ? j.boards.length : (typeof j.boards === "number" ? j.boards : (j.board_count || 0));
   return (n > 1 ? ` · ${n} ${n >= 5 ? "desek" : "desky"}` : "") + (j.double_sided ? " · oboustranná" : "");
 }
-function jobHasSdChip(j) { return !!(j.sent && j.last_upload_at); }
+// V6-01: "na SD HH:MM" only when the current program is on the SD (sent_current; older backends: sent)
+function jobSentNow(j) { return !!(("sent_current" in j ? j.sent_current : j.sent) && j.last_upload_at); }
+function jobHasSdChip(j) { return jobSentNow(j) || !!(j.upload_stale && !j.sent_current); }
 // V3-07: SD upload info lives only in the chip ("na SD 18:59"); the uploader goes to its title
 function jobSdChip(j) {
   if (!jobHasSdChip(j)) return [];
   const who = j.uploaded_by && typeof j.uploaded_by === "object" ? personLabel(j.uploaded_by) : "";
   const title = [j.uploads ? `odesláno ${j.uploads}×` : "", who ? `naposledy ${who}` : ""].filter(Boolean).join(" · ");
+  if (!jobSentNow(j)) {
+    const st = j.upload_stale || {};
+    const when = st.ts ? new Date(st.ts * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" }) : "";
+    return [el("span", { class: "chip tool", title: [`na SD je starší verze${st.file ? ` (${st.file}${when ? `, ${when}` : ""})` : ""} – job se od odeslání změnil, odešli ho znovu`, title].filter(Boolean).join(" · "),
+      text: "na SD starší verze" })];
+  }
   return [el("span", { class: "chip info", title,
     text: `na SD ${new Date(j.last_upload_at * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })}` })];
 }
@@ -1976,7 +1984,11 @@ function renderJob(resetForm = false) {
   // pending send message: the newest upload of this job already finished (event missed)
   if (sendPending && ups.length && ups[0].status !== "uploading") {
     sendPending = false;
-    if (ups[0].status === "done") setMsg("send-msg", `✓ ${ups[0].remote} je v Carveře a vybraný v Controlleru – spusť úlohu tam.`, "ok");
+    // V6-01: "je v Carveře" only when that upload is the job's current program
+    const o = (j.outputs || [])[Number(ups[0].output) || 0];
+    const current = j.upload_current || !!(o && o.sent_current && o.last_send && o.last_send.status === "done");
+    if (ups[0].status === "done" && current) setMsg("send-msg", `✓ ${ups[0].remote} je v Carveře a vybraný v Controlleru – spusť úlohu tam.`, "ok");
+    else if (ups[0].status === "done") setMsg("send-msg", `⚠ ${ups[0].remote} je nahraný, ale není to aktuální verze jobu – odešli job znovu.`, "err");
     else setMsg("send-msg", `⚠ Přenos ${ups[0].remote} nepotvrzen – zkontroluj v Controlleru.`, "err");
   }
   updateSendButton();
