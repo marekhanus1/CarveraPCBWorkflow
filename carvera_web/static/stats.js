@@ -133,7 +133,7 @@
       refs.banner,
       refs.tiles,
       el("div", { class: "hs-grid" },
-        card("Strojový čas po měsících", "hodiny běhu", refs.chart),
+        card("Strojový čas po měsících", "doba běhu", refs.chart),
         card("Opotřebení nástrojů", "délka řezu / počet děr vs. limit", refs.tools)),
       card("Poslední běhy", el("label", { class: "hs-filter", for: "hs-result" }, el("span", { class: "sub", text: "Výsledek" }), refs.resSel),
         refs.hist, refs.pager)));
@@ -188,23 +188,30 @@
     const data = months.filter((m) => m && m.month).slice(-12);
     if (!data.length) return el("p", { class: "hint", text: "Za zvolené období zatím žádné běhy." });
     const W = 560, H = 200, padL = 36, padB = 26, padT = 18, padR = 6;
-    const max = Math.max(...data.map((m) => hours(m.machine_time_s)), 0.1);
-    // nice axis maximum
-    const steps = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+    // axis in whole hours, or in whole minutes when every month is under an hour (short PCB runs) –
+    // integer ticks only (no "0.5"), numbers formatted for cs-CZ
+    const maxH = Math.max(...data.map((m) => hours(m.machine_time_s)));
+    const inMin = maxH < 1;
+    const unit = inMin ? "min" : "h";
+    const val = (sec) => (inMin ? n(sec) / 60 : hours(sec));
+    const max = Math.max(...data.map((m) => val(m.machine_time_s)), 1);
+    const steps = [1, 2, 5, 10, 15, 20, 30, 50, 100, 200, 500, 1000];
     const step = steps.find((x) => max / x <= 4) || Math.ceil(max / 4);
+    const num1 = (v) => v.toLocaleString(LOCALE, { maximumFractionDigits: v >= 10 ? 0 : 1 });
     const top = Math.ceil(max / step) * step;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const bw = plotW / data.length;
     const years = new Set(data.map((m) => String(m.month).slice(0, 4)));
     const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "hs-svg", role: "img",
-      "aria-label": "Strojový čas po měsících: " + data.map((m) => `${monthLabel(m.month, true)} ${hours(m.machine_time_s).toFixed(1)} h`).join(", ") });
+      "aria-label": "Strojový čas po měsících: " + data.map((m) => `${monthLabel(m.month, true)} ${fmtDur(m.machine_time_s)}`).join(", ") });
+    const ut = svg("text", { x: padL - 6, y: padT - 6, "text-anchor": "end", class: "hs-ax" }); ut.textContent = unit; s.append(ut);
     for (let v = 0; v <= top + 1e-9; v += step) {
       const y = padT + plotH - (v / top) * plotH;
       s.append(svg("line", { x1: padL, x2: W - padR, y1: y, y2: y, class: "hs-grid-l" }));
-      const tx = svg("text", { x: padL - 6, y: y + 4, "text-anchor": "end", class: "hs-ax" }); tx.textContent = String(Math.round(v * 10) / 10); s.append(tx);
+      const tx = svg("text", { x: padL - 6, y: y + 4, "text-anchor": "end", class: "hs-ax" }); tx.textContent = Math.round(v).toLocaleString(LOCALE); s.append(tx);
     }
     data.forEach((m, i) => {
-      const h = hours(m.machine_time_s), bh = (h / top) * plotH;
+      const h = val(m.machine_time_s), bh = (h / top) * plotH;
       const x = padL + i * bw + bw * 0.18, w = bw * 0.64;
       const g = svg("g", {});
       const r = svg("rect", { x, y: padT + plotH - bh, width: w, height: Math.max(bh, h > 0 ? 1 : 0), rx: 3, class: "hs-bar" });
@@ -212,7 +219,7 @@
       r.append(ti); g.append(r);
       if (h > 0) {
         const vt = svg("text", { x: x + w / 2, y: padT + plotH - bh - 4, "text-anchor": "middle", class: "hs-val" });
-        vt.textContent = h >= 10 ? String(Math.round(h)) : h.toFixed(1); g.append(vt);
+        vt.textContent = num1(h); g.append(vt);
       }
       const lt = svg("text", { x: x + w / 2, y: H - 8, "text-anchor": "middle", class: "hs-ax" });
       lt.textContent = monthLabel(m.month, years.size > 1); g.append(lt);

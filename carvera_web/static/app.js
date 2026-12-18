@@ -673,6 +673,7 @@ function handleEvent(ev, opts = {}) {
       if (selectedJobId) loadJob(selectedJobId);
       break;
     case "job_generated":
+      if (typeof jbOnJobGenerated === "function") jbOnJobGenerated(ev); // instant end-of-generation notice
       log(`Job „${ev.name}“: ${ev.status === "ready" ? "G-code vygenerován" : "chyba generování"}`, ev.status !== "ready", ev.status === "ready" ? "idle" : "alarm");
       if (selectedJobId && selectedJobId === ev.job_id) loadJob(ev.job_id);
       refreshJobList();
@@ -1902,7 +1903,8 @@ function renderJob(resetForm = false) {
     jbRender(j, resetForm);
     const gen = j.status === "generating";
     $("btn-generate").disabled = gen || !jbHasInputs(j);
-    const GS = { generating: ["run", "pcb2gcode běží…"], ready: ["idle", "G-code vygenerován"] }; // error: #job-error says it
+    // generating: step 5 shows "Generuji G-code… N s" (jobs-board.js); error: #job-error says it -> no chip
+    const GS = { ready: ["idle", "G-code vygenerován"] };
     const gs = GS[j.status];
     $("gen-state").replaceChildren(...(gs ? [el("span", { class: "chip " + gs[0], text: gs[1] })] : []));
   }
