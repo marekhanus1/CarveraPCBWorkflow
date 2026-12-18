@@ -2407,7 +2407,11 @@ function renderJob(resetForm = false) {
   $("stderr-box").classList.toggle("hidden", !(res && res.stderr));
   $("stderr").textContent = (res && res.stderr) || "";
   const multi = pcb ? jbRenderOutputs(j) : false;
-  if (!pcb) { for (const id of ["outputs-box", "outprev-box"]) { $(id).classList.add("hidden"); $(id).replaceChildren(); } JB.outSig = ""; }
+  if (!pcb) {
+    $("outputs-box").classList.add("hidden"); $("outputs-box").replaceChildren(); JB.outSig = "";
+    if (typeof jbRenderGcodePreview === "function") jbRenderGcodePreview(j); // JQ-18
+    else { $("outprev-box").classList.add("hidden"); $("outprev-box").replaceChildren(); }
+  } else if (JB.gSig) JB.gSig = ""; // the box belongs to the PCB outputs again
   if (multi) $("svgs").replaceChildren();
   $("dl-gcode").href = jobUrl(j.id, "/gcode");
   $("dl-tools").href = jobUrl(j.id, "/tools.json");

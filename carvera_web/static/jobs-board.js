@@ -1696,6 +1696,47 @@ function jbRenderOutputs(j) {
   jbUpdateSendButtons();
   return true;
 }
+// JQ-18: a plain G-code job (from another CAM) gets the same toolpath preview + statistics as a PCB job,
+// plus the range of its moves and a warning when it leaves the Carvera Air work area (302 × 212 mm from
+// the work origin). Only reads the uploaded file (GET …/outputs/0/preview.svg, stats from the upload).
+const JB_AREA = { w: 302, h: 212 };
+function jbGcodeRangeNode(stats) {
+  const b = stats && stats.bounds;
+  if (!b || ![b.min_x, b.max_x, b.min_y, b.max_y].every((v) => typeof v === "number" && isFinite(v))) return null;
+  const r = (a, z) => `${jbN(a, 1)}…${jbN(z, 1)}`;
+  const z = typeof b.min_z === "number" && typeof b.max_z === "number" ? `, Z ${r(b.min_z, b.max_z)}` : "";
+  const kids = [el("p", { class: "hint jb-grange", text: `Rozsah drah: X ${r(b.min_x, b.max_x)}, Y ${r(b.min_y, b.max_y)}${z} mm (od work originu).` })];
+  // the span decides whether it fits at all; where (relative to the work origin) only needs a matching origin
+  // (an end mill of the outline goes a radius below 0 – up to 1 mm is normal)
+  const spanW = b.max_x - b.min_x, spanH = b.max_y - b.min_y, eps = 0.05, tol = 1;
+  const big = [spanW > JB_AREA.w + eps ? `šířka ${jbN(spanW, 1, "mm")}` : "", spanH > JB_AREA.h + eps ? `výška ${jbN(spanH, 1, "mm")}` : ""].filter(Boolean);
+  const out = [];
+  if (b.max_x > JB_AREA.w + eps) out.push(`vpravo o ${jbN(b.max_x - JB_AREA.w, 1, "mm")}`);
+  if (b.max_y > JB_AREA.h + eps) out.push(`nahoře o ${jbN(b.max_y - JB_AREA.h, 1, "mm")}`);
+  if (b.min_x < -tol) out.push(`vlevo o ${jbN(-b.min_x, 1, "mm")}`);
+  if (b.min_y < -tol) out.push(`dole o ${jbN(-b.min_y, 1, "mm")}`);
+  if (big.length) kids.push(el("div", { class: "warn lvl-warning", "data-level": "warning" }, icon("alert"),
+    el("span", { text: `Program je větší než pracovní plocha Carvery ${JB_AREA.w} × ${JB_AREA.h} mm (${big.join(", ")}) – celý se nevyfrézuje.` })));
+  else if (out.length) kids.push(el("p", { class: "hint jb-grange-out",
+    text: `Od work originu sahá dráha mimo ${JB_AREA.w} × ${JB_AREA.h} mm (${out.join(", ")}) – work origin v Controlleru nastav tak, aby kolem byl prostor.` }));
+  return el("div", {}, ...kids);
+}
+function jbRenderGcodePreview(j) {
+  const pbox = $("outprev-box");
+  const outs = jbOutputs(j) || [];
+  const use = !!(j && j.type === "gcode" && j.ready && outs.length);
+  pbox.classList.toggle("hidden", !use);
+  if (!use) { if (JB.gSig) { pbox.replaceChildren(); JB.gSig = ""; } return; }
+  const o = outs[0];
+  const sig = JSON.stringify([j.id, o.file, o.size, o.stats && o.stats.est_time_s, j.updated]);
+  if (sig === JB.gSig) return;
+  JB.gSig = sig;
+  const prev = cwPreview({ url: () => jobUrl(j.id, `/outputs/0/preview.svg?v=${jbHash(sig)}`), alt: "Náhled dráhy nástroje", height: "360px" });
+  const st = jbStatsNode(o.stats || j.stats);
+  const range = jbGcodeRangeNode(o.stats || j.stats);
+  pbox.replaceChildren(el("h4", { text: "Náhled dráhy nástroje" }), ...(range ? [range] : []), prev.el,
+    ...(st ? [el("h4", { text: "Statistika" }), st] : [el("p", { class: "hint", text: "Statistiku (odhad času, délky řezu) se z tohoto souboru nepodařilo spočítat." })]));
+}
 function jbUpdateSendButtons() {
   const j = currentJob;
   const stale = !!(j && j.ready && (j.outdated || JB.selSaving));

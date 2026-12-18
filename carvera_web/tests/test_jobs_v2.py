@@ -376,6 +376,10 @@ def test_gcode_job_outputs_preview_and_send_output_index(tmp_path):
             job = await env.call("GET", "/api/jobs/" + gid)
             [o] = job["outputs"]
             assert o["index"] == 0 and o["sd_name"] is None and o["file"] == "x.nc"
+            # JQ-18: what the G-code job's preview block shows – time estimate and the range of the moves
+            b = o["stats"]["bounds"]
+            assert o["stats"]["est_time_s"] > 0 and {"min_x", "max_x", "min_y", "max_y", "min_z", "max_z"} <= set(b)
+            assert job["stats"] == o["stats"]
             r = await env.get("/api/jobs/%s/outputs/0/preview.svg" % gid)
             assert r.headers["Content-Type"].startswith("image/svg+xml") and "sandbox" in r.headers["Content-Security-Policy"]
             assert (await (await env.get("/api/jobs/%s/outputs/0/gcode" % gid)).read()) == FUSION_NC
