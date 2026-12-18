@@ -7,6 +7,10 @@ the Controller's and Kivy's Python logging (Kivy's `Logger` propagates to root i
 default KIVY_LOG_MODE=KIVY). Our own `carvera_web.*` loggers are pinned to INFO, because
 the Controller later sets the root level from its config (main.py:9737).
 
+Request id: `security.security_middleware` sets REQUEST_ID (the relay's X-Request-Id or a short
+random id) for the time of a request; RequestIdFilter puts it on the log line (` rid=<id>` after the
+logger name), so the lines of one relay request can be found in the log.
+
 Crash hooks: sys.excepthook, threading.excepthook and an asyncio loop exception handler
 (`install_asyncio_handler(loop)`, called by server.WebServerThread) log uncaught exceptions
 with traceback into the same file.
@@ -18,6 +22,7 @@ holds an exclusive flock on the PID file for its whole lifetime (deploy/*.sh tes
 
 from __future__ import annotations
 
+import contextvars
 import fcntl
 import logging
 import logging.handlers
@@ -32,7 +37,17 @@ DEFAULT_PID_FILE = os.path.join(DEFAULT_RUN_DIR, "launcher.pid")
 LOG_NAME = "carvera_web.log"
 MAX_BYTES = 2 * 1024 * 1024
 BACKUPS = 4  # current + 4 rotated = 5 x 2 MB
-FORMAT = "%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s"
+FORMAT = "%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s%(rid)s: %(message)s"
+REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("carvera_web_request_id", default=None)
+
+
+class RequestIdFilter(logging.Filter):
+    """Adds `record.rid` (" rid=<id>" while a web request is handled, else "") for FORMAT."""
+
+    def filter(self, record):
+        rid = REQUEST_ID.get()
+        record.rid = " rid=%s" % rid if rid else ""
+        return True
 
 log = logging.getLogger("carvera_web.logsetup")
 
@@ -53,10 +68,11 @@ def setup_logging(log_dir: str | None = None, stderr: bool = True, level: int = 
     log_dir = log_dir or os.environ.get("CARVERA_WEB_LOG_DIR") or DEFAULT_LOG_DIR
     os.makedirs(log_dir, exist_ok=True)
     path = os.path.join(log_dir, LOG_NAME)
-    fmt = logging.Formatter(FORMAT)
+    fmt = logging.Formatter(FORMAT, defaults={"rid": ""})
     fh = logging.handlers.RotatingFileHandler(path, maxBytes=MAX_BYTES, backupCount=BACKUPS, encoding="utf-8")
     fh.setLevel(level)
     fh.setFormatter(fmt)
+    fh.addFilter(RequestIdFilter())
     root = logging.getLogger()
     root.addHandler(fh)
     if root.level == logging.NOTSET or root.level > level:
@@ -65,6 +81,7 @@ def setup_logging(log_dir: str | None = None, stderr: bool = True, level: int = 
         sh = logging.StreamHandler(sys.stderr)
         sh.setLevel(level)
         sh.setFormatter(fmt)
+        sh.addFilter(RequestIdFilter())
         root.addHandler(sh)
     logging.getLogger("carvera_web").setLevel(logging.INFO)
     _state.update(log_file=path, file_handler=fh)
