@@ -1525,11 +1525,12 @@ function setOffline(on) {
 const TITLES = { status: ["Stav", null], jobs: ["Joby", "PCB a G-code úlohy"], library: ["Nástroje", "knihovna a výchozí role"],
   chyby: ["Chyby a nápady", "hlášení a návrhy od všech uživatelů", "Chyby"],
   kalkulacka: ["Kalkulačka V-bitu", "šířka řezu podle hloubky a úhlu", "V-bit"],
-  historie: ["Historie a statistika", "joby, odeslání a čas na stroji", "Historie"] }; // [title, crumb, short title for phones]
+  historie: ["Historie a statistika", "joby, odeslání a čas na stroji", "Historie"],
+  napoveda: ["Nápověda", "export z KiCadu, příprava desky, počátek v Controlleru", "Nápověda"] }; // [title, crumb, short title for phones]
 
 // ---------------------------------------------------------------- hosted pages (window.CW_PAGES modules)
 // A module registers CW_PAGES[route] = {title, shortTitle, mount(rootEl, ctx), show(), hide()}.
-const PAGE_ROUTES = ["kalkulacka", "historie"];
+const PAGE_ROUTES = ["kalkulacka", "historie", "napoveda"];
 const pageState = {};          // route -> {mounted, visible, failed}
 const stateSubscribers = new Set();
 function pageCtx() {
@@ -1614,7 +1615,8 @@ function pageTitle() {
     if (it) return `${String(it.title || "").trim() || "(bez názvu)"} – ${TITLES.chyby[0]} – Carvera`;
   }
   const mod = PAGE_ROUTES.includes(name) ? pageModule(name) : null;
-  const t = (mod && mod.title) || (TITLES[name] || [])[0];
+  // a module with sub-pages (Nápověda: #napoveda/kicad …) names the open one: docTitle() -> "Gerbery z KiCadu – Nápověda"
+  const t = (mod && typeof mod.docTitle === "function" && mod.docTitle()) || (mod && mod.title) || (TITLES[name] || [])[0];
   return t ? `${t} – Carvera` : "Carvera Hub";
 }
 function updateTitle() {
