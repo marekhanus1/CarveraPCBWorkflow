@@ -2184,17 +2184,221 @@ function renderLibrary() {
         el("button", { type: "button", class: "btn sm ghost icon-btn danger", title: "Smazat", "aria-label": `Smazat nástroj ${t.name}`, onclick: () => removeTool(t) }, icon("trash")))));
   }));
   document.querySelectorAll("[data-default-role]").forEach((s) => fillToolSelect(s, s.dataset.defaultRole, defaults[s.dataset.defaultRole]));
+  if (!editingTool) toolAutoFill(); // LH-05: next free T number / similar tool may have changed
   refreshJobFormFromLibrary();
 }
+// ---------------------------------------------------------------- tool form
+// LH-05: adding = type + diameter; ID, name, T number and the cutting parameters are generated / taken over from
+// the most similar tool of the same type and stay editable under "Pokročilé". Editing shows every field.
+// KA-10: no native validation bubbles (novalidate) – Czech message under the field (aria-invalid,
+// aria-describedby), same limits as pcbcam/tool_library.py (validate_tool).
+const TOOL_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;          // = pcbcam ID_RE
+const TOOL_ID_MAX = 40, TOOL_NAME_MAX = 60;
+const TOOL_FORBIDDEN = ["(", ")", "|", ";", "\t", "\r", "\n"];
+const TOOL_REQUIRED = new Set(["id", "name", "diameter_mm", "spindle_rpm", "feed_mm_min"]);
+const TOOL_PARAMS = ["spindle_rpm", "feed_mm_min", "plunge_mm_min", "stepdown_mm", "depth_mm", "angle_deg", "wear_limit_m"];
+const TOOL_AUTO = ["id", "name", "number", ...TOOL_PARAMS];
+const TOOL_ORDER = ["type", "diameter_mm", "id", "name", "number", ...TOOL_PARAMS, "notes"];
+// pcbcam DEFAULT_TOOLS – used when the library has no tool of the chosen type yet
+const TOOL_SEED = {
+  vbit: { spindle_rpm: 13000, feed_mm_min: 600, depth_mm: -0.1, angle_deg: 30 },
+  endmill: { spindle_rpm: 13000, feed_mm_min: 150, stepdown_mm: 150, depth_mm: -1.7 },
+  drill: { spindle_rpm: 13000, feed_mm_min: 100, depth_mm: -2 },
+};
+const TF = {};           // field name -> {wrap, inp, err}
+let toolFormAdv = null;  // <details> "Pokročilé"
+let savedRowId = null;   // row highlighted for a moment after saving
+let savedRowTimer = null;
+
+function initToolForm() {
+  const f = $("tool-form");
+  f.noValidate = true;
+  f.setAttribute("autocomplete", "off"); // no stale values restored by the browser after a reload
+  f.querySelectorAll("label.f").forEach((lab) => {
+    const inp = lab.querySelector("input, select");
+    if (!inp || !inp.name) return;
+    const name = inp.name;
+    const text = [...lab.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" ").trim();
+    const wrap = el("div", { class: lab.className + " fld" });
+    if (lab.id) { const id = lab.id; lab.removeAttribute("id"); wrap.id = id; }
+    inp.id = "tf-" + name;
+    inp.removeAttribute("required"); inp.removeAttribute("pattern");
+    if (TOOL_REQUIRED.has(name)) inp.setAttribute("aria-required", "true");
+    const err = el("p", { class: "f-err", id: `tf-${name}-err` });
+    err.hidden = true;
+    lab.replaceWith(wrap);
+    wrap.append(el("label", { for: inp.id, text }), inp, err);
+    TF[name] = { wrap, inp, err };
+  });
+  const grid = el("div", { class: "form-grid" });
+  for (const n of ["id", "name", "number", ...TOOL_PARAMS, "notes"]) if (TF[n]) grid.append(TF[n].wrap);
+  toolFormAdv = el("details", { class: "full tf-adv" },
+    el("summary", {}, "Pokročilé", el("span", { class: "tf-adv-what", text: " – ID, název, číslo T, otáčky, posuv, hloubka …" })), grid);
+  f.prepend(TF.type.wrap, TF.diameter_mm.wrap, el("p", { class: "full hint tf-src", id: "tf-src", "aria-live": "polite" }), toolFormAdv);
+  f.addEventListener("input", (e) => {
+    const inp = e.target;
+    if (!inp || !TF[inp.name]) return;
+    if (inp.name !== "type" && inp.name !== "diameter_mm" && e.isTrusted) delete inp.dataset.auto; // the user's own value is never overwritten
+    toolAutoFill(); // add mode only: the other auto fields and the "Uloží se jako …" line
+    if (inp.getAttribute("aria-invalid") === "true") checkToolField(inp.name);
+  });
+  f.addEventListener("change", (e) => { if (e.target && e.target.name === "type") toolAutoFill(); });
+}
+
+function toolFieldError(name, v) {
+  const f = $("tool-form");
+  if (name === "id") {
+    if (!v) return "Vyplň ID (např. drill-0.9).";
+    if (v.length > TOOL_ID_MAX) return `Nejvýš ${TOOL_ID_MAX} znaků (teď ${v.length}).`;
+    if (!TOOL_ID_RE.test(v)) return "Jen malá písmena bez diakritiky, číslice a znaky . _ - (začíná písmenem nebo číslicí), např. drill-0.9.";
+    if (!editingTool && library && library.tools.some((t) => t.id === v)) return `Toto ID už má ${toolLibLabel(v)}.`;
+    return null;
+  }
+  if (name === "name") {
+    if (!v) return "Vyplň název (např. Vrták 0,9 mm).";
+    if (v.length > TOOL_NAME_MAX) return `Nejvýš ${TOOL_NAME_MAX} znaků (teď ${v.length}).`;
+    const bad = TOOL_FORBIDDEN.filter((c) => v.includes(c)).map((c) => c === "\t" ? "tabulátor" : c);
+    if (bad.length) return `Název nesmí obsahovat ${bad.join(" ")} – rozbilo by to komentáře v G-code.`;
+    return null;
+  }
+  if (name === "number") {
+    if (!v) return null; // the server assigns the first free number
+    if (!/^\d{1,2}$/.test(v) || +v < 1 || +v > 99) return "Číslo T musí být celé číslo 1–99.";
+    const clash = library && library.tools.find((t) => t.number === +v && t.id !== editingTool);
+    return clash ? `T${v} už má ${clash.name} (${clash.id}).` : null;
+  }
+  if (!NUM_FIELDS.includes(name)) return null;
+  if (v === "") return TOOL_REQUIRED.has(name) ? "Povinné pole." : null;
+  const n = cwNum.parse(v);
+  if (!Number.isFinite(n)) return "Zadej číslo, např. 0,6 (čárka i tečka platí).";
+  switch (name) {
+    case "diameter_mm": return n > 0 && n <= 10 ? null : "Průměr musí být větší než 0 a nejvýš 10 mm.";
+    case "spindle_rpm": return n > 0 && n <= 20000 ? null : "Otáčky musí být větší než 0 a nejvýš 20 000 ot/min (Carvera Air má max. 13 000).";
+    case "feed_mm_min": return n > 0 && n <= 5000 ? null : "Posuv musí být větší než 0 a nejvýš 5 000 mm/min.";
+    case "plunge_mm_min": return n > 0 && n <= 5000 ? null : "Zanoření musí být větší než 0 a nejvýš 5 000 mm/min.";
+    case "stepdown_mm": return n > 0 ? null : "Krok do hloubky musí být větší než 0 mm.";
+    case "depth_mm":
+      if (n >= -5 && n < 0) return null;
+      return n > 0 && n <= 5 ? `Hloubka se zadává záporně (pod povrch): ${cwNum.format(-n)} místo ${cwNum.format(n)}.`
+        : "Hloubka musí být záporná (pod povrch) a nejvýš 5 mm hluboko, tj. −5 až −0,001.";
+    case "angle_deg": return n > 0 && n < 180 ? null : "Úhel musí být větší než 0 a menší než 180°.";
+    case "wear_limit_m": return n > 0 && n <= 100000 ? null : "Limit musí být větší než 0 a nejvýš 100 000 m.";
+  }
+  return null;
+}
+function setToolFieldError(name, msg) {
+  const r = TF[name];
+  if (!r) return;
+  if (msg) {
+    r.inp.setAttribute("aria-invalid", "true");
+    r.inp.setAttribute("aria-describedby", r.err.id);
+    r.err.textContent = msg; r.err.hidden = false;
+  } else {
+    r.inp.removeAttribute("aria-invalid");
+    r.inp.removeAttribute("aria-describedby");
+    r.err.textContent = ""; r.err.hidden = true;
+  }
+}
+function toolFieldActive(name) {
+  const r = TF[name];
+  return r && !r.inp.disabled && !r.wrap.classList.contains("hidden");
+}
+function checkToolField(name) {
+  const msg = toolFieldActive(name) ? toolFieldError(name, TF[name].inp.value.trim()) : null;
+  setToolFieldError(name, msg);
+  return msg;
+}
+function clearToolErrors() { for (const n of Object.keys(TF)) setToolFieldError(n, null); }
+
+// the most similar tool of the same type: closest diameter, then a role default, then the lower T number
+function similarTool(type, dia) {
+  if (!library || !Array.isArray(library.tools)) return null;
+  const defs = new Set(Object.values(library.defaults || {}));
+  const same = library.tools.filter((t) => t.type === type && typeof t.diameter_mm === "number");
+  const key = (t) => [Number.isFinite(dia) ? Math.abs(t.diameter_mm - dia) : 0, defs.has(t.id) ? 0 : 1, Number.isInteger(t.number) ? t.number : 999];
+  same.sort((a, b) => { const ka = key(a), kb = key(b); for (let i = 0; i < 3; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i]; return 0; });
+  return same[0] || null;
+}
+function freeToolNumber() {
+  const used = new Set(((library && library.tools) || []).map((t) => t.number));
+  for (let n = 1; n <= 99; n++) if (!used.has(n)) return n;
+  return null;
+}
+function uniqueToolId(base) {
+  const ids = new Set(((library && library.tools) || []).map((t) => t.id));
+  base = base.slice(0, TOOL_ID_MAX);
+  if (!ids.has(base)) return base;
+  for (let i = 2; i < 100; i++) {
+    const s = `-${i}`, id = base.slice(0, TOOL_ID_MAX - s.length) + s;
+    if (!ids.has(id)) return id;
+  }
+  return "";
+}
+// add mode: fill every field the user has not typed into (data-auto) from type + diameter
+function toolAutoFill() {
+  const f = $("tool-form");
+  if (editingTool || !TF.type) return;
+  const type = f.elements.type.value;
+  const dia = cwNum.parse(f.elements.diameter_mm.value);
+  const okDia = Number.isFinite(dia) && dia > 0 && dia <= 10;
+  const ref = similarTool(type, okDia ? dia : NaN);
+  const seed = TOOL_SEED[type] || {};
+  const put = (name, v) => {
+    const inp = f.elements[name];
+    if (!inp || inp.disabled || inp.dataset.auto !== "1") return false;
+    inp.value = v;
+    if (inp.getAttribute("aria-invalid") === "true") checkToolField(name);
+    return true;
+  };
+  TF.angle_deg.wrap.classList.toggle("hidden", type !== "vbit" && TF.angle_deg.inp.dataset.auto === "1");
+  let fromRef = false;
+  for (const k of TOOL_PARAMS) {
+    let v = ref ? ref[k] : seed[k];
+    if (k === "angle_deg" && type !== "vbit") v = null;
+    if (put(k, cwNum.input(v ?? null)) && ref && v !== null && v !== undefined) fromRef = true;
+  }
+  const angle = type === "vbit" ? cwNum.parse(f.elements.angle_deg.value) : NaN;
+  const diaTxt = okDia ? String(+dia.toFixed(3)) : "";
+  put("id", okDia ? uniqueToolId(`${type}-${diaTxt}`) : "");
+  put("name", okDia ? `${TYPE_LABELS[type] || type}${Number.isFinite(angle) ? ` ${cwNum.format(angle, { max: 1 })}°` : ""} ${cwNum.format(dia)} mm` : "");
+  if (libHasNumber) put("number", String(freeToolNumber() ?? ""));
+  // what will be saved, so "Pokročilé" can stay closed
+  const src = $("tf-src");
+  if (!okDia) { src.textContent = "Zadej průměr – ID, název, číslo T a parametry se doplní samy."; return; }
+  const num = f.elements.number.value.trim(), id = f.elements.id.value.trim(), name = f.elements.name.value.trim();
+  const who = `${num && libHasNumber ? `T${num} · ` : ""}${name || "?"} (${id || "?"})`;
+  src.textContent = `Uloží se jako ${who}, ${fromRef ? `parametry podle ${toolLibLabel(ref.id)}` : "výchozí parametry pro tento typ"}. Změnit jde v Pokročilé.`;
+}
 function markEditingRow() {
-  document.querySelectorAll("#lib-table tr").forEach((tr) => tr.classList.toggle("editing", tr.dataset.id === editingTool));
+  document.querySelectorAll("#lib-table tr").forEach((tr) => tr.classList.toggle("editing", tr.dataset.id === editingTool || tr.dataset.id === savedRowId));
+}
+function flashSavedRow(id) {
+  savedRowId = id;
+  clearTimeout(savedRowTimer);
+  markEditingRow();
+  const tr = [...document.querySelectorAll("#lib-table tr")].find((x) => x.dataset.id === id);
+  if (tr) tr.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  savedRowTimer = setTimeout(() => { savedRowId = null; markEditingRow(); }, 3000);
+}
+function setToolFormMode(edit) {
+  const f = $("tool-form");
+  f.classList.toggle("tf-edit", edit);
+  toolFormAdv.open = edit;
+  $("tool-save").textContent = edit ? "Uložit" : "Přidat";
+  $("tool-cancel").textContent = edit ? "Zrušit úpravu" : "Vymazat";
+  if (edit) { $("tf-src").textContent = ""; TF.angle_deg.wrap.classList.remove("hidden"); }
 }
 function editTool(t) {
   editingTool = t.id;
-  clearPrefill();
+  clearPrefill(); clearToolErrors();
   const f = $("tool-form");
-  for (const inp of f.elements) if (inp.name) inp.value = NUM_FIELDS.includes(inp.name) ? cwNum.input(t[inp.name]) : (t[inp.name] ?? "");
+  for (const inp of f.elements) {
+    if (!inp.name) continue;
+    inp.value = NUM_FIELDS.includes(inp.name) ? cwNum.input(t[inp.name]) : (t[inp.name] ?? "");
+    delete inp.dataset.auto;
+  }
   f.elements.id.disabled = true;
+  setToolFormMode(true);
   $("tool-form-title").textContent = `Upravit nástroj ${t.id}`;
   setMsg("tool-form-msg", "");
   markEditingRow();
@@ -2213,52 +2417,58 @@ async function openToolEditor(id, values, source = "Kalkulačky V-bitu") {
   if (t) editTool(t);
   else {
     $("btn-add-tool").onclick();
-    if (values && values.type) f.elements.type.value = values.type;
+    if (values && values.type) { f.elements.type.value = values.type; toolAutoFill(); }
   }
   clearPrefill();
   const changed = [];
+  let inAdv = false;
   for (const [k, v] of Object.entries(values || {})) {
     const inp = f.elements[k];
     if (!inp || inp.disabled || v === null || v === undefined || k === "id" || k === "number") continue;
     const isNum = NUM_FIELDS.includes(k) && typeof v === "number";
     const same = isNum ? cwNum.parse(inp.value) === v : String(inp.value) === String(v);
+    delete inp.dataset.auto;
     if (!same) {
       inp.value = isNum ? cwNum.input(v) : String(v);
-      const lab = inp.closest("label");
-      (lab || inp).classList.add("prefill");
+      const wrap = inp.closest(".fld");
+      (wrap || inp).classList.add("prefill");
+      if (wrap) wrap.classList.remove("hidden");
+      if (toolFormAdv.contains(inp)) inAdv = true;
       changed.push(FIELD_LABELS[k] || k);
     }
   }
   if (!t) {
     // new tool: suggest an id / name the user can still change
-    if (!f.elements.id.value && values && values.suggest_id && !(library.tools || []).some((x) => x.id === values.suggest_id)) f.elements.id.value = values.suggest_id;
-    if (!f.elements.name.value && values && values.suggest_name) f.elements.name.value = values.suggest_name;
+    if (values && values.suggest_id && !(library.tools || []).some((x) => x.id === values.suggest_id)) { f.elements.id.value = values.suggest_id; delete f.elements.id.dataset.auto; }
+    if (values && values.suggest_name) { f.elements.name.value = values.suggest_name; delete f.elements.name.dataset.auto; }
+    toolAutoFill();
+    if (inAdv) toolFormAdv.open = true;
   }
   setMsg("tool-form-msg", changed.length
-    ? `Předvyplněno z ${source}: ${changed.join(", ")}. Zkontroluj a klikni na Uložit – zatím nic není uložené.`
+    ? `Předvyplněno z ${source}: ${changed.join(", ")}. Zkontroluj a klikni na ${t ? "Uložit" : "Přidat"} – zatím nic není uložené.`
     : `Hodnoty z ${source} už ve formuláři jsou – není co měnit.`);
   f.scrollIntoView({ behavior: "smooth", block: "start" });
-  (t ? $("tool-save") : f.elements.id).focus({ preventScroll: true });
+  $("tool-save").focus({ preventScroll: true });
 }
 function resetToolForm() {
   editingTool = null;
-  clearPrefill();
+  clearPrefill(); clearToolErrors();
   const f = $("tool-form");
   f.reset(); f.elements.id.disabled = false;
+  for (const n of TOOL_AUTO) if (f.elements[n]) f.elements[n].dataset.auto = "1";
+  setToolFormMode(false);
   $("tool-form-title").textContent = "Přidat nástroj";
   markEditingRow();
+  toolAutoFill();
 }
+initToolForm();
+resetToolForm();
 $("tool-cancel").onclick = () => { resetToolForm(); setMsg("tool-form-msg", ""); };
 $("btn-add-tool").onclick = () => {
   resetToolForm(); setMsg("tool-form-msg", "");
   const f = $("tool-form");
-  if (libHasNumber && library) {
-    // suggest the first free T number
-    const used = new Set(library.tools.map((t) => t.number));
-    for (let n = 1; n <= 99; n++) if (!used.has(n)) { f.elements.number.value = String(n); break; }
-  }
   f.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  f.elements.id.focus({ preventScroll: true });
+  f.elements.type.focus({ preventScroll: true });
 };
 // KA-01: number fields accept "0,2" and "0.2"; after leaving the field the value is shown the Czech way
 $("tool-form").addEventListener("focusout", (e) => {
@@ -2267,32 +2477,54 @@ $("tool-form").addEventListener("focusout", (e) => {
   const n = cwNum.parse(inp.value);
   if (Number.isFinite(n)) inp.value = cwNum.input(n);
 });
+// server message -> the field it is about ("hloubka (depth_mm) …", "Neplatné ID …", "Číslo nástroje T5 už má …")
+function toolErrorField(raw) {
+  const m = /\((\w+)\)/.exec(raw);
+  if (m && TF[m[1]]) return m[1];
+  if (/^Neplatné ID|Tool id .* already exists|Duplicate tool id/.test(raw)) return "id";
+  if (/^Číslo nástroje T\d+ už má/.test(raw)) return "number";
+  return null;
+}
 $("tool-form").onsubmit = async (e) => {
   e.preventDefault();
   const f = $("tool-form");
   const data = {};
-  for (const inp of f.elements) {
-    if (!inp.name || inp.disabled) continue;
-    const v = inp.value.trim();
-    if (inp.name === "number") {
-      if (v === "") continue; // the server decides (assigns / reports "required")
-      if (!/^\d{1,2}$/.test(v) || +v < 1 || +v > 99) { setMsg("tool-form-msg", "✗ Číslo T musí být celé číslo 1–99.", "err"); inp.focus(); return; }
-      const clash = library && library.tools.find((t) => t.number === +v && t.id !== editingTool);
-      if (clash) { setMsg("tool-form-msg", `✗ T${v} už má nástroj ${clash.name} (${clash.id}).`, "err"); inp.focus(); return; }
-      data.number = +v;
-    } else if (NUM_FIELDS.includes(inp.name)) {
-      if (v === "") { if (editingTool) data[inp.name] = null; continue; }
-      const n = cwNum.parse(v);
-      data[inp.name] = Number.isFinite(n) ? n : v;
-    } else data[inp.name] = v;
+  const bad = [];
+  for (const name of TOOL_ORDER) {
+    if (!toolFieldActive(name)) continue;
+    const v = TF[name].inp.value.trim();
+    if (checkToolField(name)) { bad.push(name); continue; }
+    if (name === "number") { if (v !== "") data.number = +v; }
+    else if (NUM_FIELDS.includes(name)) {
+      if (v === "") { if (editingTool) data[name] = null; continue; }
+      data[name] = cwNum.parse(v);
+    } else data[name] = v;
   }
+  if (bad.length) {
+    const first = TF[bad[0]].inp;
+    if (toolFormAdv.contains(first)) toolFormAdv.open = true;
+    setMsg("tool-form-msg", bad.length === 1 ? "✗ Oprav červeně označené pole." : `✗ Oprav červeně označená pole (${bad.length}).`, "err");
+    first.focus();
+    return;
+  }
+  const wasEdit = editingTool;
+  const savedId = editingTool || data.id;
   try {
-    library = editingTool ? await api("PUT", `/api/library/tools/${encodeURIComponent(editingTool)}`, data)
+    library = wasEdit ? await api("PUT", `/api/library/tools/${encodeURIComponent(wasEdit)}`, data)
       : await api("POST", "/api/library/tools", data);
-    setMsg("tool-form-msg", "✓ Uloženo", "ok");
     resetToolForm(); renderLibrary();
+    setMsg("tool-form-msg", wasEdit ? `✓ Uloženo: ${toolLibLabel(savedId)}` : `✓ Přidáno: ${toolLibLabel(savedId)}`, "ok");
+    flashSavedRow(savedId);
   } catch (err) {
-    setMsg("tool-form-msg", "✗ " + translateLibError(err.message), "err");
+    const raw = String(err.message || "");
+    const field = toolErrorField(raw);
+    const msg = translateLibError(raw);
+    if (field && toolFieldActive(field)) {
+      setToolFieldError(field, msg);
+      if (toolFormAdv.contains(TF[field].inp)) toolFormAdv.open = true;
+      TF[field].inp.focus();
+    }
+    setMsg("tool-form-msg", "✗ " + msg, "err");
     loadLibrary(); // the table must show what is really stored
   }
 };

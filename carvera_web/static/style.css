@@ -946,8 +946,19 @@ body.offline #banner { opacity: .6; }
 }
 .lib-table td .u { display: none; } /* the table header already names the unit */
 /* LH-08: form fields pre-filled from Kalkulačka V-bitu (not saved yet) */
-#tool-form label.prefill input, #tool-form label.prefill select { border-color: var(--accent); background: var(--accent-50); }
-#tool-form label.prefill::after { content: "z kalkulačky"; font-size: var(--fs-xs); font-weight: 600; color: var(--accent-fg); }
+#tool-form .prefill input, #tool-form .prefill select { border-color: var(--accent); background: var(--accent-50); }
+#tool-form .fld.prefill::after { content: "z kalkulačky"; font-size: var(--fs-xs); font-weight: 600; color: var(--accent-fg); }
+/* LH-05 / KA-10: tool form fields built by app.js (label + control + error under it) */
+#tool-form .fld { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+#tool-form .fld > label { font-size: var(--fs-sm-up); font-weight: 600; color: var(--muted); }
+#tool-form .f-err { margin: 0; font-size: var(--fs-sm-up); color: var(--st-alarm-fg); }
+#tool-form [aria-invalid="true"] { border-color: var(--st-alarm); box-shadow: var(--ring-bad); }
+#tool-form .tf-src { margin: 0; }
+#tool-form .tf-src:empty { display: none; }
+#tool-form .tf-adv > summary { cursor: pointer; font-size: var(--fs-sm-up); font-weight: 600; color: var(--muted); padding: 2px 0; }
+#tool-form .tf-adv > summary .tf-adv-what { font-weight: 400; }
+#tool-form .tf-adv[open] > summary { margin-bottom: 12px; }
+#tool-form.tf-edit .tf-adv > summary { display: none; }
 
 /* ---------- validation round: layout-only fixes (N4, N7, N8, JQ-04) ---------- */
 /* job meta line ("<id> · vytvořeno <datum>"): wrap at spaces, not inside the date */

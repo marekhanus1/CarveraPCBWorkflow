@@ -342,7 +342,7 @@
       refs.fixBtn.textContent = `Upravit ${Number.isInteger(t.number) ? "T" + t.number : (t.name || t.id)} s těmito hodnotami`;
     } else {
       const a = String(Math.round(st.angle * 10) / 10);
-      fixTarget = { id: null, values: Object.assign({ type: "vbit", suggest_id: `vbit-${a}-${wantDia}`, suggest_name: `V-bit ${a}° ${wantDia} mm` }, values) };
+      fixTarget = { id: null, values: Object.assign({ type: "vbit", suggest_id: `vbit-${a}-${wantDia}`, suggest_name: `V-bit ${fmt(st.angle, 0, 1)}° ${fmt(wantDia, 0, 3)} mm` }, values) };
       refs.fixBtn.textContent = "Přidat V-bit s těmito hodnotami";
     }
     if (!through) refs.fixBtn.classList.add("hidden");
