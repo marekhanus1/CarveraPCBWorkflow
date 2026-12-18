@@ -12,9 +12,11 @@ import asyncio
 import concurrent.futures
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -128,10 +130,30 @@ async def _body(request) -> dict:
 
 
 # ------------------------------------------------------------------ status
+_STATIC_REF = re.compile(r'((?:src|href)="/static/[^"?#]+\.(?:js|css))"')
+
+
+def static_version() -> str:
+    """Short hash of the size + mtime of every file in static/ (top level): changes with every deploy."""
+    h = hashlib.sha1()
+    try:
+        entries = sorted((e for e in os.scandir(STATIC_DIR) if e.is_file()), key=lambda e: e.name)
+    except OSError:
+        return "0"
+    for e in entries:
+        st = e.stat()
+        h.update(f"{e.name}:{st.st_size}:{st.st_mtime_ns};".encode())
+    return h.hexdigest()[:12]
+
+
 async def index(request):
     cfg = request.app[security.SECURITY_KEY]
     with open(os.path.join(STATIC_DIR, "index.html"), encoding="utf-8") as f:
         html = f.read().replace(CSRF_PLACEHOLDER, cfg.csrf_token)
+    # versioned /static URLs: after a deploy the page asks for new URLs, so no browser / proxy / relay
+    # cache can serve the old app.js or style.css (the page itself is never stored)
+    ver = static_version()
+    html = _STATIC_REF.sub(lambda m: f'{m.group(1)}?v={ver}"', html)
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
 
 

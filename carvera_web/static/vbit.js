@@ -8,6 +8,8 @@
   const LS_KEY = "cw.vbit";
   const OTHER = "__other";
   const STEP = 0.01;
+  // the ?v= the server put on this script's URL (index.html) – the same version for vbit.css
+  const VER = ((document.currentScript && document.currentScript.src) || "").split("?")[1] || "";
   const COPPER = [{ um: 18, label: "18 µm (½ oz)" }, { um: 35, label: "35 µm (1 oz) – běžná" }, { um: 70, label: "70 µm (2 oz)" }];
   // tool: null = not chosen yet (use the default isolation V-bit), OTHER = typed by hand, else library id
   const DEFAULTS = { v: 2, tool: null, angle: 30, tip: 0.1, depth: 0.1, mode: "depth", width: 0.15, copper: 35, gap: null, tips: {} };
@@ -82,7 +84,7 @@
 
   function ensureCss() {
     if (document.querySelector('link[data-cw="vbit-css"]')) return;
-    document.head.append(el("link", { rel: "stylesheet", href: "/static/vbit.css", "data-cw": "vbit-css" }));
+    document.head.append(el("link", { rel: "stylesheet", href: "/static/vbit.css" + (VER ? "?" + VER : ""), "data-cw": "vbit-css" }));
   }
 
   // ---------------------------------------------------------------- library

@@ -144,6 +144,43 @@ def test_index_embeds_token_and_security_headers(tmp_path, fake):
     run(main())
 
 
+@BOTH
+def test_static_urls_versioned_and_revalidated(tmp_path, fake):
+    """After a deploy no cache (browser, proxy, relay) may keep the old frontend: index.html is never stored,
+    every /static JS/CSS URL in it carries ?v=<hash of static/> and the files themselves are revalidated."""
+    import re as _re
+
+    from carvera_web import server
+
+    async def main():
+        async with Env(tmp_path, fake) as env:
+            r = await env.get("/")
+            html = await r.text()
+            assert r.headers["Cache-Control"] == "no-store"
+            ver = server.static_version()
+            refs = _re.findall(r'(?:src|href)="(/static/[^"]+\.(?:js|css)[^"]*)"', html)
+            assert refs and all(u.endswith("?v=" + ver) for u in refs), refs
+            assert any(u.startswith("/static/app.js?v=") for u in refs)
+            r = await env.get(f"/static/app.js?v={ver}")
+            assert r.status == 200 and r.headers["Cache-Control"] == "no-cache"
+            assert r.headers.get("ETag") and r.headers.get("Last-Modified")
+            r2 = await env.client.get(f"/static/app.js?v={ver}", headers={"If-None-Match": r.headers["ETag"]})
+            assert r2.status == 304
+
+    run(main())
+
+
+def test_static_version_changes_with_files(tmp_path, monkeypatch):
+    from carvera_web import server
+
+    (tmp_path / "app.js").write_text("a")
+    monkeypatch.setattr(server, "STATIC_DIR", str(tmp_path))
+    v1 = server.static_version()
+    assert v1 == server.static_version() and len(v1) == 12
+    (tmp_path / "app.js").write_text("ab")
+    assert server.static_version() != v1
+
+
 def test_tokens_differ_per_process_config():
     a = security.SecurityConfig.for_bind("127.0.0.1", 8765)
     b = security.SecurityConfig.for_bind("127.0.0.1", 8765)
