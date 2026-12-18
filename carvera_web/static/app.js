@@ -1684,9 +1684,24 @@ function jobListExtra(j) {
 }
 // V6-01: "na SD HH:MM" only when the current program is on the SD (sent_current; older backends: sent)
 function jobSentNow(j) { return !!(("sent_current" in j ? j.sent_current : j.sent) && j.last_upload_at); }
-function jobHasSdChip(j) { return jobSentNow(j) || !!(j.upload_stale && !j.sent_current); }
+function jobHasSdChip(j) { return jobSentNow(j) || !!(j.upload_stale && !j.sent_current) || jobSentSides(j).length > 0; }
 // V3-07: SD upload info lives only in the chip ("na SD 18:59"); the uploader goes to its title
+// V7-02: double-sided job with only one side on the SD (current program) -> "na SD: strana A".
+// Per-output flags from /api/jobs (outputs_sent: [bool, …]) when the backend sends them; otherwise
+// derived from the last send's file name (<name>_A_top_… / <name>_B_bottom_…).
+function jobSentSides(j) {
+  if (!j.double_sided || j.sent_current) return [];
+  if (Array.isArray(j.outputs_sent)) return j.outputs_sent.map((v, i) => (v ? "AB"[i] || String(i + 1) : "")).filter(Boolean);
+  if (j.upload_stale || j.last_upload_status !== "done") return [];
+  const m = /_([AB])_(top|bottom)_/i.exec(baseName(j.last_upload));
+  return m ? [m[1].toUpperCase()] : [];
+}
 function jobSdChip(j) {
+  const sides = jobSentSides(j);
+  if (sides.length) {
+    return [el("span", { class: "chip info", title: `Na SD je jen strana ${sides.join(", ")} – druhou stranu odešli, až bude potřeba.`,
+      text: `na SD: strana ${sides.join(", ")}` })];
+  }
   if (!jobHasSdChip(j)) return [];
   const who = j.uploaded_by && typeof j.uploaded_by === "object" ? personLabel(j.uploaded_by) : "";
   const title = [j.uploads ? `odesláno ${j.uploads}×` : "", who ? `naposledy ${who}` : ""].filter(Boolean).join(" · ");
@@ -1791,6 +1806,22 @@ function scrollToDetail(smooth = true) {
   const bar = $("topbar");
   const top = d.getBoundingClientRect().top + window.scrollY - ((bar && bar.offsetHeight) || 0) - 8;
   window.scrollTo({ top: Math.max(0, top), behavior: smooth && !reduce && !document.hidden ? "smooth" : "auto" });
+  return Math.max(0, top);
+}
+// V7-04: after the detail rendered (next frames), and again while the content above it (job list, step
+// cards) is still growing – only as long as the user has not scrolled away himself
+function scrollToDetailSettled(id) {
+  let target = null;
+  const again = () => {
+    if (selectedJobId !== id) return;
+    if (target !== null && Math.abs(window.scrollY - target) > 4) return; // the user scrolled meanwhile
+    scrollToDetail(false);
+    target = window.scrollY;
+  };
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    again();
+    for (const ms of [250, 700, 1500]) setTimeout(again, ms);
+  }));
 }
 // N-02: #jobs/<id> of a deleted job (old link, bookmark) – say why the list shows instead of the detail
 function missingJobText(id) {
@@ -1813,7 +1844,7 @@ function openJob(id, opts = {}) {
   // right away (the user sees the click did something), then again once the detail is rendered –
   // its height changed and a layout change cancels a smooth scroll in progress
   if (opts.scroll) scrollToDetail(false);
-  loadJob(id).then(() => { if (opts.scroll && selectedJobId === id) scrollToDetail(); });
+  loadJob(id).then(() => { if (opts.scroll && selectedJobId === id) scrollToDetailSettled(id); });
 }
 
 // ---------------------------------------------------------------- job detail
@@ -2061,11 +2092,16 @@ function renderJob(resetForm = false) {
   $("job-kicker").textContent = j.type === "pcb" ? "Deska" : (j.type === "gcode" ? "G-code job" : "Job");
   // V5-08: SD file name(s); a double-sided job sends one file per side (outputs[i].sd_pattern:
   // <name>_A_top_… / <name>_B_bottom_…) – header short, full names in the title and the send hint
-  const sdPats = (j.outputs || []).map((o) => String((o && o.sd_pattern) || "")).filter(Boolean);
-  const sdName = sdPats.length > 1 ? sdPats.join(" · ") : (j.sd_stem ? `${j.sd_stem}_RRRRMMDD-HHMMSS.nc` : "");
-  $("job-sd").classList.toggle("hidden", !sdName);
-  $("job-sd-name").textContent = sdPats.length > 1 ? sdPats.map((p) => p.replace(/_RRRRMMDD-HHMMSS\.nc$/, "_…")).join(" · ") : sdName;
-  $("job-sd-name").title = sdName;
+  // V7-06: once sent, the header shows the real SD name of the current revision (outputs[i].sd_name);
+  // the send hint keeps the pattern (the next send gets a new time stamp)
+  const outs = j.outputs || [];
+  const sdPats = outs.map((o) => String((o && o.sd_pattern) || "")).filter(Boolean);
+  const sdName = sdPats.length > 1 ? sdPats.join(" · ") : (sdPats[0] || (j.sd_stem ? `${j.sd_stem}_RRRRMMDD-HHMMSS.nc` : ""));
+  const sdReal = outs.map((o) => String((o && (o.sd_name ? baseName(o.sd_name) : o.sd_pattern)) || "")).filter(Boolean);
+  const headName = sdReal.length > 1 ? sdReal.join(" · ") : (sdReal[0] || sdName);
+  $("job-sd").classList.toggle("hidden", !headName);
+  $("job-sd-name").textContent = sdReal.length > 1 ? sdReal.map((p) => p.replace(/_RRRRMMDD-HHMMSS\.nc$/, "_…")).join(" · ") : headName;
+  $("job-sd-name").title = headName;
   $("send-sd-name").textContent = sdName || "název_RRRRMMDD-HHMMSS.nc";
   $("send-sd-name").title = sdName;
   $("job-id").textContent = j.created ? `${j.id} · vytvořeno ${fmtDate(j.created)}` : j.id;
