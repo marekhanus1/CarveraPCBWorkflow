@@ -1868,11 +1868,15 @@ function renderJob(resetForm = false) {
   if (!j) { markActiveJob(); updateSendButton(); return; }
   $("job-name").textContent = j.name;
   $("job-kicker").textContent = j.type === "pcb" ? "Deska" : (j.type === "gcode" ? "G-code job" : "Job");
-  const sdName = j.sd_stem ? `${j.sd_stem}_RRRRMMDD-HHMMSS.nc` : "";
+  // V5-08: SD file name(s); a double-sided job sends one file per side (outputs[i].sd_pattern:
+  // <name>_A_top_… / <name>_B_bottom_…) – header short, full names in the title and the send hint
+  const sdPats = (j.outputs || []).map((o) => String((o && o.sd_pattern) || "")).filter(Boolean);
+  const sdName = sdPats.length > 1 ? sdPats.join(" · ") : (j.sd_stem ? `${j.sd_stem}_RRRRMMDD-HHMMSS.nc` : "");
   $("job-sd").classList.toggle("hidden", !sdName);
-  $("job-sd-name").textContent = sdName;
+  $("job-sd-name").textContent = sdPats.length > 1 ? sdPats.map((p) => p.replace(/_RRRRMMDD-HHMMSS\.nc$/, "_…")).join(" · ") : sdName;
   $("job-sd-name").title = sdName;
   $("send-sd-name").textContent = sdName || "název_RRRRMMDD-HHMMSS.nc";
+  $("send-sd-name").title = sdName;
   $("job-id").textContent = j.created ? `${j.id} · vytvořeno ${fmtDate(j.created)}` : j.id;
   renderJobWho(j);
   const corrupt = j.status === "corrupt";
