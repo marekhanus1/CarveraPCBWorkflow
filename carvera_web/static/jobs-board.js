@@ -409,6 +409,14 @@ function jbRender(j, reset) {
   }
   jbRenderDouble(j);
   jbSdNames(j);
+  jbHeadTip(j);
+}
+// JQ-04: phones hide the kicker and the id line of the job header (extra.css) – the name's tooltip keeps them
+function jbHeadTip(j) {
+  const n = $("job-name"), idl = $("job-id"), k = $("job-kicker");
+  if (n) n.title = [k && k.textContent, idl && idl.textContent].filter(Boolean).join(" · ") || String(j.id || "");
+  const who = $("job-who");
+  if (who) who.title = who.innerText.replace(/\s*\n\s*/g, " · ").trim(); // the one-line phone version ends in …
 }
 // V5-08: a double-sided job sends two files – "Soubor na SD" (job header, set by app.js from sd_stem) and
 // the send hint show the real per-side names (<name>_A_top_… / <name>_B_bottom_…, `sd_pattern` of the outputs)
@@ -1364,9 +1372,12 @@ function jbDoubleSummary(j, outs, head) {
   const kids = [el("div", { class: "jb-gsum-row" }, head,
     el("div", { class: "jb-gsum-act one" + (primary ? "" : " nopri") }, ...(primary ? [primary] : []), jbDownloadMenu(j, outs)))];
   const sent = [a && quiet(0, a), b && quiet(1, b)].filter(Boolean);
-  if (sent.length) kids.push(el("div", { class: "hint jb-gsum-last jb-sentrow" }, ...sent.flatMap((x, i) => (i ? [" · ", x] : [x]))));
+  // V5-07: the reminder only until the first side is sent – then the "Strana A odeslána" line takes its place
+  // (the reminder stays in its tooltip)
+  const note = "Web jen nahraje soubor na SD – desku otáčíš a úlohu spouštíš ty v Controlleru.";
+  if (sent.length) kids.push(el("div", { class: "hint jb-gsum-last jb-sentrow", title: note }, ...sent.flatMap((x, i) => (i ? [" · ", x] : [x]))));
   kids.push(el("div", { class: "hint jb-gsum-why", id: "gen-send-why" }));
-  kids.push(el("div", { class: "hint jb-gsum-note", text: "Web jen nahraje soubor na SD – desku otáčíš a úlohu spouštíš ty v Controlleru." }));
+  if (!sent.length) kids.push(el("div", { class: "hint jb-gsum-note", text: note }));
   return kids;
 }
 
